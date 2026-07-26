@@ -299,8 +299,6 @@ export class Server extends Protocol<ServerContext> {
     private _inputRequiredServing: { maxRounds: number; roundTimeoutMs: number; legacyShim: boolean };
     private _legacyShim?: LegacyInputRequiredShim;
     private _boundFromTransport = false;
-    /** Emit at most one warn when sendResourceUpdated is used without resources.subscribe. */
-    private _warnedResourceUpdatedWithoutSubscribe = false;
 
     /** Lazily-built legacy shim; the loop lives in legacyInputRequiredShim.ts behind a narrow host contract. */
     private _legacyInputRequiredShim(): LegacyInputRequiredShim {
@@ -835,7 +833,19 @@ export class Server extends Protocol<ServerContext> {
                 break;
             }
 
-            case 'notifications/resources/updated':
+            case 'notifications/resources/updated': {
+                // Resource updates only reach clients that opted in via
+                // resources/subscribe, which requires the advertised
+                // resources.subscribe capability (#2545).
+                if (!this._capabilities.resources?.subscribe) {
+                    throw new SdkError(
+                        SdkErrorCode.CapabilityNotSupported,
+                        `Server does not support resource subscriptions (required for ${method})`
+                    );
+                }
+                break;
+            }
+
             case 'notifications/resources/list_changed': {
                 if (!this._capabilities.resources) {
                     throw new SdkError(
@@ -921,6 +931,20 @@ export class Server extends Protocol<ServerContext> {
             case 'resources/read': {
                 if (!this._capabilities.resources) {
                     throw new SdkError(SdkErrorCode.CapabilityNotSupported, `Server does not support resources (required for ${method})`);
+                }
+                break;
+            }
+
+            case 'resources/subscribe':
+            case 'resources/unsubscribe': {
+                // Handler registration must match the advertised bit; otherwise
+                // clients that subscribe (or the server's own handlers) see a
+                // silent dead-end when the capability was never declared (#2545).
+                if (!this._capabilities.resources?.subscribe) {
+                    throw new SdkError(
+                        SdkErrorCode.CapabilityNotSupported,
+                        `Server does not support resource subscriptions (required for ${method})`
+                    );
                 }
                 break;
             }
@@ -1344,19 +1368,7 @@ export class Server extends Protocol<ServerContext> {
     }
 
     async sendResourceUpdated(params: ResourceUpdatedNotification['params']) {
-        // Resource update notifications only reach clients that subscribed via
-        // resources/subscribe. That method is gated on the advertised
-        // `resources.subscribe` capability — without it, clients cannot opt in
-        // and the notification is effectively a no-op for them. Warn once so
-        // the missing capability is easy to spot during development (#2545).
-        if (!this._capabilities.resources?.subscribe && !this._warnedResourceUpdatedWithoutSubscribe) {
-            this._warnedResourceUpdatedWithoutSubscribe = true;
-            console.warn(
-                '[mcp-sdk] sendResourceUpdated() called without advertising capabilities.resources.subscribe. ' +
-                    'Clients cannot subscribe to resource updates unless the server sets ' +
-                    '{ resources: { subscribe: true } } in its capabilities.'
-            );
-        }
+        // assertNotificationCapability requires resources.subscribe (#2545).
         return this.notification({
             method: 'notifications/resources/updated',
             params
