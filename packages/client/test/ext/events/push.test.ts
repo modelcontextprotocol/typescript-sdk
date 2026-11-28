@@ -560,6 +560,22 @@ describe('push delivery', () => {
         expect(streams()).toHaveLength(10);
     });
 
+    it('keeps the reconnect delay short while each stream is cut 10 s after its active, inside its 30 s grant', async () => {
+        const { last, streams, subscribe } = await pushWith();
+        await subscribe({}, s => s.active({ cursor: 'c1' }));
+
+        // A host that ends every response after 10 s: each reopen still comes 0.5 s later (random() is 0.5).
+        for (let opened = 1; opened <= 6; opened++) {
+            await vi.advanceTimersByTimeAsync(10_000);
+            await last().end();
+            await vi.advanceTimersByTimeAsync(499);
+            expect(streams()).toHaveLength(opened);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(streams()).toHaveLength(opened + 1);
+            await last().active({ cursor: 'c1' });
+        }
+    });
+
     it('retries and reports a reopened stream that ends before its active, and reopens quietly after one that ends after it', async () => {
         const { client, last, streams, subscribe } = await pushWith();
         const errors: Error[] = [];

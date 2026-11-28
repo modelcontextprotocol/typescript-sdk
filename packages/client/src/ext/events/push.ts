@@ -27,6 +27,8 @@ import type { Driver, DriverContext } from './subscription';
 
 // No message for this many granted heartbeat intervals, counted from `active`, means the stream is dead (SEP-3415 §Push).
 const DEAD_AFTER_HEARTBEATS = 3;
+// A stream that stayed open this long after its `active`, or for its whole grant if that is shorter, resets the reconnect backoff.
+const STABLE_STREAM_MS = 5000;
 
 // How a stream ended: with the server's error (a `terminated` frame or an error response) or a failed send, or without an error.
 interface Ending {
@@ -60,7 +62,7 @@ export class PushDriver<T> implements Driver {
     readonly #loop: DriverLoop<T>;
     // A first stream that cannot work rejects start() with PushUnavailableError, for subscribe() to poll instead.
     readonly #fallback: boolean;
-    // Reconnect delays taken since the last stream that stayed open for its heartbeat grant after its `active`.
+    // Reconnect delays taken since the last stream that stayed open for STABLE_STREAM_MS (or its grant) after its `active`.
     #attempt = 0;
     // A -32020 has been re-listed for since the last `active`.
     #mismatched = false;
@@ -101,8 +103,8 @@ export class PushDriver<T> implements Driver {
         while (!loop.ended) {
             const { error } = await this.#open();
             if (loop.ended) return;
-            // Only a stream that stayed open for its heartbeat grant after its `active` resets the backoff, so short clean streams back off too.
-            if (this.#grantMs !== undefined && Date.now() - this.#activeAt! >= this.#grantMs) this.#attempt = 0;
+            // Only a stream that stayed open a while after its `active` resets the backoff, so streams that end at once back off too.
+            if (this.#grantMs !== undefined && Date.now() - this.#activeAt! >= Math.min(this.#grantMs, STABLE_STREAM_MS)) this.#attempt = 0;
             if (this.#paused) {
                 this.#paused = false;
                 // Even when the loop has already taken a few, the reopen waits for half the queue to drain.
