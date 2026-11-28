@@ -172,7 +172,7 @@ export const withDpop =
             // Only retry when the challenge carries a fresh DPoP-Nonce — otherwise the retry
             // would re-send the nonce the server just rejected. RFC 9449 §4.2: the retry gets a
             // freshly signed proof (new jti); the original is never replayed.
-            if (isDpopNonceChallenge(response) && response.headers.has('dpop-nonce')) {
+            if (isDpopNonceChallenge(response) && response.headers.get('dpop-nonce')?.trim()) {
                 activeSession.observeNonce(response, url);
                 await response.text?.().catch(() => {});
                 response = await makeRequest();
