@@ -878,8 +878,9 @@ describe('poll leases', () => {
             (ctx: EventContext) =>
                 new Promise<void>((_, reject) => ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason), { once: true }))
         );
+        const onUnsubscribe = vi.fn();
         const events = new EventsExtension();
-        const handle = events.registerEvent('t', { payloadSchema: P, check: tick, onSubscribe });
+        const handle = events.registerEvent('t', { payloadSchema: P, check: tick, onSubscribe, onUnsubscribe });
         const { fail } = poller(events);
         const first = fail({ name: 't' });
         const second = fail({ name: 't' });
@@ -888,6 +889,38 @@ describe('poll leases', () => {
         const revoked = { code: -32_024, message: 'Forbidden', data: { reason: 'Access revoked' } };
         expect(await first).toEqual(revoked);
         expect(await second).toEqual(revoked);
+        // The hook failed, so the subscription never started and there is nothing to end.
+        expect(onUnsubscribe).not.toHaveBeenCalled();
+    });
+
+    it('runs onUnsubscribe after an onSubscribe that ignores ctx.signal finishes, when a termination came in meanwhile, and answers every poll waiting on that start with it', async () => {
+        const order: string[] = [];
+        let release!: () => void;
+        const started = new Promise<void>(resolve => (release = resolve));
+        const onSubscribe = vi.fn(async (_ctx: EventContext) => {
+            await started;
+            order.push('subscribed');
+        });
+        const onUnsubscribe = vi.fn(() => {
+            order.push('unsubscribed');
+        });
+        const events = new EventsExtension();
+        const handle = events.registerEvent('t', { payloadSchema: P, check: tick, onSubscribe, onUnsubscribe });
+        const { fail, poll } = poller(events);
+        const first = fail({ name: 't' });
+        const second = fail({ name: 't' });
+        await vi.waitFor(() => expect(onSubscribe).toHaveBeenCalledOnce());
+        await handle.terminate(new EventsError('forbidden', 'Forbidden', { reason: 'Access revoked' }));
+        expect(onUnsubscribe).not.toHaveBeenCalled();
+        expect(onSubscribe.mock.calls[0]![0].signal.aborted).toBe(true);
+        release();
+        const revoked = { code: -32_024, message: 'Forbidden', data: { reason: 'Access revoked' } };
+        expect(await first).toEqual(revoked);
+        expect(await second).toEqual(revoked);
+        expect(order).toEqual(['subscribed', 'unsubscribed']);
+        await poll({ name: 't' });
+        expect(onSubscribe).toHaveBeenCalledTimes(2);
+        expect(onUnsubscribe).toHaveBeenCalledOnce();
     });
 
     it('terminates only the lease with the given subscriptionId', async () => {

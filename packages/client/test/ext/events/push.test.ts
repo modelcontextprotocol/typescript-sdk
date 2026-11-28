@@ -507,7 +507,7 @@ describe('push delivery', () => {
         expect(last().call.params['cursor']).toBe('c1');
     });
 
-    it('doubles the reconnect delay up to 30 s until a stream stays open for its grant after its active', async () => {
+    it('doubles the reconnect delay up to 30 s until a stream stays open 5 s after its active, or its whole grant if shorter', async () => {
         const { last, streams, subscribe } = await pushWith();
         const sub = await subscribe({}, s => s.active({ cursor: 'c1' }));
         await last().end();
@@ -656,7 +656,7 @@ describe('push delivery', () => {
         await replay();
         await last().frame('notifications/events/event', { ...occurrence('newer'), cursor: 'h2' });
 
-        // A second stream in a row that ends within its grant waits twice as long before the reopen.
+        // A second stream in a row that ends right after its active waits twice as long before the reopen.
         await last().end();
         await vi.advanceTimersByTimeAsync(1000);
         expect(last().call.params).toMatchObject({ cursor: 'h2', maxAgeMs: 301_500 });
@@ -820,7 +820,7 @@ describe('push delivery', () => {
         expect(lists()).toHaveLength(2);
         expect(streams().map(stream => stream.call.headers['Mcp-Param-Region'])).toEqual([undefined, 'us-west1']);
 
-        // A mismatch after a stream was active again re-lists again; the next one in a row fails the loop. The stream that ended within its grant did not reset the backoff.
+        // A mismatch after a stream was active again re-lists again; the next one in a row fails the loop. The stream that ended right after its active did not reset the backoff.
         await last().end();
         await vi.advanceTimersByTimeAsync(1000);
         await last().fail(mismatch);

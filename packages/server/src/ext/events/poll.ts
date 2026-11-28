@@ -23,6 +23,8 @@ interface PollLease extends Lease {
     readonly entry: RegisteredEvent;
     // Aborts when the subscription ends; onSubscribe's `ctx.signal`.
     readonly ended: AbortController;
+    // Until onSubscribe succeeds; a termination meanwhile leaves onUnsubscribe to the start, as push and webhook do.
+    starting: boolean;
 }
 
 export interface PollDeps {
@@ -211,14 +213,15 @@ export class PollSource implements SubscriptionSource {
         return { events, cursor: result.cursor, truncated, hasMore: result.hasMore === true, nextPollMs };
     }
 
-    // Marks the leases; their next poll answers with `error`, and onUnsubscribe runs now.
+    // Marks the leases; their next poll answers with `error`. onUnsubscribe runs now, or for a lease still in onSubscribe once that hook succeeds.
     async terminate(name: string, error: EventsError, subscriptionId?: string): Promise<void> {
         const ended: PollLease[] = [];
         // eslint-disable-next-line unicorn/no-array-for-each, unicorn/no-array-callback-reference, unicorn/no-array-method-this-argument -- LeaseTable.forEach(name, fn), not Array#forEach
         this.#leases.forEach(name, lease => {
             if (lease.terminated !== undefined || (subscriptionId !== undefined && lease.subscriptionId !== subscriptionId)) return;
             lease.terminated = error;
-            ended.push(lease);
+            if (lease.starting) lease.ended.abort();
+            else ended.push(lease);
         });
         await Promise.all(ended.map(lease => this.#unsubscribe(lease)));
     }
@@ -260,7 +263,8 @@ export class PollSource implements SubscriptionSource {
             principal,
             args,
             entry,
-            ended: new AbortController()
+            ended: new AbortController(),
+            starting: true
         }));
         if (!created) return { lease, created };
         const ctx = makeContext({
@@ -270,10 +274,19 @@ export class PollSource implements SubscriptionSource {
             mode: 'poll',
             signal: lease.ended.signal
         });
-        // A termination meanwhile answers as itself, here and to a poll waiting on this start, not as the abort it caused in a hook that honours `ctx.signal`.
-        const starting = (async () => entry.definition.onSubscribe?.(ctx, args))().catch((error: unknown) => {
-            throw lease.terminated ?? error;
-        });
+        // A termination meanwhile answers as itself, here and to a poll waiting on this start, not as the abort it caused in a hook that honours `ctx.signal`; onUnsubscribe runs only if the hook succeeded.
+        const starting = (async () => {
+            try {
+                await entry.definition.onSubscribe?.(ctx, args);
+            } catch (error) {
+                throw lease.terminated ?? error;
+            }
+            lease.starting = false;
+            if (lease.terminated !== undefined) {
+                await this.#unsubscribe(lease);
+                throw lease.terminated;
+            }
+        })();
         this.#starting.set(key, starting);
         try {
             await starting;
