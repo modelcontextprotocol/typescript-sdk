@@ -62,6 +62,7 @@ import {
     DiscoverResultSchema,
     guardLogger,
     HEADER_MISMATCH_ERROR_CODE,
+    isInputRequiredResult,
     isJSONRPCErrorResponse,
     isJSONRPCRequest,
     isModernProtocolVersion,
@@ -2525,6 +2526,9 @@ export class Client extends Protocol<ClientContext> {
             assertCompiled();
             result = await this.request({ method: 'tools/call', params }, await buildSendOptions());
         }
+
+        // An input_required result (allowInputRequired) is not a tool result, so the outputSchema does not apply.
+        if (isInputRequiredResult(result)) return result;
 
         const validator = compiled !== undefined && compiled.ok ? compiled.validator : undefined;
         if (validator) {
