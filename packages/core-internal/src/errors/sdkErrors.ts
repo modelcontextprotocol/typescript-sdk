@@ -24,6 +24,12 @@ export enum SdkErrorCode {
     // Transport errors
     /** Request timed out waiting for response */
     RequestTimeout = 'REQUEST_TIMEOUT',
+    /**
+     * Request was cancelled via an `AbortSignal`. Distinct from
+     * {@linkcode SdkErrorCode.RequestTimeout} so callers can tell a deliberate
+     * cancellation apart from a real timeout.
+     */
+    RequestAborted = 'REQUEST_ABORTED',
     /** Connection was closed */
     ConnectionClosed = 'CONNECTION_CLOSED',
     /** Failed to send message */
@@ -164,6 +170,28 @@ export class SdkError extends Error {
         this.name = 'SdkError';
         stampErrorBrands(this, new.target);
     }
+}
+
+/**
+ * Wrap an `AbortSignal` reason in an `SdkError` for the abort paths
+ * (`Protocol.request()`, the client cache/listen guards, the multi-round-trip
+ * pacing delay). A reason that is already an `SdkError` passes through
+ * untouched, including one built by a foreign bundled copy of the SDK (matched
+ * through the cross-bundle brand). Anything else becomes
+ * {@linkcode SdkErrorCode.RequestAborted}, so callers can tell a deliberate
+ * cancellation apart from a real timeout. The one exception is a `TimeoutError`
+ * reason, which only `AbortSignal.timeout()` produces: that is a timeout the
+ * caller asked for, so it keeps {@linkcode SdkErrorCode.RequestTimeout}.
+ */
+export function sdkErrorForAbortReason(reason: unknown): SdkError {
+    if (reason instanceof SdkError) {
+        return reason;
+    }
+    const code =
+        (reason as { name?: unknown } | null | undefined)?.name === 'TimeoutError'
+            ? SdkErrorCode.RequestTimeout
+            : SdkErrorCode.RequestAborted;
+    return new SdkError(code, String(reason));
 }
 
 /**

@@ -18,7 +18,7 @@
  * every wire leg unchanged, and `maxTotalTimeout` bounds the whole flow by
  * shrinking the budget passed to each leg — no new timer system.
  */
-import { SdkError, SdkErrorCode } from '../errors/sdkErrors';
+import { SdkError, SdkErrorCode, sdkErrorForAbortReason } from '../errors/sdkErrors';
 import { isInputRequiredResult } from '../types/guards';
 import type { Progress } from '../types/types';
 
@@ -160,7 +160,7 @@ export function inputRequiredRoundsExceededMessage(method: string, maxRounds: nu
 export function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
-            reject(signal.reason instanceof SdkError ? signal.reason : new SdkError(SdkErrorCode.RequestTimeout, String(signal.reason)));
+            reject(sdkErrorForAbortReason(signal.reason));
             return;
         }
         const timer = setTimeout(() => {
@@ -169,7 +169,7 @@ export function sleep(ms: number, signal: AbortSignal | undefined): Promise<void
         }, ms);
         const onAbort = (): void => {
             clearTimeout(timer);
-            reject(signal?.reason instanceof SdkError ? signal.reason : new SdkError(SdkErrorCode.RequestTimeout, String(signal?.reason)));
+            reject(sdkErrorForAbortReason(signal?.reason));
         };
         signal?.addEventListener('abort', onAbort, { once: true });
     });
