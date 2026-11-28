@@ -406,6 +406,42 @@ describe('manual mode', () => {
         await client.close();
     });
 
+    it('allowInputRequired: true hands back input_required for a tool that declares an outputSchema', async () => {
+        const { clientTx } = await scriptedModernServer((_request, call) =>
+            call === 1
+                ? { resultType: 'input_required', inputRequests: { github_login: ELICIT_ENTRY }, requestState: 'manual-state' }
+                : { ...COMPLETE_RESULT, structuredContent: { deployed: true } }
+        );
+
+        const client = makeClient({ inputRequired: { autoFulfill: false } });
+        await client.connect(clientTx);
+
+        const toolDefinition = {
+            name: 'deploy',
+            inputSchema: { type: 'object' as const },
+            outputSchema: { type: 'object' as const, properties: { deployed: { type: 'boolean' } }, required: ['deployed'] }
+        };
+        const first = (await client.callTool(
+            { name: 'deploy', arguments: {} },
+            { allowInputRequired: true, toolDefinition }
+        )) as unknown as Record<string, unknown>;
+        expect(first.resultType).toBe('input_required');
+        expect(first.requestState).toBe('manual-state');
+
+        const second = await client.callTool(
+            {
+                name: 'deploy',
+                arguments: {},
+                inputResponses: { github_login: { action: 'accept', content: { name: 'octocat' } } },
+                requestState: first.requestState as string
+            } as Parameters<Client['callTool']>[0],
+            { toolDefinition }
+        );
+        expect(second.structuredContent).toEqual({ deployed: true });
+
+        await client.close();
+    });
+
     it('carries the result-level _meta through to the manual caller', async () => {
         const { clientTx } = await scriptedModernServer(() => ({
             resultType: 'input_required',
