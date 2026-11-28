@@ -2292,13 +2292,15 @@ export async function executeTokenRequest(
     // (buildProof picks it up automatically via the session's remembered nonce for this origin).
     // Peek the body via a clone so a non-nonce 400 still flows into parseErrorResponse below with
     // an unconsumed body.
-    if (dpop && response.status === 400) {
+    // RFC 9449 §8: retry once on 400 use_dpop_nonce only when a non-empty DPoP-Nonce header is present.
+    if (dpop && response.status === 400 && response.headers.get('dpop-nonce')?.trim()) {
         const challenge = (await response
             .clone()
             .json()
             .catch(() => {})) as { error?: string } | undefined;
         if (challenge?.error === OAuthErrorCode.UseDpopNonce) {
             dpop.observeNonce(response, tokenUrl);
+            await response.text?.().catch(() => {});
             response = await requestOnce();
         }
     }

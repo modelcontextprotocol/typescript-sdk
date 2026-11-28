@@ -146,6 +146,49 @@ describe('executeTokenRequest — DPoP', () => {
         const [, init] = fetchFn.mock.calls[0]!;
         expect((init.headers as Headers).has('DPoP')).toBe(false);
     });
+
+    it('does not retry a 400 use_dpop_nonce challenge that omits DPoP-Nonce', async () => {
+        session.rememberNonce('https://as.example.com', 'stale-nonce');
+        fetchFn.mockImplementation(async () => Response.json({ error: 'use_dpop_nonce' }, { status: 400 }));
+
+        await expect(
+            executeTokenRequest('https://as.example.com', {
+                tokenRequestParams: new URLSearchParams({ grant_type: 'client_credentials' }),
+                dpop: session,
+                fetchFn
+            })
+        ).rejects.toMatchObject({ code: 'use_dpop_nonce' });
+
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        expect(session.nonceFor('https://as.example.com')).toBe('stale-nonce');
+    });
+
+    it('does not retry a 400 use_dpop_nonce challenge with an empty or whitespace-only DPoP-Nonce header', async () => {
+        for (const headerValue of ['', '   ']) {
+            const perCaseSession = await DpopSession.create();
+            perCaseSession.rememberNonce('https://as.example.com', 'stale-nonce');
+            const perCaseFetch = vi.fn(async () =>
+                Response.json(
+                    { error: 'use_dpop_nonce' },
+                    {
+                        status: 400,
+                        headers: { 'DPoP-Nonce': headerValue }
+                    }
+                )
+            );
+
+            await expect(
+                executeTokenRequest('https://as.example.com', {
+                    tokenRequestParams: new URLSearchParams({ grant_type: 'client_credentials' }),
+                    dpop: perCaseSession,
+                    fetchFn: perCaseFetch
+                })
+            ).rejects.toMatchObject({ code: 'use_dpop_nonce' });
+
+            expect(perCaseFetch).toHaveBeenCalledTimes(1);
+            expect(perCaseSession.nonceFor('https://as.example.com')).toBe('stale-nonce');
+        }
+    });
 });
 
 describe('auth() refresh — DPoP', () => {
