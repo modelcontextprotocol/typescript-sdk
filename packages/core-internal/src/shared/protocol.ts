@@ -1,4 +1,4 @@
-import { SdkError, SdkErrorCode } from '../errors/sdkErrors';
+import { SdkError, SdkErrorCode, sdkErrorForAbortReason } from '../errors/sdkErrors';
 import type {
     AuthInfo,
     CancelledNotification,
@@ -122,7 +122,8 @@ export type RequestOptions = {
     onprogress?: ProgressCallback;
 
     /**
-     * Can be used to cancel an in-flight request. This will cause an `AbortError` to be raised from {@linkcode Protocol.request | request()}.
+     * Can be used to cancel an in-flight request. This will cause an {@linkcode SdkError}
+     * with code {@linkcode SdkErrorCode.RequestAborted} to be raised from {@linkcode Protocol.request | request()}.
      */
     signal?: AbortSignal;
 
@@ -1524,14 +1525,13 @@ export abstract class Protocol<ContextT extends BaseContext> {
             }
 
             // An already-aborted caller signal must surface the same way an
-            // in-flight abort does (`SdkError(RequestTimeout, reason)` via
+            // in-flight abort does (`SdkError(RequestAborted, reason)` via
             // `cancel()` below). Bare `throwIfAborted()` would propagate the
             // raw `signal.reason` instead, so callers that introduce an async
             // hop before `request()` (e.g. a cache freshness check) would see
             // a different rejection type depending on where the abort lands.
             if (options?.signal?.aborted) {
-                const reason = options.signal.reason;
-                throw reason instanceof SdkError ? reason : new SdkError(SdkErrorCode.RequestTimeout, String(reason));
+                throw sdkErrorForAbortReason(options.signal.reason);
             }
 
             // Spec basic/patterns/cancellation §Transport-Specific (2026-07-28):
@@ -1612,8 +1612,16 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     requestAbort.abort();
                 }
 
-                // Wrap the reason in an SdkError if it isn't already
-                const error = reason instanceof SdkError ? reason : new SdkError(SdkErrorCode.RequestTimeout, String(reason));
+                // Wrap the reason in an SdkError if it isn't already. An abort
+                // gets RequestAborted so callers can tell it apart from a real
+                // timeout; only the timeout path (which already passes a typed
+                // RequestTimeout error) keeps RequestTimeout.
+                const error =
+                    outcome === 'cancelled'
+                        ? sdkErrorForAbortReason(reason)
+                        : reason instanceof SdkError
+                          ? reason
+                          : new SdkError(SdkErrorCode.RequestTimeout, String(reason));
                 reject(error);
             };
 
