@@ -463,8 +463,8 @@ const LIST_CHANGED_EVICTIONS: Readonly<Record<string, readonly string[]>> = {
 
 const DEFAULT_LIST_MAX_PAGES = 64;
 
-// Package-internal (not exported from the package): what the `ext/` clients share with Client. Set in Client's static block.
-export const clientInternals = {} as {
+// Package-internal (not exported from the package): what the `ext/` clients share with Client. Not a static block, which would keep Client in every bundle.
+export const clientInternals: {
     enforceStrictCapabilities(client: Client): boolean;
     logger(client: Client): SdkLogger;
     walkPages<R extends { nextCursor?: string }>(
@@ -478,6 +478,11 @@ export const clientInternals = {} as {
         params: ReadResourceRequest['params'],
         options?: CacheableRequestOptions
     ): Promise<{ result: ReadResourceResult; cached: boolean }>;
+} = {
+    enforceStrictCapabilities: client => client['_enforceStrictCapabilities'],
+    logger: client => client['_logger'],
+    walkPages: (client, method, fetchPage, items) => client['_walkPages'](method, fetchPage, items),
+    readResource: (client, params, options) => client['_readResource'](params, options)
 };
 
 /**
@@ -617,13 +622,6 @@ export class Client extends Protocol<ClientContext> {
     private _autoOpenedSubscription?: McpSubscription;
     /** Backing store for {@linkcode getDiscoverResult}. Per-connection. */
     private _discoverResult?: DiscoverResult;
-
-    static {
-        clientInternals.enforceStrictCapabilities = client => client._enforceStrictCapabilities;
-        clientInternals.logger = client => client._logger;
-        clientInternals.walkPages = (client, method, fetchPage, items) => client._walkPages(method, fetchPage, items);
-        clientInternals.readResource = (client, params, options) => client._readResource(params, options);
-    }
 
     /**
      * Clears every per-connection field in one place. Called at the start of
