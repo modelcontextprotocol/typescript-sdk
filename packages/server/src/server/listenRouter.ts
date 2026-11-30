@@ -49,7 +49,7 @@ export interface ListenRouterOptions {
      * Reject a new listen with `-32603` when this many subscriptions are already
      * open under the same resolved session key. The caller (the HTTP entry) is
      * responsible for resolving the session key through a trusted path and
-     * passing it to {@linkcode serve}; this router does not read HTTP headers.
+     * passing it to {@linkcode ListenRouter.serve}; this router does not read HTTP headers.
      *
      * Fail-closed: when `maxSubscriptionsPerSession` is set and the caller
      * passes an undefined `sessionId` for a given listen, the stream is
