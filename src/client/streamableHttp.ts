@@ -155,10 +155,12 @@ export class StreamableHTTPClientTransport implements Transport {
     private _sessionId?: string;
     private _reconnectionOptions: StreamableHTTPReconnectionOptions;
     private _protocolVersion?: string;
-    private _hasCompletedAuthFlow = false; // Circuit breaker: detect auth success followed by immediate 401
-    private _lastUpscopingHeader?: string; // Track last upscoping header to prevent infinite upscoping.
     private _serverRetryMs?: number; // Server-provided retry delay from SSE retry field
     private _reconnectionTimeout?: ReturnType<typeof setTimeout>;
+
+    // One pending POST challenge per transport. Different challenges retain their own auth options.
+    private _postAuth?: { challenge: string | null; result: Promise<AuthResult> };
+    private _lastUpscopingHeader?: string; // Track last upscoping header to prevent infinite upscoping.
 
     onclose?: () => void;
     onerror?: (error: Error) => void;
@@ -487,9 +489,32 @@ export class StreamableHTTPClientTransport implements Transport {
         this.onclose?.();
     }
 
+    private async _authenticatePost(challenge: string | null, resourceMetadataUrl?: URL, scope?: string): Promise<AuthResult> {
+        while (this._postAuth) {
+            if (this._postAuth.challenge === challenge) return this._postAuth.result;
+            // An unrelated challenge still gets its own authentication after the credentials settle.
+            await this._postAuth.result.catch(() => {});
+        }
+        const result = auth(this._authProvider!, { serverUrl: this._url, resourceMetadataUrl, scope, fetchFn: this._fetchWithInit });
+        this._postAuth = { challenge, result };
+        try {
+            return await result;
+        } finally {
+            this._postAuth = undefined;
+        }
+    }
+
     async send(
         message: JSONRPCMessage | JSONRPCMessage[],
         options?: { resumptionToken?: string; onresumptiontoken?: (token: string) => void }
+    ): Promise<void> {
+        return this._send(message, options);
+    }
+
+    private async _send(
+        message: JSONRPCMessage | JSONRPCMessage[],
+        options?: { resumptionToken?: string; onresumptiontoken?: (token: string) => void },
+        retry: 'initial' | 'updated-token' | 'authenticated' = 'initial'
     ): Promise<void> {
         try {
             const { resumptionToken, onresumptiontoken } = options || {};
@@ -527,28 +552,31 @@ export class StreamableHTTPClientTransport implements Transport {
 
                 if (response.status === 401 && this._authProvider) {
                     // Prevent infinite recursion when server returns 401 after successful auth
-                    if (this._hasCompletedAuthFlow) {
+                    if (retry === 'authenticated') {
                         throw new StreamableHTTPError(401, 'Server returned 401 after successful authentication');
                     }
 
+                    // Another in-flight request may already have refreshed the token used by this POST.
+                    const challenge = response.headers.get('www-authenticate');
                     const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
+                    const latestHeaders = await this._commonHeaders();
+                    if (
+                        retry === 'initial' &&
+                        latestHeaders.has('authorization') &&
+                        latestHeaders.get('authorization') !== headers.get('authorization')
+                    ) {
+                        return this._send(message, options, 'updated-token');
+                    }
+
                     this._resourceMetadataUrl = resourceMetadataUrl;
                     this._scope = scope;
-
-                    const result = await auth(this._authProvider, {
-                        serverUrl: this._url,
-                        resourceMetadataUrl: this._resourceMetadataUrl,
-                        scope: this._scope,
-                        fetchFn: this._fetchWithInit
-                    });
+                    const result = await this._authenticatePost(challenge, resourceMetadataUrl, scope);
                     if (result !== 'AUTHORIZED') {
                         throw new UnauthorizedError();
                     }
 
-                    // Mark that we completed auth flow
-                    this._hasCompletedAuthFlow = true;
                     // Purposely _not_ awaited, so we don't call onerror twice
-                    return this.send(message);
+                    return this._send(message, options, 'authenticated');
                 }
 
                 if (response.status === 403 && this._authProvider) {
@@ -570,7 +598,6 @@ export class StreamableHTTPClientTransport implements Transport {
                             this._resourceMetadataUrl = resourceMetadataUrl;
                         }
 
-                        // Mark that upscoping was tried.
                         this._lastUpscopingHeader = wwwAuthHeader ?? undefined;
                         const result = await auth(this._authProvider, {
                             serverUrl: this._url,
@@ -583,7 +610,7 @@ export class StreamableHTTPClientTransport implements Transport {
                             throw new UnauthorizedError();
                         }
 
-                        return this.send(message);
+                        return this._send(message, options, retry);
                     }
                 }
 
@@ -593,8 +620,6 @@ export class StreamableHTTPClientTransport implements Transport {
                 );
             }
 
-            // Reset auth loop flag on successful response
-            this._hasCompletedAuthFlow = false;
             this._lastUpscopingHeader = undefined;
 
             // If the response is 202 Accepted, there's no body to process
