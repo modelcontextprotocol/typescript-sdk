@@ -155,10 +155,10 @@ export class StreamableHTTPClientTransport implements Transport {
     private _sessionId?: string;
     private _reconnectionOptions: StreamableHTTPReconnectionOptions;
     private _protocolVersion?: string;
-    private _hasCompletedAuthFlow = false; // Circuit breaker: detect auth success followed by immediate 401
-    private _lastUpscopingHeader?: string; // Track last upscoping header to prevent infinite upscoping.
     private _serverRetryMs?: number; // Server-provided retry delay from SSE retry field
     private _reconnectionTimeout?: ReturnType<typeof setTimeout>;
+
+    private _lastUpscopingHeader?: string; // Track last upscoping header to prevent infinite upscoping.
 
     onclose?: () => void;
     onerror?: (error: Error) => void;
@@ -491,6 +491,14 @@ export class StreamableHTTPClientTransport implements Transport {
         message: JSONRPCMessage | JSONRPCMessage[],
         options?: { resumptionToken?: string; onresumptiontoken?: (token: string) => void }
     ): Promise<void> {
+        return this._send(message, options);
+    }
+
+    private async _send(
+        message: JSONRPCMessage | JSONRPCMessage[],
+        options?: { resumptionToken?: string; onresumptiontoken?: (token: string) => void },
+        authRetried = false
+    ): Promise<void> {
         try {
             const { resumptionToken, onresumptiontoken } = options || {};
 
@@ -527,8 +535,14 @@ export class StreamableHTTPClientTransport implements Transport {
 
                 if (response.status === 401 && this._authProvider) {
                     // Prevent infinite recursion when server returns 401 after successful auth
-                    if (this._hasCompletedAuthFlow) {
+                    if (authRetried) {
                         throw new StreamableHTTPError(401, 'Server returned 401 after successful authentication');
+                    }
+
+                    // Another in-flight request may already have refreshed the token used by this POST.
+                    const latestHeaders = await this._commonHeaders();
+                    if (latestHeaders.has('authorization') && latestHeaders.get('authorization') !== headers.get('authorization')) {
+                        return this._send(message, options, true);
                     }
 
                     const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
@@ -545,10 +559,8 @@ export class StreamableHTTPClientTransport implements Transport {
                         throw new UnauthorizedError();
                     }
 
-                    // Mark that we completed auth flow
-                    this._hasCompletedAuthFlow = true;
                     // Purposely _not_ awaited, so we don't call onerror twice
-                    return this.send(message);
+                    return this._send(message, options, true);
                 }
 
                 if (response.status === 403 && this._authProvider) {
@@ -570,7 +582,6 @@ export class StreamableHTTPClientTransport implements Transport {
                             this._resourceMetadataUrl = resourceMetadataUrl;
                         }
 
-                        // Mark that upscoping was tried.
                         this._lastUpscopingHeader = wwwAuthHeader ?? undefined;
                         const result = await auth(this._authProvider, {
                             serverUrl: this._url,
@@ -583,7 +594,7 @@ export class StreamableHTTPClientTransport implements Transport {
                             throw new UnauthorizedError();
                         }
 
-                        return this.send(message);
+                        return this._send(message, options, authRetried);
                     }
                 }
 
@@ -593,8 +604,6 @@ export class StreamableHTTPClientTransport implements Transport {
                 );
             }
 
-            // Reset auth loop flag on successful response
-            this._hasCompletedAuthFlow = false;
             this._lastUpscopingHeader = undefined;
 
             // If the response is 202 Accepted, there's no body to process

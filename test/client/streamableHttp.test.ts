@@ -1560,6 +1560,65 @@ describe('StreamableHTTPClientTransport', () => {
     });
 
     describe('prevent infinite recursion when server returns 401 after successful auth', () => {
+        it('keeps overlapping requests independent when an old 401 arrives during another request’s retry', async () => {
+            const origin = 'http://localhost:1234';
+            let accessToken = 'old';
+            mockAuthProvider.tokens.mockImplementation(() => ({
+                access_token: accessToken,
+                token_type: 'Bearer',
+                refresh_token: 'refresh'
+            }));
+            mockAuthProvider.saveTokens.mockImplementation(tokens => {
+                accessToken = tokens.access_token;
+            });
+            mockAuthProvider.discoveryState = () => ({
+                authorizationServerUrl: origin,
+                resourceMetadata: { resource: origin + '/mcp' },
+                authorizationServerMetadata: {
+                    issuer: origin,
+                    authorization_endpoint: origin + '/authorize',
+                    token_endpoint: origin + '/token',
+                    response_types_supported: ['code']
+                }
+            });
+            let releaseOld!: () => void;
+            const oldResponse = new Promise<void>(resolve => {
+                releaseOld = resolve;
+            });
+            let releaseRetry!: () => void;
+            const retryResponse = new Promise<void>(resolve => {
+                releaseRetry = resolve;
+            });
+            let retryStarted!: () => void;
+            const retry = new Promise<void>(resolve => {
+                retryStarted = resolve;
+            });
+            (global.fetch as Mock).mockImplementation(async (url, init) => {
+                if (String(url).endsWith('/token')) return Response.json({ access_token: 'new', token_type: 'Bearer' });
+                const id = JSON.parse(init.body).id;
+                if (init.headers.get('authorization') === 'Bearer old') {
+                    if (id === 1) await oldResponse;
+                    return new Response(null, { status: 401 });
+                }
+                if (id === 2) {
+                    retryStarted();
+                    await retryResponse;
+                }
+                return new Response(null, { status: 202 });
+            });
+            const send = (id: number) => transport.send({ jsonrpc: '2.0', method: 'test', id });
+            const first = send(1);
+            const second = send(2);
+            try {
+                await retry;
+                releaseOld();
+                await first;
+            } finally {
+                releaseRetry();
+                await second;
+            }
+        });
+
         it('should throw error when server returns 401 after successful auth', async () => {
             const message: JSONRPCMessage = {
                 jsonrpc: '2.0',
