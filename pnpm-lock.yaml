@@ -1450,6 +1450,9 @@ importers:
       ajv-formats:
         specifier: catalog:runtimeShared
         version: 3.0.1(ajv@8.18.0)
+      esbuild:
+        specifier: ^0.27.7
+        version: 0.27.7
       eslint:
         specifier: catalog:devTools
         version: 9.39.4
