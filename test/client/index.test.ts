@@ -1233,6 +1233,36 @@ test('should handle request timeout', async () => {
     });
 });
 
+test.each(['inputSchema', 'outputSchema'] as const)('listTools accepts boolean subschemas in %s', async schemaKey => {
+    const client = new Client({ name: 'test-client', version: '1.0' });
+    const server = new Server({ name: 'test-server', version: '1.0' }, { capabilities: { tools: {} } });
+    const tools = [
+        { name: 'ordinary', inputSchema: { type: 'object' } },
+        {
+            name: 'boolean-properties',
+            inputSchema: { type: 'object' },
+            [schemaKey]: { type: 'object', properties: { allowed: true, forbidden: false, label: { type: 'string' } } }
+        }
+    ];
+    server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+        await server.connect(serverTransport);
+        await client.connect(clientTransport);
+        expect((await client.listTools()).tools).toEqual([
+            tools[0],
+            {
+                ...tools[1],
+                [schemaKey]: { type: 'object', properties: { allowed: {}, forbidden: { not: {} }, label: { type: 'string' } } }
+            }
+        ]);
+    } finally {
+        await client.close();
+        await server.close();
+    }
+});
+
 /***
  * Test: Handle Tool List Changed Notifications with Auto Refresh
  */
