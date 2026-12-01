@@ -5,7 +5,7 @@
  * (never wrapped) inputResponses, multi-round flows, the round cap, manual
  * mode, and the synthesized handler context contract.
  */
-import type { ElicitResult, JSONRPCMessage, JSONRPCRequest } from '@modelcontextprotocol/core-internal';
+import type { ElicitResult, JSONRPCMessage, JSONRPCRequest, Transport } from '@modelcontextprotocol/core-internal';
 import { InMemoryTransport, SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -112,6 +112,57 @@ describe('auto-fulfilment (default on)', () => {
         expect(retryParams.requestState).toBe('opaque-✓-state');
 
         await client.close();
+    });
+
+    it('completes the retry when the transport delivers one response at a time', async () => {
+        const { clientTx, toolCalls } = await scriptedModernServer((_request, call) =>
+            call === 1 ? { resultType: 'input_required', inputRequests: { name: ELICIT_ENTRY } } : COMPLETE_RESULT
+        );
+        const client = makeClient();
+        let release!: () => void;
+        const held = new Promise<void>(resolve => {
+            release = resolve;
+        });
+        const elicitation = vi.fn(async () => {
+            await held;
+            return { action: 'accept' as const };
+        });
+        client.setRequestHandler('elicitation/create', elicitation);
+        await client.connect(clientTx);
+
+        const transport: Transport = clientTx;
+        const deliver = transport.onmessage!;
+        const processed = vi.fn();
+        let credit = Promise.resolve();
+        transport.onmessage = (message, extra) => {
+            credit = credit.then(
+                () =>
+                    new Promise<void>(resolve =>
+                        deliver(message, {
+                            ...extra,
+                            onMessageProcessed: () => {
+                                processed();
+                                resolve();
+                            }
+                        })
+                    )
+            );
+        };
+
+        const outcome = client.callTool({ name: 'deploy' }, { timeout: 1_000 });
+        try {
+            await vi.waitFor(() => expect(elicitation).toHaveBeenCalledOnce());
+            expect(processed).not.toHaveBeenCalled();
+            release();
+            const result = await outcome;
+            expect(result.content).toEqual(COMPLETE_RESULT.content);
+            expect(toolCalls).toHaveLength(2);
+            await credit;
+        } finally {
+            release();
+            await outcome.catch(() => {});
+            await client.close();
+        }
     });
 
     it('keeps the loop going across multiple rounds and omits requestState when a round carries none', async () => {
