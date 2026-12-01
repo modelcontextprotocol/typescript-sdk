@@ -20,6 +20,8 @@ type ExpandRecursively<T> = T extends object ? (T extends infer O ? { [K in keyo
  * @internal
  */
 const AssertObjectSchema = z.custom<object>((v): v is object => v !== null && (typeof v === 'object' || typeof v === 'function'));
+// Normalize boolean subschemas to their object equivalents for v1 consumers.
+const ToolPropertySchema = z.union([AssertObjectSchema, z.boolean().transform(value => (value ? {} : { not: {} }))]);
 /**
  * A progress token, used to associate progress notifications with the original request.
  */
@@ -1391,7 +1393,7 @@ export const ToolSchema = z.object({
     inputSchema: z
         .object({
             type: z.literal('object'),
-            properties: z.record(z.string(), AssertObjectSchema).optional(),
+            properties: z.record(z.string(), ToolPropertySchema).optional(),
             required: z.array(z.string()).optional()
         })
         .catchall(z.unknown()),
@@ -1403,7 +1405,7 @@ export const ToolSchema = z.object({
     outputSchema: z
         .object({
             type: z.literal('object'),
-            properties: z.record(z.string(), AssertObjectSchema).optional(),
+            properties: z.record(z.string(), ToolPropertySchema).optional(),
             required: z.array(z.string()).optional()
         })
         .catchall(z.unknown())
