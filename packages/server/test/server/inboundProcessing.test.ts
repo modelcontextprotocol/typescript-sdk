@@ -17,7 +17,7 @@ function deferred() {
     });
     return { promise, resolve };
 }
-function fixture(factory: () => McpServer | Promise<McpServer>) {
+function fixture(factory: () => McpServer | Promise<McpServer>, maxSubscriptions?: number) {
     const sent: JSONRPCMessage[] = [];
     const wire: Transport = {
         start: async () => {},
@@ -26,7 +26,7 @@ function fixture(factory: () => McpServer | Promise<McpServer>) {
             sent.push(message);
         })
     };
-    const handle = serveStdio(factory, { transport: wire, onerror: () => {} });
+    const handle = serveStdio(factory, { transport: wire, maxSubscriptions, onerror: () => {} });
     return { wire, handle, sent, receive: (message: JSONRPCMessage, extra?: MessageExtraInfo) => wire.onmessage!(message, extra) };
 }
 const init = {
@@ -87,6 +87,7 @@ test('entry rejection waits for its error response send', async () => {
         { onMessageProcessed: complete }
     );
     await vi.waitFor(() => expect(f.wire.send).toHaveBeenCalledOnce());
+    expect(f.wire.send).toHaveBeenCalledWith(expect.objectContaining({ error: expect.anything() }), { waitForWriteCallback: true });
     expect(complete).not.toHaveBeenCalled();
     write.resolve();
     await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
@@ -271,7 +272,7 @@ test('rejected duplicate listen messages complete without replacing the original
     await f.handle.close();
 });
 
-test('listen teardown joins held acknowledgement and terminal transmission', async () => {
+test.each([false, true])('listen teardown joins held acknowledgement and terminal transmission (ack fails: %s)', async failAck => {
     const f = fixture(() => new McpServer({ name: 'test', version: '1' }, { capabilities: { tools: { listChanged: true } } }));
     const opened = vi.fn();
     f.receive({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: envelope } }, { onMessageProcessed: opened });
@@ -282,7 +283,12 @@ test('listen teardown joins held acknowledgement and terminal transmission', asy
     const written: JSONRPCMessage[] = [];
     f.wire.send = vi.fn(message => {
         written.push(message);
-        return 'method' in message && message.method === 'notifications/subscriptions/acknowledged' ? ack.promise : terminal.promise;
+        if ('method' in message && message.method === 'notifications/subscriptions/acknowledged') {
+            return ack.promise.then(() => {
+                if (failAck) throw new Error('ack failed during close');
+            });
+        }
+        return terminal.promise;
     });
     f.receive(
         {
@@ -296,9 +302,13 @@ test('listen teardown joins held acknowledgement and terminal transmission', asy
     await vi.waitFor(() => expect(written.length).toBe(1));
     const close = f.handle.close();
     await vi.waitFor(() => expect(written.length).toBe(2));
+    expect(vi.mocked(f.wire.send).mock.calls.map(([, options]) => options)).toEqual([
+        { waitForWriteCallback: true },
+        { waitForWriteCallback: true }
+    ]);
     expect(complete).not.toHaveBeenCalled();
     ack.resolve();
-    await Promise.resolve();
+    await nextTurn();
     expect(complete).not.toHaveBeenCalled();
     terminal.resolve();
     await close;
@@ -474,6 +484,93 @@ test.each([false, true])('listen teardown does not block unrelated cancellation 
         if (observe) await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
     } finally {
         write.resolve();
+        held.resolve();
+        await f.handle.close();
+    }
+});
+
+test('failed listen acknowledgement frees the only subscription slot', async () => {
+    const f = fixture(() => new McpServer({ name: 'test', version: '1' }), 1);
+    const complete = vi.fn();
+    const params = { _meta: envelope, notifications: {} };
+    vi.mocked(f.wire.send).mockRejectedValueOnce(new Error('ack failed'));
+    try {
+        f.receive({ jsonrpc: '2.0', id: 1, method: 'subscriptions/listen', params }, { onMessageProcessed: complete });
+        await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
+        f.receive({ jsonrpc: '2.0', id: 2, method: 'subscriptions/listen', params });
+        await vi.waitFor(() => expect(f.sent[0]).toMatchObject({ method: 'notifications/subscriptions/acknowledged' }));
+    } finally {
+        await f.handle.close();
+    }
+});
+
+test('held listen acknowledgement allows unrelated cancellation through the inbound pump', async () => {
+    const ack = deferred();
+    const entered = deferred();
+    const held = deferred();
+    let signal!: AbortSignal;
+    const f = fixture(() => {
+        const server = new McpServer({ name: 'test', version: '1' });
+        server.registerTool('work', { inputSchema: z.object({}) }, async (_args, ctx) => {
+            signal = ctx.mcpReq.signal;
+            entered.resolve();
+            await held.promise;
+            return { content: [] };
+        });
+        return server;
+    });
+    try {
+        f.receive({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'work', arguments: {}, _meta: envelope } });
+        await entered.promise;
+        vi.mocked(f.wire.send).mockImplementationOnce(() => ack.promise);
+        const complete = vi.fn();
+        f.receive(
+            { jsonrpc: '2.0', id: 2, method: 'subscriptions/listen', params: { _meta: envelope, notifications: {} } },
+            { onMessageProcessed: complete }
+        );
+        f.receive({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } });
+        await vi.waitFor(() => expect(signal.aborted).toBe(true));
+        expect(complete).not.toHaveBeenCalled();
+    } finally {
+        ack.resolve();
+        held.resolve();
+        await f.handle.close();
+    }
+});
+
+test.each([false, true])('routed writes follow listener and source completion ownership (observed source: %s)', async observedSource => {
+    const server = new McpServer({ name: 'test', version: '1' }, { capabilities: { tools: { listChanged: true } } });
+    const f = fixture(() => server);
+    const held = deferred();
+    const listener = vi.fn();
+    try {
+        const params = { _meta: envelope, notifications: { toolsListChanged: true } };
+        f.receive({ jsonrpc: '2.0', id: 1, method: 'subscriptions/listen', params });
+        f.receive({ jsonrpc: '2.0', id: 2, method: 'subscriptions/listen', params }, { onMessageProcessed: listener });
+        await vi.waitFor(() => expect(f.sent).toHaveLength(2));
+        expect(vi.mocked(f.wire.send).mock.calls.map(([, options]) => options)).toEqual([undefined, { waitForWriteCallback: true }]);
+        const write = vi.fn<Transport['send']>(() => held.promise);
+        f.wire.send = write;
+        const returned = vi.fn();
+        const sent = server.server
+            .transport!.send(
+                { jsonrpc: '2.0', method: 'notifications/tools/list_changed' },
+                observedSource ? { waitForWriteCallback: true } : undefined
+            )
+            .then(returned);
+        await nextTurn();
+        expect(write.mock.calls.map(([, options]) => options)).toEqual([
+            observedSource ? { waitForWriteCallback: true } : undefined,
+            { waitForWriteCallback: true }
+        ]);
+        expect(returned).toHaveBeenCalledTimes(observedSource ? 0 : 1);
+        f.receive({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2 } });
+        await nextTurn();
+        expect(listener).not.toHaveBeenCalled();
+        held.resolve();
+        await sent;
+        await vi.waitFor(() => expect(listener).toHaveBeenCalledOnce());
+    } finally {
         held.resolve();
         await f.handle.close();
     }

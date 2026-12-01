@@ -65,6 +65,15 @@ test.each([false, true])('completion waits for handler, response send and contro
     await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
 });
 
+test.each([true, false])('request writes opt into chunk settlement only with an observer: %s', async observed => {
+    const { protocol, transport, receive } = await fixture();
+    protocol.setRequestHandler('test/work', { params: z.object({}), result: z.object({}) }, async () => ({}));
+    receive(request, observed ? { onMessageProcessed: vi.fn() } : undefined);
+    await vi.waitFor(() => expect(transport.send).toHaveBeenCalledOnce());
+    const [, options] = vi.mocked(transport.send).mock.calls[0]!;
+    expect(options?.waitForWriteCallback).toBe(observed ? true : undefined);
+});
+
 test('cancellation and close do not settle an unfinished handler', async () => {
     const { protocol, transport, receive } = await fixture();
     const handler = deferred();
@@ -243,4 +252,37 @@ test('completion can immediately reuse a request ID without retaining the previo
     await vi.waitFor(() => expect(secondComplete).toHaveBeenCalledOnce());
     expect(firstComplete).toHaveBeenCalledOnce();
     expect(transport.send).toHaveBeenCalledOnce();
+});
+
+test.each(['response', 'abort'] as const)('observed related request waits for its write after %s', async outcome => {
+    const { protocol, transport, receive } = await fixture();
+    const write = deferred();
+    const complete = vi.fn();
+    const abort = new AbortController();
+    const returned = vi.fn();
+    transport.send = vi.fn(message => ('method' in message && message.method === 'test/related' ? write.promise : Promise.resolve()));
+    protocol.setRequestHandler('test/work', { params: z.object({}), result: z.object({}) }, async (_params, ctx) => {
+        try {
+            await ctx.mcpReq.send({ method: 'test/related' }, z.object({}), { signal: abort.signal });
+        } finally {
+            returned();
+        }
+        return {};
+    });
+    receive(request, { onMessageProcessed: complete });
+    await vi.waitFor(() => expect(transport.send).toHaveBeenCalledOnce());
+    const [related, options] = vi.mocked(transport.send).mock.calls[0]!;
+    if (!('id' in related) || related.id === undefined) throw new Error('expected related request');
+    expect(options?.waitForWriteCallback).toBe(true);
+    if (outcome === 'response') receive({ jsonrpc: '2.0', id: related.id, result: {} });
+    else abort.abort();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+        expect(returned).not.toHaveBeenCalled();
+        expect(complete).not.toHaveBeenCalled();
+    } finally {
+        write.resolve();
+    }
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(returned).toHaveBeenCalledOnce();
 });

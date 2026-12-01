@@ -1,6 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 
-import type { JSONRPCMessage, Transport } from '@modelcontextprotocol/core-internal';
+import type { JSONRPCMessage, Transport, TransportSendOptions } from '@modelcontextprotocol/core-internal';
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/core-internal';
 import { process } from '@modelcontextprotocol/server/_shims';
 
@@ -36,6 +36,10 @@ export class StdioServerTransport implements Transport {
     private _readBuffer: ReadBuffer;
     private _started = false;
     private _closed = false;
+    private _listeningToStdout = false;
+    private _stdoutError?: Error;
+    private _drain?: Promise<void>;
+    private _settleDrain?: (error?: Error) => void;
 
     constructor(
         private _stdin: Readable = process.stdin,
@@ -71,6 +75,7 @@ export class StdioServerTransport implements Transport {
         this.onerror?.(error);
     };
     _onstdouterror = (error: Error) => {
+        this._stdoutError ??= error;
         if (this._closed) {
             // Swallow stdout errors that surface after close. A write accepted before
             // close (`write()` returned true) can still fail asynchronously at the OS
@@ -81,10 +86,11 @@ export class StdioServerTransport implements Transport {
             // listener attached.
             return;
         }
-        this.onerror?.(error);
-        this.close().catch(() => {
-            // Ignore errors during close — we're already in an error path
-        });
+        try {
+            this.onerror?.(error);
+        } finally {
+            this.close().catch(() => {});
+        }
     };
     _onstdinclose = () => {
         // stdin reaching EOF (or being destroyed) means the client has hung up and no
@@ -133,7 +139,14 @@ export class StdioServerTransport implements Transport {
         this._stdin.on('error', this._onerror);
         this._stdin.on('end', this._onstdinclose);
         this._stdin.on('close', this._onstdinclose);
-        this._stdout.on('error', this._onstdouterror);
+        this.listenToStdout();
+    }
+
+    private listenToStdout(): void {
+        if (!this._listeningToStdout) {
+            this._stdout.on('error', this._onstdouterror);
+            this._listeningToStdout = true;
+        }
     }
 
     private processReadBuffer() {
@@ -156,6 +169,7 @@ export class StdioServerTransport implements Transport {
             return;
         }
         this._closed = true;
+        this._settleDrain?.(this._stdoutError ?? new Error('StdioServerTransport is closed'));
 
         // Remove our event listeners first
         this._stdin.off('data', this._ondata);
@@ -183,45 +197,54 @@ export class StdioServerTransport implements Transport {
         this.onclose?.();
     }
 
-    send(message: JSONRPCMessage): Promise<void> {
+    async send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
         if (this._closed) {
-            return Promise.reject(new Error('StdioServerTransport is closed'));
+            throw new Error('StdioServerTransport is closed');
         }
-        return new Promise((resolve, reject) => {
-            const json = serializeMessage(message);
-            let returned = false;
-            let written = false;
-            let failure: Error | undefined;
-            let settled = false;
-            const cleanup = () => {
-                this._stdout.off('error', onError);
-            };
-            const finish = () => {
-                if (settled || !returned || !written) return;
-                settled = true;
-                cleanup();
-                if (failure) reject(failure);
+        const json = serializeMessage(message);
+        this.listenToStdout();
+        if (options?.waitForWriteCallback) {
+            // Drain is global flow control. Lifecycle observers need the callback for this chunk,
+            // even if the transport closes or stdout emits an error in the meantime.
+            let complete!: (error?: Error) => void;
+            const written = new Promise<Error | undefined>(resolve => {
+                complete = resolve;
+            });
+            this._stdout.write(json, error => complete(error ?? this._stdoutError));
+            // A custom Writable can call the callback and then fail before write() returns.
+            const synchronousError = this._stdoutError;
+            const failure = (await written) ?? synchronousError;
+            if (failure) throw failure;
+            return;
+        }
+
+        const accepted = this._stdout.write(json);
+        if (this._closed) {
+            // A custom Writable can report an error or close synchronously inside write().
+            throw this._stdoutError ?? new Error('StdioServerTransport is closed');
+        }
+        if (accepted) return;
+        if (this._stdout.destroyed || this._stdout.writableEnded) {
+            throw this._stdout.errored ?? new Error('stdout closed before drain');
+        }
+        // All writers blocked on the same stream resume on the same drain event.
+        this._drain ??= new Promise<void>((resolve, reject) => {
+            const onDrain = () => settle();
+            const onClose = () => settle(this._stdout.errored ?? new Error('stdout closed before drain'));
+            const settle = (error?: Error) => {
+                this._stdout.off('drain', onDrain);
+                this._stdout.off('close', onClose);
+                this._stdout.off('finish', onClose);
+                this._drain = undefined;
+                this._settleDrain = undefined;
+                if (error) reject(error);
                 else resolve();
             };
-            const onError = (error: Error) => {
-                failure = error;
-                finish();
-            };
-            this._stdout.prependOnceListener('error', onError);
-            try {
-                // The callback owns this chunk. A drain event is global flow control
-                // and may never occur when the stream ends or is destroyed.
-                this._stdout.write(json, error => {
-                    written = true;
-                    if (error) failure = error;
-                    finish();
-                });
-                returned = true;
-                finish();
-            } catch (error) {
-                cleanup();
-                reject(error);
-            }
+            this._settleDrain = settle;
+            this._stdout.once('drain', onDrain);
+            this._stdout.once('close', onClose);
+            this._stdout.once('finish', onClose);
         });
+        return this._drain;
     }
 }

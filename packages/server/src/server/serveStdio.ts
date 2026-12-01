@@ -164,7 +164,10 @@ class StdioConnectionChannel implements Transport {
          * modern-era listen router to fan a change notification out onto the
          * active subscriptions instead of broadcasting it unsolicited.
          */
-        private readonly _outboundIntercept?: (message: JSONRPCMessage) => 'handled' | undefined | Promise<'handled' | undefined>
+        private readonly _outboundIntercept?: (
+            message: JSONRPCMessage,
+            options?: TransportSendOptions
+        ) => 'handled' | undefined | Promise<'handled' | undefined>
     ) {}
 
     async start(): Promise<void> {
@@ -187,7 +190,7 @@ class StdioConnectionChannel implements Transport {
             // sends are dropped.
             return;
         }
-        if ((await this._outboundIntercept?.(message)) === 'handled') {
+        if ((await this._outboundIntercept?.(message, options)) === 'handled') {
             return;
         }
         if (this._closed) {
@@ -402,10 +405,12 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
         }
     };
 
-    const writeErrorResponse = (id: RequestId, code: number, message: string, data?: unknown): Promise<void> =>
-        wire
-            .send({ jsonrpc: '2.0', id, error: { code, message, ...(data !== undefined && { data }) } })
-            .catch(error => reportError(toError(error)));
+    const sendFrame = async (message: JSONRPCMessage, observed: boolean): Promise<void> =>
+        observed ? wire.send(message, { waitForWriteCallback: true }) : wire.send(message);
+    const writeErrorResponse = (id: RequestId, code: number, message: string, extra?: MessageExtraInfo, data?: unknown): Promise<void> =>
+        sendFrame({ jsonrpc: '2.0', id, error: { code, message, ...(data !== undefined && { data }) } }, !!extra?.onMessageProcessed).catch(
+            error => reportError(toError(error))
+        );
 
     /**
      * Entry-handled `subscriptions/listen` for this connection: holds the
@@ -419,7 +424,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
     const listenRouter = new StdioListenRouter(options.maxSubscriptions ?? DEFAULT_MAX_SUBSCRIPTIONS);
 
     /** Outbound intercept installed on a modern instance's channel. */
-    const modernOutboundIntercept = async (message: JSONRPCMessage): Promise<'handled' | undefined> => {
+    const modernOutboundIntercept = async (message: JSONRPCMessage, sendOptions?: TransportSendOptions): Promise<'handled' | undefined> => {
         if (!isJSONRPCNotification(message)) return undefined;
         const routed = listenRouter.routeOutbound(message);
         if (routed === 'passthrough') return undefined;
@@ -428,23 +433,22 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
         // it is dropped — the modern era never delivers an un-requested
         // change type unsolicited). Nothing else from the instance is
         // affected.
-        const deliveries = routed.map(stamped => {
+        const deliveries: Promise<void>[] = [];
+        for (const stamped of routed) {
             const id = stamped.params?._meta?.['io.modelcontextprotocol/subscriptionId'];
             const record = typeof id === 'number' || typeof id === 'string' ? listenCompletions.get(id) : undefined;
-            let delivery: Promise<void>;
-            try {
-                delivery = wire.send({ jsonrpc: '2.0', ...stamped }).catch(error => reportError(toError(error)));
-            } catch (error) {
-                reportError(toError(error));
-                delivery = Promise.resolve();
+            const delivery = sendFrame({ jsonrpc: '2.0', ...stamped }, !!record?.complete || !!sendOptions?.waitForWriteCallback).catch(
+                error => reportError(toError(error))
+            );
+            if (record?.complete) {
+                record.deliveries.add(delivery);
+                void delivery.then(() => record.deliveries.delete(delivery));
             }
-            record?.deliveries.add(delivery);
-            void delivery.then(() => record?.deliveries.delete(delivery));
-            return delivery;
-        });
-        // Start the routed snapshot without an intervening await: cancellation cannot
-        // retire an id and then observe a deferred new write from this same snapshot.
-        await Promise.all(deliveries);
+            if (sendOptions?.waitForWriteCallback) deliveries.push(delivery);
+        }
+        // A bounded source owns every routed copy. Unobserved senders keep
+        // their fire-and-forget behavior, even when a listener owns its copy.
+        if (deliveries.length > 0) await Promise.all(deliveries);
         return 'handled';
     };
 
@@ -466,7 +470,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
         listenCompletions.delete(id);
         record.complete?.();
     };
-    const tryServeListen = async (message: JSONRPCMessage, extra?: MessageExtraInfo): Promise<boolean> => {
+    const tryServeListen = (message: JSONRPCMessage, extra?: MessageExtraInfo): boolean => {
         if (isJSONRPCRequest(message) && message.method === 'subscriptions/listen') {
             // Entry-handled listen is its own request-handling subsystem; it
             // applies the same per-request envelope rung the instance's
@@ -502,22 +506,29 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
             } else {
                 reply = listenRouter.serve(message);
             }
+            if ('error' in reply) {
+                void sendFrame(reply, !!extra?.onMessageProcessed)
+                    .catch(error => reportError(toError(error)))
+                    .then(() => extra?.onMessageProcessed?.());
+                return true;
+            }
+            // Install the record before send: a transport may close synchronously.
             let acknowledge!: () => void;
             const acknowledgement = new Promise<void>(resolve => {
                 acknowledge = resolve;
             });
-            // Register completion before send, which may synchronously close the wire.
-            if (!('error' in reply)) {
-                listenCompletions.set(message.id, { complete: extra?.onMessageProcessed, acknowledgement, deliveries: new Set() });
-            }
-            // Queue the acknowledgement before a running handler can emit a routed change.
-            try {
-                await wire.send('error' in reply ? reply : { jsonrpc: '2.0', method: reply.method, params: reply.params });
-            } catch (error) {
-                reportError(toError(error));
-            } finally {
-                acknowledge();
-            }
+            const record = { complete: extra?.onMessageProcessed, acknowledgement, deliveries: new Set<Promise<void>>() };
+            listenCompletions.set(message.id, record);
+            // Queue the acknowledgement ahead of routed traffic, but let the
+            // inbound pump deliver cancellation while the wire write is pending.
+            void sendFrame({ jsonrpc: '2.0', method: reply.method, params: reply.params }, !!record.complete)
+                .catch(error => {
+                    if (listenCompletions.get(message.id) === record && listenRouter.cancel(message.id)) {
+                        void completeListen(message.id);
+                    }
+                    reportError(toError(error));
+                })
+                .finally(acknowledge);
             return true;
         }
         if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
@@ -539,6 +550,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
     const answerLegacyRejection = (
         request: JSONRPCRequest,
         reason: 'initialize' | 'no-claim',
+        extra?: MessageExtraInfo,
         requestedVersion?: string
     ): Promise<void> => {
         const rejection = modernOnlyStrictRejection(
@@ -549,7 +561,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
             return Promise.resolve();
         }
         reportError(new Error(`Rejected 2025-era request on a modern-only stdio connection (${rejection.cell}): ${rejection.message}`));
-        return writeErrorResponse(request.id, rejection.code, rejection.message, rejection.data);
+        return writeErrorResponse(request.id, rejection.code, rejection.message, extra, rejection.data);
     };
 
     const onInstanceClosed = (channel: StdioConnectionChannel) => {
@@ -654,10 +666,11 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                             typeof (message.params as { protocolVersion?: unknown }).protocolVersion === 'string'
                                 ? ((message.params as { protocolVersion: string }).protocolVersion as string)
                                 : undefined;
-                        await answerLegacyRejection(message, 'initialize', requestedVersion);
+                        await answerLegacyRejection(message, 'initialize', extra, requestedVersion);
                         return;
                     }
-                    if (state.era === 'modern' && (await tryServeListen(message, extra))) {
+                    if (state.era === 'modern' && tryServeListen(message, extra)) {
+                        delegated = isJSONRPCRequest(message);
                         return;
                     }
                     if (isTornDown()) {
@@ -682,7 +695,9 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                     case 'invalid-envelope': {
                         const detail = `Invalid _meta envelope for protocol revision 2026-07-28: ${opening.issue.key}: ${opening.issue.problem}`;
                         if (isJSONRPCRequest(message)) {
-                            await writeErrorResponse(message.id, ProtocolErrorCode.InvalidParams, detail, { envelope: opening.issue });
+                            await writeErrorResponse(message.id, ProtocolErrorCode.InvalidParams, detail, extra, {
+                                envelope: opening.issue
+                            });
                         } else {
                             reportError(new Error(`Discarded a notification with a malformed envelope: ${detail}`));
                         }
@@ -695,7 +710,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                                 requested: opening.requested
                             });
                             reportError(error);
-                            await writeErrorResponse(message.id, error.code, error.message, error.data);
+                            await writeErrorResponse(message.id, error.code, error.message, extra, error.data);
                         } else {
                             reportError(new Error(`Discarded a notification claiming unsupported protocol revision ${opening.requested}`));
                         }
@@ -756,7 +771,8 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                             }
                             state = { phase: 'pinned', era: 'modern', instance };
                         }
-                        if (await tryServeListen(message, extra)) {
+                        if (tryServeListen(message, extra)) {
+                            delegated = isJSONRPCRequest(message);
                             return;
                         }
                         if (isTornDown()) {
@@ -770,7 +786,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                     case 'legacy': {
                         if (legacyMode === 'reject') {
                             if (isJSONRPCRequest(message)) {
-                                await answerLegacyRejection(message, opening.reason, opening.requestedVersion);
+                                await answerLegacyRejection(message, opening.reason, extra, opening.requestedVersion);
                             }
                             // Claim-less notifications are accepted and dropped (the
                             // stdio analog of the HTTP entry's 202-and-drop); the
@@ -805,18 +821,11 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
             })();
         } catch (error) {
             if (isJSONRPCRequest(message)) {
-                await writeErrorResponse(message.id, ProtocolErrorCode.InternalError, 'Internal server error');
+                await writeErrorResponse(message.id, ProtocolErrorCode.InternalError, 'Internal server error', extra);
             }
             reportError(toError(error));
         } finally {
-            if (
-                !delegated &&
-                !(
-                    isJSONRPCRequest(message) &&
-                    listenCompletions.get(message.id)?.complete === extra?.onMessageProcessed &&
-                    extra?.onMessageProcessed !== undefined
-                )
-            ) {
+            if (!delegated) {
                 extra?.onMessageProcessed?.();
             }
         }
@@ -848,7 +857,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                     // entry's internal-server-error response). Notifications
                     // carry no id to answer and are only reported.
                     if (isJSONRPCRequest(message)) {
-                        await writeErrorResponse(message.id, ProtocolErrorCode.InternalError, 'Internal server error');
+                        await writeErrorResponse(message.id, ProtocolErrorCode.InternalError, 'Internal server error', extra);
                     }
                     reportError(toError(error));
                     extra?.onMessageProcessed?.();
@@ -872,7 +881,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
         // before the wire is closed, so the client distinguishes graceful end
         // from a transport drop.
         for (const result of listenRouter.teardownAll()) {
-            await wire.send(result).catch(error => reportError(toError(error)));
+            await sendFrame(result, !!listenCompletions.get(result.id)?.complete).catch(error => reportError(toError(error)));
             await completeListen(result.id);
         }
         if (current.phase === 'probe' || current.phase === 'pinned') {
