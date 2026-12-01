@@ -1670,14 +1670,13 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         );
                         return;
                     }
-                    validateStandardSchema(resultSchema, response.result).then(parseResult => {
+                    return validateStandardSchema(resultSchema, response.result).then(parseResult => {
                         if (parseResult.success) {
                             resolve(parseResult.data);
                         } else {
                             reject(new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${request.method}: ${parseResult.error}`));
                         }
                     }, reject);
-                    return;
                 }
 
                 // Codec decode hop — the structural V-1 home. The era codec

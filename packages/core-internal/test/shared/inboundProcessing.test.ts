@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { vi } from 'vitest';
 import * as z from 'zod/v4';
+import { SdkErrorCode } from '../../src/errors/sdkErrors';
 import type { BaseContext } from '../../src/shared/protocol';
 import type { OperationScope } from '../../src/shared/instrumentation';
 import { Protocol, setProtocolInstrumentation } from '../../src/shared/protocol';
@@ -150,6 +151,44 @@ test.each([false, true])('inbound response completion joins asynchronous SDK res
     expect(await result).toEqual({ value: 'accepted' });
     await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
     if (instrumented) expect(f.spanEnd).toHaveBeenCalledExactlyOnceWith({ type: 'result', result: { value: 'accepted' } });
+});
+
+test.each(['valid', 'invalid'] as const)('inbound completion waits for %s async extension result validation', async outcome => {
+    const { protocol, transport, receive } = await fixture();
+    const held = deferred();
+    const entered = deferred();
+    const signal = new AbortController().signal;
+    const removeAbortListener = vi.spyOn(signal, 'removeEventListener');
+    const complete = vi.fn();
+    const extensionResult = { resultType: 'test/extension', value: 'accepted' };
+    const schema = z.object({ resultType: z.literal(extensionResult.resultType), value: z.string() }).superRefine(async (_result, ctx) => {
+        entered.resolve();
+        await held.promise;
+        if (outcome === 'invalid') ctx.addIssue({ code: 'custom', message: 'Rejected extension result' });
+    });
+    protocol.acceptResultType('test/work', extensionResult.resultType);
+    const result = protocol.request({ method: 'test/work' }, schema, { signal });
+    await vi.waitFor(() => expect(transport.send).toHaveBeenCalledOnce());
+    const outbound = vi.mocked(transport.send).mock.calls[0]![0];
+    if (!('id' in outbound) || outbound.id === undefined) throw new Error('expected outbound request');
+    receive({ jsonrpc: '2.0', id: outbound.id, result: extensionResult }, { onMessageProcessed: complete });
+
+    try {
+        await entered.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(complete).not.toHaveBeenCalled();
+    } finally {
+        held.resolve();
+        if (outcome === 'valid') {
+            await expect(result).resolves.toEqual(extensionResult);
+        } else {
+            await expect(result).rejects.toMatchObject({ code: SdkErrorCode.InvalidResult });
+        }
+    }
+
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(removeAbortListener).toHaveBeenCalledExactlyOnceWith('abort', expect.any(Function));
+    expect(removeAbortListener.mock.invocationCallOrder[0]).toBeLessThan(complete.mock.invocationCallOrder[0]!);
 });
 
 test.each(['cancelled', 'closed'] as const)('an instrumented %s request stays admitted until its handler settles', async outcome => {
