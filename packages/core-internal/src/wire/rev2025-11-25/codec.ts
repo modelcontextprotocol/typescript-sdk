@@ -134,11 +134,8 @@ export const rev2025Codec: WireCodec = {
         } as Result;
     },
 
-    // The −32002 resource-not-found domain code maps to −32602 on the wire on
-    // this era too (matching what the deployed v1.x SDK already emits — this
-    // is not a behavior change for v1.x peers). There is deliberately no era
-    // branch that preserves −32002.
-    encodeErrorCode: (code: number): number => (code === -32_002 ? -32_602 : code),
+    // Identity: −32002 is this revision's resource-not-found code, so a handler that throws it keeps it.
+    encodeErrorCode: (code: number): number => code,
 
     // The 2025 era never requires a per-request envelope.
     checkInboundEnvelope: (_material: LiftedWireMaterial): string | undefined => undefined

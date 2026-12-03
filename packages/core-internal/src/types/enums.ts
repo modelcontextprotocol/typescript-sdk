@@ -14,13 +14,12 @@ export enum ProtocolErrorCode {
     /**
      * Resource not found.
      *
-     * Receive-tolerated only: the SDK never EMITS `-32002` — `resources/read`
-     * misses answer `-32602` (Invalid Params) on every protocol revision per
-     * the 2026-07-28 spec MUST, and a handler-thrown `-32002` is mapped to
-     * `-32602` at the era encode seam. The member stays importable so clients
-     * can recognise `-32002` from peers built on earlier SDK releases (the
-     * spec's "clients SHOULD also accept `-32002`" backwards-compatibility
-     * clause). Throw `ResourceNotFoundError` instead.
+     * The 2025-11-25 resource-not-found code. The SDK's own `resources/read`
+     * misses answer `-32602` (Invalid Params) on every protocol revision. A
+     * handler-thrown `-32002` keeps its code on 2025-11-25 sessions and is
+     * mapped to `-32602` on 2026-07-28 sessions, per that revision's MUST.
+     * Clients recognise `-32002` from peers (the spec's "clients SHOULD also
+     * accept `-32002`" clause). Prefer throwing `ResourceNotFoundError`.
      */
     ResourceNotFound = -32_002,
     /**
