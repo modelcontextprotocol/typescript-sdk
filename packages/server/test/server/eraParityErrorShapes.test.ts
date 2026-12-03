@@ -41,6 +41,9 @@ const ENVELOPE = {
  * - The modern era requires the per-request `_meta` envelope on every
  *   request; the inputs below carry it on the modern leg only, where it is
  *   wire-level bookkeeping that never reaches handlers.
+ * - Error code: a handler-thrown `-32002` (resource not found) keeps that
+ *   code on the 2025-era path and is emitted as `-32602` on the modern path,
+ *   as each revision's spec documents. Asserted literally below.
  * - The malformed-body divergences enumerated in {@link KNOWN_EDGE_DIVERGENCES},
  *   asserted literally on both legs by the divergence-table test below.
  */
@@ -192,17 +195,16 @@ describe('era-parity error shapes', () => {
         expect(modern.status).toBe(404);
     });
 
-    it('a handler-thrown protocol error produces the same in-band JSON-RPC error on both legs', async () => {
+    it('a handler-thrown -32002 stays -32002 on the 2025 leg and becomes -32602 on the modern leg', async () => {
         const input = { jsonrpc: '2.0', id: 12, method: 'app/fail', params: {} };
         const legacy = await legacyLeg(input);
         const modern = await modernLeg(input);
 
         expect(legacy.status).toBe(200);
         expect(modern.status).toBe(200);
-        // The encode seam selects the wire code: a handler-thrown −32002 is
-        // emitted as −32602 on BOTH eras (no era branch preserves −32002).
-        expect(legacy.error).toMatchObject({ code: -32_602, message: 'resource missing' });
-        expect(modern.error).toEqual(legacy.error);
+        // Enumerated difference: error code.
+        expect(legacy.error).toMatchObject({ code: -32_002, message: 'resource missing' });
+        expect(modern.error).toEqual({ ...legacy.error, code: -32_602 });
     });
 
     it('a handler-level invalid-params rejection produces the same in-band error code on both legs', async () => {
