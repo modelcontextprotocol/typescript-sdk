@@ -1431,6 +1431,37 @@ describe('OAuth Authorization', () => {
             });
 
             expect(authorizationUrl.searchParams.get('prompt')).toBe('consent');
+            expect(authorizationUrl.searchParams.getAll('prompt')).toEqual(['consent']);
+        });
+
+        it('sets single prompt=consent without duplicating when authorization_endpoint already includes prompt (#3274)', async () => {
+            for (const advertisedPrompt of ['consent', 'select_account']) {
+                const { authorizationUrl } = await startAuthorization('https://auth.example.com', {
+                    metadata: {
+                        ...validMetadata,
+                        authorization_endpoint: `https://auth.example.com/auth?prompt=${advertisedPrompt}`
+                    },
+                    clientInformation: validClientInfo,
+                    redirectUrl: 'http://localhost:3000/callback',
+                    scope: 'read offline_access'
+                });
+
+                expect(authorizationUrl.searchParams.getAll('prompt')).toEqual(['consent']);
+            }
+        });
+
+        it("preserves existing prompt query parameter when scope omits 'offline_access'", async () => {
+            const { authorizationUrl } = await startAuthorization('https://auth.example.com', {
+                metadata: {
+                    ...validMetadata,
+                    authorization_endpoint: 'https://auth.example.com/auth?prompt=select_account'
+                },
+                clientInformation: validClientInfo,
+                redirectUrl: 'http://localhost:3000/callback',
+                scope: 'read write'
+            });
+
+            expect(authorizationUrl.searchParams.getAll('prompt')).toEqual(['select_account']);
         });
 
         it.each([validMetadata, validOpenIdMetadata])('uses metadata authorization_endpoint when provided', async baseMetadata => {
