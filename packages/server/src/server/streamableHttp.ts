@@ -1177,6 +1177,11 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
                 throw new Error('Cannot send a response on a standalone SSE stream unless resuming a previous client request');
             }
 
+            // Without a session, the response to a server-to-client request has nowhere to come back to.
+            if (!this.sessionIdGenerator && isJSONRPCRequest(message)) {
+                throw new Error('Cannot send a server-to-client request outside a client request in stateless mode');
+            }
+
             // Generate and store event ID if event store is provided
             // Store even if stream is disconnected so events can be replayed on reconnect
             let eventId: string | undefined;
