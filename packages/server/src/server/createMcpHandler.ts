@@ -731,6 +731,25 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
     const legacyHandler: LegacyHttpHandler | undefined =
         legacy === 'reject' ? undefined : createLegacyStatelessFallback(factory, reportError, options.keepAliveMs, maxRequestBodySize);
 
+    /**
+     * Tear down a factory-produced instance that is being aborted before
+     * `invoke()` connects it to a transport. `Protocol.close()` only closes an
+     * attached transport, so an unconnected instance's `server.onclose` cleanup
+     * hook would otherwise never run.
+     */
+    async function disposeBeforeConnect(product: McpServer | Server): Promise<void> {
+        const server = product instanceof McpServer ? product.server : product;
+        const wasConnected = server.transport !== undefined;
+        await product.close().catch(error => reportError(toError(error)));
+        if (!wasConnected) {
+            try {
+                server.onclose?.();
+            } catch (error) {
+                reportError(toError(error));
+            }
+        }
+    }
+
     async function serveModern(route: InboundModernRoute, request: Request, authInfo: AuthInfo | undefined): Promise<Response> {
         const claimedRevision = route.classification.revision;
         if (claimedRevision === undefined || !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(claimedRevision)) {
@@ -803,14 +822,14 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             requestInfo: request
         });
         if (closed) {
-            await product.close().catch(reportError);
+            await disposeBeforeConnect(product);
             return new Response(null, { status: 499 });
         }
         const server = product instanceof McpServer ? product.server : product;
         // The checks below read the instance, so async extension setups must have finished.
         await extensionsSettled(server);
         if (closed) {
-            await product.close().catch(reportError);
+            await disposeBeforeConnect(product);
             return new Response(null, { status: 499 });
         }
         assertNotServing(server);
@@ -883,7 +902,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
 
         // Checked again after the awaits above, before anything is written to the instance.
         if (closed) {
-            await product.close().catch(reportError);
+            await disposeBeforeConnect(product);
             return new Response(null, { status: 499 });
         }
         assertNotServing(server);

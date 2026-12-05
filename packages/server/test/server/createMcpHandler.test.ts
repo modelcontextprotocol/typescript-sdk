@@ -944,6 +944,7 @@ describe('createMcpHandler — close()', () => {
             factoryStarted = resolve;
         });
         const toolCalls = vi.fn();
+        const onClose = vi.fn();
         let closeCalls = 0;
 
         const handler = createMcpHandler(async () => {
@@ -952,6 +953,7 @@ describe('createMcpHandler — close()', () => {
                 releaseFactory = resolve;
             });
             const mcpServer = new McpServer({ name: 'close-race-factory', version: '1.0.0' });
+            mcpServer.server.onclose = onClose;
             const realClose = mcpServer.close.bind(mcpServer);
             mcpServer.close = async () => {
                 closeCalls += 1;
@@ -974,6 +976,7 @@ describe('createMcpHandler — close()', () => {
         const response = await pending;
         expect(response.status).toBe(499);
         expect(closeCalls).toBe(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
         expect(toolCalls).not.toHaveBeenCalled();
     });
 
@@ -984,6 +987,7 @@ describe('createMcpHandler — close()', () => {
             setupStarted = resolve;
         });
         const toolCalls = vi.fn();
+        const onClose = vi.fn();
         let closeCalls = 0;
 
         const handler = createMcpHandler(() => {
@@ -1003,6 +1007,7 @@ describe('createMcpHandler — close()', () => {
                     ]
                 }
             );
+            mcpServer.server.onclose = onClose;
             const realClose = mcpServer.close.bind(mcpServer);
             mcpServer.close = async () => {
                 closeCalls += 1;
@@ -1025,6 +1030,7 @@ describe('createMcpHandler — close()', () => {
         const response = await pending;
         expect(response.status).toBe(499);
         expect(closeCalls).toBe(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
         expect(toolCalls).not.toHaveBeenCalled();
     });
 
@@ -1035,10 +1041,12 @@ describe('createMcpHandler — close()', () => {
             scopeCheckStarted = resolve;
         });
         const toolCalls = vi.fn();
+        const onClose = vi.fn();
         let closeCalls = 0;
 
         const handler = createMcpHandler(() => {
             const mcpServer = new McpServer({ name: 'close-race-scope', version: '1.0.0' });
+            mcpServer.server.onclose = onClose;
             const realClose = mcpServer.close.bind(mcpServer);
             mcpServer.close = async () => {
                 closeCalls += 1;
@@ -1074,6 +1082,7 @@ describe('createMcpHandler — close()', () => {
         const response = await pending;
         expect(response.status).toBe(499);
         expect(closeCalls).toBe(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
         expect(toolCalls).not.toHaveBeenCalled();
     });
 
@@ -1083,6 +1092,7 @@ describe('createMcpHandler — close()', () => {
         const factoryReady = new Promise<void>(resolve => {
             factoryStarted = resolve;
         });
+        const onClose = vi.fn();
         let closeCalls = 0;
 
         const handler = createMcpHandler(async () => {
@@ -1091,6 +1101,7 @@ describe('createMcpHandler — close()', () => {
                 releaseFactory = resolve;
             });
             const mcpServer = new McpServer({ name: 'close-race-listen', version: '1.0.0' });
+            mcpServer.server.onclose = onClose;
             const realClose = mcpServer.close.bind(mcpServer);
             mcpServer.close = async () => {
                 closeCalls += 1;
@@ -1116,6 +1127,7 @@ describe('createMcpHandler — close()', () => {
         const response = await pending;
         expect(response.status).toBe(499);
         expect(closeCalls).toBe(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
     });
 });
 
