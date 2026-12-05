@@ -1561,6 +1561,15 @@ describe('WebStandardStreamableHTTPServerTransport SSE keep-alive', () => {
     });
 });
 
+describe('WebStandardStreamableHTTPServerTransport stateless send', () => {
+    it('rejects a server-to-client request with no related request, but not a notification', async () => {
+        const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+
+        await expect(transport.send({ jsonrpc: '2.0', id: 1, method: 'roots/list' })).rejects.toThrow(/stateless mode/);
+        await expect(transport.send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })).resolves.toBeUndefined();
+    });
+});
+
 describe('WebStandardStreamableHTTPServerTransport request body limits', () => {
     let transport: WebStandardStreamableHTTPServerTransport;
 
