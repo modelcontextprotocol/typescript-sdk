@@ -168,6 +168,21 @@ The Resource Server helpers did not move there: `requireBearerAuth`, `mcpAuthMet
 
 HTTP SSE streams emit a `: keepalive` comment every 15 seconds by default so client body-idle timeouts and intermediaries do not terminate an otherwise idle connection. Configure the interval with `keepAliveMs` on the transport or `createMcpHandler`; set it to `0` to disable heartbeats.
 
+## Tool's generated `inputSchema` is `{"type":"object","properties":{}}` (empty) or `tools/list` crashes
+
+On **v1**, `inputSchema` takes a **raw shape** — a plain object mapping each argument to a Zod type:
+
+```ts
+// v1 — correct
+server.registerTool('greet', { inputSchema: { name: z.string() } }, handler);
+```
+
+Passing a full Zod object instead — `inputSchema: z.object({ name: z.string() })` — is not rejected: v1 iterates the shape keys, finds none it recognizes, and either emits an empty `properties` object in `tools/list` (the tool accepts no arguments at runtime) or crashes the listing depending on the Zod version. The registration call itself looks fine, so the failure surfaces far from the cause — usually when a client calls the tool with arguments that the empty schema then rejects.
+
+**Fix on v1:** unwrap the object — pass `z.object({...}).shape` or write the shape literal directly.
+
+**On v2 the rule is inverted:** `inputSchema` takes a **schema object** (`z.object({...})`, ArkType, Valibot via `@valibot/to-json-schema`), and the raw-shape form is deprecated. If you migrated to v2 and see the same empty-schema symptom in the opposite direction — you kept a raw shape where v2 expects a schema — wrap it: `inputSchema: z.object({ name: z.string() })`. See the [upgrade guide](./migration/upgrade-to-v2.md) and [Schema libraries](./advanced/schema-libraries.md).
+
 ## Recap
 
 - Every heading on this page is the exact message you searched for.
@@ -175,6 +190,7 @@ HTTP SSE streams emit a `: keepalive` comment every 15 seconds by default so cli
 - `TS2589` means two `zod` copies in the dependency tree.
 - The SDK raises `ERA_NEGOTIATION_FAILED` and `METHOD_NOT_SUPPORTED_BY_PROTOCOL_VERSION` locally — neither is a wire error.
 - Server SSE and the Authorization Server helpers live in `@modelcontextprotocol/server-legacy`.
+- An empty generated `inputSchema` means the wrong schema form for the major version — raw shape on v1, schema object on v2.
 
 <!-- maintainers: an entry on this page lives only as long as the surface that
 produces it. When an era, package, or supported Node.js version is removed,
