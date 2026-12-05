@@ -793,14 +793,26 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             }
         }
 
+        if (closed) {
+            return new Response(null, { status: 499 });
+        }
+
         const product = await factory({
             era: 'modern',
             ...(authInfo !== undefined && { authInfo }),
             requestInfo: request
         });
+        if (closed) {
+            await product.close().catch(reportError);
+            return new Response(null, { status: 499 });
+        }
         const server = product instanceof McpServer ? product.server : product;
         // The checks below read the instance, so async extension setups must have finished.
         await extensionsSettled(server);
+        if (closed) {
+            await product.close().catch(reportError);
+            return new Response(null, { status: 499 });
+        }
         assertNotServing(server);
 
         // Entry-handled `subscriptions/listen`: the router owns ack-first /
@@ -870,6 +882,10 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         }
 
         // Checked again after the awaits above, before anything is written to the instance.
+        if (closed) {
+            await product.close().catch(reportError);
+            return new Response(null, { status: 499 });
+        }
         assertNotServing(server);
 
         // Era-write at instance binding, then modern-only handler installation —
