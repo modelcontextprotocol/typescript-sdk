@@ -20,6 +20,16 @@ type ExpandRecursively<T> = T extends object ? (T extends infer O ? { [K in keyo
  * @internal
  */
 const AssertObjectSchema = z.custom<object>((v): v is object => v !== null && (typeof v === 'object' || typeof v === 'function'));
+
+/**
+ * A JSON Schema 2020-12 subschema. Besides objects, JSON Schema allows `true` (accepts anything) and `false`
+ * (accepts nothing). Some generators emit them, for example google/jsonschema-go (used by the Go SDK) encodes
+ * an empty schema as `true`. They are accepted at runtime so one such tool does not fail a whole `tools/list`.
+ * The static type stays `object` to match the spec types in `spec.types.ts`.
+ */
+const JsonSchemaPropertySchema = z.custom<object>(
+    (v): v is object => typeof v === 'boolean' || (v !== null && (typeof v === 'object' || typeof v === 'function'))
+);
 /**
  * A progress token, used to associate progress notifications with the original request.
  */
@@ -1391,7 +1401,7 @@ export const ToolSchema = z.object({
     inputSchema: z
         .object({
             type: z.literal('object'),
-            properties: z.record(z.string(), AssertObjectSchema).optional(),
+            properties: z.record(z.string(), JsonSchemaPropertySchema).optional(),
             required: z.array(z.string()).optional()
         })
         .catchall(z.unknown()),
@@ -1403,7 +1413,7 @@ export const ToolSchema = z.object({
     outputSchema: z
         .object({
             type: z.literal('object'),
-            properties: z.record(z.string(), AssertObjectSchema).optional(),
+            properties: z.record(z.string(), JsonSchemaPropertySchema).optional(),
             required: z.array(z.string()).optional()
         })
         .catchall(z.unknown())
