@@ -7,6 +7,7 @@ import {
     CallToolResultSchema,
     CompleteRequestSchema,
     ToolSchema,
+    ListToolsResultSchema,
     ToolUseContentSchema,
     ToolResultContentSchema,
     ToolChoiceSchema,
@@ -464,6 +465,47 @@ describe('Types', () => {
             };
             const result = ToolSchema.safeParse(tool);
             expect(result.success).toBe(true);
+        });
+
+        test('should accept boolean subschemas in inputSchema and outputSchema properties', () => {
+            const tool = {
+                name: 'test',
+                inputSchema: {
+                    type: 'object',
+                    properties: { anything: true, nothing: false }
+                },
+                outputSchema: {
+                    type: 'object',
+                    properties: { data: true, id: { type: 'string' } }
+                }
+            };
+            const result = ToolSchema.safeParse(tool);
+            expect(result.success).toBe(true);
+        });
+
+        test('should not reject a whole tools/list result because of a boolean subschema', () => {
+            const result = ListToolsResultSchema.safeParse({
+                tools: [
+                    { name: 'valid', inputSchema: { type: 'object' } },
+                    {
+                        name: 'go-any-field',
+                        inputSchema: { type: 'object' },
+                        outputSchema: { type: 'object', properties: { data: true } }
+                    }
+                ]
+            });
+            expect(result.success).toBe(true);
+            expect(result.success && result.data.tools).toHaveLength(2);
+        });
+
+        test('should still reject non-schema values in properties', () => {
+            const tool = {
+                name: 'test',
+                inputSchema: { type: 'object' },
+                outputSchema: { type: 'object', properties: { data: 'string' } }
+            };
+            const result = ToolSchema.safeParse(tool);
+            expect(result.success).toBe(false);
         });
 
         test('should still require type: object at root for inputSchema', () => {
