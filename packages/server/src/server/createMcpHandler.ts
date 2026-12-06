@@ -514,10 +514,16 @@ async function classifyEntryRequest(
             try {
                 const read = await readRequestBody(request, maxRequestBodySize);
                 if (read.tooLarge) {
+                    if (forwardRequest !== request) {
+                        void forwardRequest.body?.cancel().catch(() => {});
+                    }
                     return { step: 'body-too-large' };
                 }
                 bodyText = read.text;
             } catch {
+                if (forwardRequest !== request) {
+                    void forwardRequest.body?.cancel().catch(() => {});
+                }
                 return { step: 'unreadable-body' };
             }
             try {
@@ -964,7 +970,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             return jsonRpcErrorResponse(415, -32_000, 'Unsupported Media Type: Content-Type must be application/json');
         }
 
-        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody, true, maxRequestBodySize);
+        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody, legacyHandler !== undefined, maxRequestBodySize);
 
         if (classified.step === 'unreadable-body') {
             return jsonRpcErrorResponse(400, -32_700, 'Parse error: the request body could not be read');
@@ -987,10 +993,16 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         try {
             switch (outcome.kind) {
                 case 'reject': {
+                    if (forwardRequest !== request) {
+                        void forwardRequest.body?.cancel().catch(() => {});
+                    }
                     reportError(new Error(`Rejected inbound request (${outcome.cell}): ${outcome.message}`));
                     return rejectionResponse(outcome, echoableRequestId(body));
                 }
                 case 'modern': {
+                    if (forwardRequest !== request) {
+                        void forwardRequest.body?.cancel().catch(() => {});
+                    }
                     return await serveModern(outcome, request, authInfo);
                 }
                 case 'legacy': {

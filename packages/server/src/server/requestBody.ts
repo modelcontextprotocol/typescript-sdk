@@ -35,6 +35,7 @@ export async function readRequestBody(
     maxBytes: number = DEFAULT_MAX_REQUEST_BODY_SIZE
 ): Promise<{ tooLarge: true } | { tooLarge: false; text: string }> {
     if (Number(request.headers.get('content-length')) > maxBytes) {
+        void request.body?.cancel().catch(() => {});
         return { tooLarge: true };
     }
     if (request.body === null) {
@@ -52,6 +53,7 @@ export async function readRequestBody(
             }
             received += value.byteLength;
             if (received > maxBytes) {
+                void reader.cancel().catch(() => {});
                 return { tooLarge: true };
             }
             text += decoder.decode(value, { stream: true });
