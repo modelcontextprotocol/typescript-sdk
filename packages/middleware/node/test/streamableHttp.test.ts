@@ -1701,11 +1701,30 @@ describe('Zod v4', () => {
             expect(stream2.status).toBe(200);
         });
 
-        it('should answer 500 to a second request on the same transport', async () => {
+        it('should answer a JSON-RPC 500 and report via onerror on a second request to the same transport', async () => {
             const shared = await createTestServer({ sessionIdGenerator: undefined });
+            const onerror = vi.fn();
+            shared.mcpServer.server.onerror = onerror;
             try {
                 expect((await sendPostRequest(shared.baseUrl, TEST_MESSAGES.initialize)).status).toBe(200);
-                expect((await sendPostRequest(shared.baseUrl, TEST_MESSAGES.toolsList)).status).toBe(500);
+
+                const second = await sendPostRequest(shared.baseUrl, TEST_MESSAGES.toolsList);
+                expect(second.status).toBe(500);
+                expect(second.headers.get('content-type')).toContain('application/json');
+                expect(await second.json()).toEqual({
+                    jsonrpc: '2.0',
+                    error: {
+                        code: -32_603,
+                        message: 'Internal server error'
+                    },
+                    id: null
+                });
+                expect(onerror).toHaveBeenCalledTimes(1);
+                expect(onerror).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        message: 'Stateless transport cannot be reused across requests. Create a new transport per request.'
+                    })
+                );
             } finally {
                 await stopTestServer(shared);
             }
