@@ -122,6 +122,19 @@ test('should fire onerror and close when ReadBuffer overflows', async () => {
     await closed;
 });
 
+test('should close when the server closes stdout but keeps running', async () => {
+    const client = new StdioClientTransport({
+        command: process.execPath,
+        args: ['-e', "require('fs').closeSync(1); setInterval(() => {}, 1000)"]
+    });
+    const closed = new Promise<void>(resolve => {
+        client.onclose = () => resolve();
+    });
+
+    await client.start();
+    await closed;
+}, 10_000);
+
 test('_dispose releases the parent-side pipe handles even when a helper process holds the child stdio', async () => {
     // The rmcp-holding anatomy: the child exits, but a helper it spawned with
     // stdio: 'inherit' keeps the pipe write ends open. Awaiting 'exit' settles

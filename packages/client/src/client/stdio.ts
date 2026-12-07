@@ -177,6 +177,11 @@ export class StdioClientTransport implements Transport {
                 this.onerror?.(error);
             });
 
+            // A server that closes stdout can never answer again; shut it down so pending requests fail.
+            this._process.stdout?.on('end', () => {
+                this.close().catch(() => {});
+            });
+
             if (this._stderrStream && this._process.stderr) {
                 this._process.stderr.pipe(this._stderrStream);
             }
