@@ -163,13 +163,10 @@
     },
     "dependencies": {
         "@modelcontextprotocol/core": "workspace:*",
+        "@opentelemetry/api": "catalog:runtimeShared",
         "zod": "catalog:runtimeShared"
     },
-    "peerDependencies": {
-        "@opentelemetry/api": "catalog:otel"
-    },
     "devDependencies": {
-        "@opentelemetry/api": "catalog:otel",
         "@cfworker/json-schema": "catalog:runtimeShared",
         "@eslint/js": "catalog:devTools",
         "@modelcontextprotocol/core-internal": "workspace:^",
