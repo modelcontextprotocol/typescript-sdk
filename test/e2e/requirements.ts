@@ -1632,12 +1632,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             'A handler that attempts a server-initiated request in stateless mode fails with an error result, because there is no session to call back through.',
         transports: ['streamableHttpStateless'],
-        note: 'The exercised behavior depends on stateless hosting; the test runs as streamableHttpStateless to test the specific stateless condition.',
-        knownFailures: [
-            {
-                note: 'Under stateless hosting a server-to-client request (e.g. sampling/createMessage) with no GET stream and no relatedRequestId is silently dropped by send(), so the tool call hangs instead of failing fast with an error result.'
-            }
-        ]
+        note: 'The exercised behavior depends on stateless hosting; the test runs as streamableHttpStateless to test the specific stateless condition.'
     },
 
     // Hosting: auth
