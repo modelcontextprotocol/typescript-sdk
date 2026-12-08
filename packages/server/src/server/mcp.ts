@@ -33,7 +33,7 @@ import {
     assertCompleteRequestResourceTemplate,
     assertValidCacheHint,
     attachCacheHintFallback,
-    guardLogger,
+    instanceLogger,
     isInputRequiredResult,
     normalizeRawShapeSchema,
     promptArgumentsFromStandardSchema,
@@ -41,6 +41,7 @@ import {
     ProtocolErrorCode,
     ResourceNotFoundError,
     scanXMcpHeaderDeclarations,
+    setInstanceLogger,
     standardSchemaToJsonSchema,
     TOOL_RESULT_FOREIGN_FAMILY_KEYS,
     UriTemplate,
@@ -148,7 +149,6 @@ export class McpServer {
     } = {};
     private _registeredTools: { [name: string]: RegisteredTool } = {};
     private _registeredPrompts: { [name: string]: RegisteredPrompt } = {};
-    private readonly _logger: SdkLogger;
 
     /** Per-tool JSON-converted `inputSchema`, filled on first use by `toolInputSchemaJson()`. */
     private _toolInputSchemaJson: { [name: string]: Record<string, unknown> } = {};
@@ -168,7 +168,7 @@ export class McpServer {
         if (tool.inputSchema === undefined) return EMPTY_OBJECT_JSON_SCHEMA;
         // A conversion failure returns `undefined` so it surfaces where it always has (`tools/list`).
         try {
-            const json = standardSchemaToJsonSchema(tool.inputSchema, 'input', this._logger);
+            const json = standardSchemaToJsonSchema(tool.inputSchema, 'input', instanceLogger(this));
             this._toolInputSchemaJson[name] = json;
             return json;
         } catch {
@@ -177,10 +177,9 @@ export class McpServer {
     }
 
     constructor(serverInfo: Implementation, options?: McpServerOptions) {
-        this._logger = guardLogger(options?.logger);
+        setInstanceLogger(this, options?.logger);
         // Extensions are set up at the end of the constructor, where this McpServer exists to hand to them.
-        const { extensions, ...serverOptions } = options ?? {};
-        this.server = new Server(serverInfo, serverOptions);
+        this.server = new Server(serverInfo, options);
         this._maxToolInputElements = resolveMaxToolInputElements(options?.maxToolInputElements);
 
         // Per the MCP spec, a server that declares a primitive capability MUST respond to its
@@ -198,7 +197,7 @@ export class McpServer {
             this.setPromptRequestHandlers();
         }
 
-        installServerExtensions(this, extensions ?? []);
+        installServerExtensions(this, options?.extensions ?? []);
     }
 
     /**
@@ -304,7 +303,7 @@ export class McpServer {
                             title: tool.title,
                             description: tool.description,
                             inputSchema: tool.inputSchema
-                                ? (convertListedInputSchema(name, tool.inputSchema, this._logger) as Tool['inputSchema'])
+                                ? (convertListedInputSchema(name, tool.inputSchema, instanceLogger(this)) as Tool['inputSchema'])
                                 : EMPTY_OBJECT_JSON_SCHEMA,
                             annotations: tool.annotations,
                             icons: tool.icons,
@@ -320,7 +319,7 @@ export class McpServer {
                             toolDefinition.outputSchema = standardSchemaToJsonSchema(
                                 tool.outputSchema,
                                 'output',
-                                this._logger
+                                instanceLogger(this)
                             ) as Tool['outputSchema'];
                         }
 
@@ -680,7 +679,9 @@ export class McpServer {
                             name,
                             title: prompt.title,
                             description: prompt.description,
-                            arguments: prompt.argsSchema ? promptArgumentsFromStandardSchema(prompt.argsSchema, this._logger) : undefined,
+                            arguments: prompt.argsSchema
+                                ? promptArgumentsFromStandardSchema(prompt.argsSchema, instanceLogger(this))
+                                : undefined,
                             icons: prompt.icons,
                             _meta: prompt._meta
                         };
@@ -974,13 +975,13 @@ export class McpServer {
         handler: AnyToolHandler<StandardSchemaWithJSON | undefined>
     ): RegisteredTool {
         // Validate tool name according to SEP specification
-        validateAndWarnToolName(name, this._logger);
+        validateAndWarnToolName(name, instanceLogger(this));
 
         // Track current handler for executor regeneration
         let currentHandler = handler;
 
         let outputSchemaJson: Record<string, unknown> | undefined;
-        const logger = this._logger;
+        const logger = instanceLogger(this);
         const registeredTool: RegisteredTool = {
             title,
             description,
@@ -1010,7 +1011,7 @@ export class McpServer {
                 // `_toolInputSchemaJson` slot rather than the original.
                 if (updates.name !== undefined && updates.name !== name) {
                     if (typeof updates.name === 'string') {
-                        validateAndWarnToolName(updates.name, this._logger);
+                        validateAndWarnToolName(updates.name, instanceLogger(this));
                     }
                     delete this._registeredTools[name];
                     delete this._toolInputSchemaJson[name];
@@ -1047,7 +1048,7 @@ export class McpServer {
 
                 if (updates.outputSchema !== undefined) {
                     registeredTool.outputSchema = updates.outputSchema;
-                    registeredTool.outputSchemaJson = convertOutputSchemaJson(updates.outputSchema, this._logger);
+                    registeredTool.outputSchemaJson = convertOutputSchemaJson(updates.outputSchema, instanceLogger(this));
                 }
                 if (updates.annotations !== undefined) registeredTool.annotations = updates.annotations;
                 if (updates.icons !== undefined) registeredTool.icons = updates.icons;
