@@ -4,7 +4,7 @@ shape: how-to
 
 # OpenTelemetry
 
-`Client`, `McpServer` and `Server` emit OpenTelemetry spans and metrics for every MCP request and notification (except `notifications/message`), following the [OpenTelemetry semantic conventions for MCP](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/mcp.md). Register an OpenTelemetry SDK and they show up.
+With `openTelemetry: true`, `Client`, `McpServer` and `Server` emit OpenTelemetry spans and metrics for every MCP request and notification (except `notifications/message`), following the [OpenTelemetry semantic conventions for MCP](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/mcp.md). Register an OpenTelemetry SDK and pass the option to see them. It is off by default.
 
 ```ts source="../../examples/guides/advanced/opentelemetry.examples.ts#sdk_setup"
 import { context, metrics, propagation, trace } from '@opentelemetry/api';
@@ -34,13 +34,13 @@ The SDK packages talk to the OpenTelemetry API, which does nothing until an appl
 npm install @opentelemetry/api @opentelemetry/sdk-trace @opentelemetry/context-async-hooks @opentelemetry/core
 ```
 
-The server needs no telemetry configuration of its own.
+Pass `openTelemetry: true` to the server, and to the client.
 
 ```ts source="../../examples/guides/advanced/opentelemetry.examples.ts#server_traced"
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 
-const server = new McpServer({ name: 'weather', version: '1.0.0' });
+const server = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
 
 server.registerTool('get-weather', { inputSchema: z.object({ city: z.string() }) }, async ({ city }) => {
     // Spans started here are children of the "tools/call get-weather" server span.
@@ -97,7 +97,7 @@ Any SDK that follows [SEP-414](https://modelcontextprotocol.io/community/seps/41
 
 ## Read the duration metrics
 
-Register a meter provider and each instance records `mcp.client.operation.duration` for what it sends and `mcp.server.operation.duration` for what it receives, in seconds, with the conventions' bucket boundaries. The tool call above recorded:
+Register a meter provider and each instance with `openTelemetry: true` records `mcp.client.operation.duration` for what it sends and `mcp.server.operation.duration` for what it receives, in seconds, with the conventions' bucket boundaries. The tool call above recorded:
 
 ```
 mcp.client.operation.duration (s) {
@@ -123,18 +123,18 @@ Spans don't record tool arguments, tool results or prompt arguments. They do rec
 
 ## Serve over HTTP
 
-With HTTP instrumentation active too, the MCP server span stays a child of the client's MCP span and links to the HTTP server span. `createMcpHandler` needs nothing extra.
+With HTTP instrumentation active too, the MCP server span stays a child of the client's MCP span and links to the HTTP server span. With `createMcpHandler`, pass `openTelemetry: true` to the server that your factory creates.
 
 ::: tip
-Already tracing MCP yourself? Pass `openTelemetry: false` to that `Client`, `McpServer` or `Server` to turn its instrumentation off. Sentry's `McpServer` integration also traces MCP; remove it with `integrations: defaults => defaults.filter(integration => integration.name !== 'McpServer')` to keep the SDK's spans instead. Don't filter the `@modelcontextprotocol/*` scopes in a span processor: handler spans and the peer's spans would point at parents that are never exported.
+Already tracing MCP yourself? Leave `openTelemetry` off for that `Client`, `McpServer` or `Server`. Sentry's `McpServer` integration also traces MCP; remove it with `integrations: defaults => defaults.filter(integration => integration.name !== 'McpServer')` to keep the SDK's spans instead. Don't filter the `@modelcontextprotocol/*` scopes in a span processor: handler spans and the peer's spans would point at parents that are never exported.
 :::
 
 The `examples/opentelemetry` story runs a traced client and server in separate processes over stdio and Streamable HTTP, and checks the trace crosses the wire.
 
 ## Recap
 
-- Register an OpenTelemetry SDK; `Client`, `McpServer` and `Server` need no configuration. `openTelemetry: false` turns one instance off.
+- Register an OpenTelemetry SDK and pass `openTelemetry: true` to each `Client`, `McpServer` or `Server` to trace. It is off by default.
 - Without a registered SDK, nothing is recorded and `params._meta` is untouched.
 - Trace context travels in `params._meta`, so client and server spans join one trace and handler spans nest under the server span.
-- Each instance records `mcp.client.operation.duration` and `mcp.server.operation.duration` with low-cardinality attributes.
+- Each traced instance records `mcp.client.operation.duration` and `mcp.server.operation.duration` with low-cardinality attributes.
 - Spans don't record tool arguments, tool results or prompt arguments.

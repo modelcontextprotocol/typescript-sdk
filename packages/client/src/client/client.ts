@@ -686,7 +686,7 @@ export class Client extends Protocol<ClientContext> {
     ) {
         super(options);
         setInstanceLogger(this, options?.logger);
-        if (options?.openTelemetry !== false) setProtocolInstrumentation(this, defaultInstrumentation());
+        if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
         this._enforceStrictCapabilities = options?.enforceStrictCapabilities ?? false;

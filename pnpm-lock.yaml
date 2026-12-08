@@ -133,6 +133,9 @@ catalogs:
     '@cfworker/json-schema':
       specifier: ^4.1.1
       version: 4.1.1
+    '@opentelemetry/api':
+      specifier: ~1.9.0
+      version: 1.9.1
     ajv:
       specifier: ^8.17.1
       version: 8.18.0
@@ -1389,6 +1392,9 @@ importers:
       '@modelcontextprotocol/core':
         specifier: workspace:*
         version: link:../core
+      '@opentelemetry/api':
+        specifier: catalog:runtimeShared
+        version: 1.9.1
       cross-spawn:
         specifier: catalog:runtimeClientOnly
         version: 7.0.6
@@ -1429,9 +1435,6 @@ importers:
       '@modelcontextprotocol/vitest-config':
         specifier: workspace:^
         version: link:../../common/vitest-config
-      '@opentelemetry/api':
-        specifier: catalog:otel
-        version: 1.10.0
       '@types/content-type':
         specifier: catalog:devTools
         version: 1.1.9
@@ -1476,7 +1479,7 @@ importers:
         version: 8.57.2(eslint@9.39.4)(typescript@5.9.3)
       vitest:
         specifier: catalog:devTools
-        version: 4.1.2(@opentelemetry/api@1.10.0)(@types/node@25.5.0)(vite@7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3))
+        version: 4.1.2(@opentelemetry/api@1.9.1)(@types/node@25.5.0)(vite@7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3))
 
   packages/codemod:
     dependencies:
@@ -1585,8 +1588,8 @@ importers:
         specifier: workspace:*
         version: link:../core
       '@opentelemetry/api':
-        specifier: catalog:otel
-        version: 1.10.0
+        specifier: catalog:runtimeShared
+        version: 1.9.1
       content-type:
         specifier: catalog:runtimeShared
         version: 1.0.5
@@ -1659,7 +1662,7 @@ importers:
         version: 8.57.2(eslint@9.39.4)(typescript@5.9.3)
       vitest:
         specifier: catalog:devTools
-        version: 4.1.2(@opentelemetry/api@1.10.0)(@types/node@25.5.0)(vite@7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3))
+        version: 4.1.2(@opentelemetry/api@1.9.1)(@types/node@25.5.0)(vite@7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3))
       yaml:
         specifier: ^2.8.3
         version: 2.8.3
@@ -1892,6 +1895,9 @@ importers:
       '@modelcontextprotocol/core':
         specifier: workspace:*
         version: link:../core
+      '@opentelemetry/api':
+        specifier: catalog:runtimeShared
+        version: 1.9.1
       zod:
         specifier: catalog:runtimeShared
         version: 4.3.6
@@ -1917,9 +1923,6 @@ importers:
       '@modelcontextprotocol/vitest-config':
         specifier: workspace:^
         version: link:../../common/vitest-config
-      '@opentelemetry/api':
-        specifier: catalog:otel
-        version: 1.10.0
       '@types/eventsource':
         specifier: catalog:devTools
         version: 1.1.15
@@ -1967,7 +1970,7 @@ importers:
         version: 1.3.1(typescript@5.9.3)
       vitest:
         specifier: catalog:devTools
-        version: 4.1.2(@opentelemetry/api@1.10.0)(@types/node@25.5.0)(vite@7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3))
+        version: 4.1.2(@opentelemetry/api@1.9.1)(@types/node@25.5.0)(vite@7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3))
 
   packages/server-legacy:
     dependencies:
@@ -3651,6 +3654,10 @@ packages:
 
   '@opentelemetry/api@1.10.0':
     resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
+    engines: {node: '>=8.0.0'}
+
+  '@opentelemetry/api@1.9.1':
+    resolution: {integrity: sha512-gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q==}
     engines: {node: '>=8.0.0'}
 
   '@opentelemetry/context-async-hooks@3.0.0':
@@ -8600,6 +8607,8 @@ snapshots:
 
   '@opentelemetry/api@1.10.0': {}
 
+  '@opentelemetry/api@1.9.1': {}
+
   '@opentelemetry/context-async-hooks@3.0.0(@opentelemetry/api@1.10.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
@@ -12489,6 +12498,34 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
+      '@types/node': 25.5.0
+    transitivePeerDependencies:
+      - msw
+
+  vitest@4.1.2(@opentelemetry/api@1.9.1)(@types/node@25.5.0)(vite@7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3)):
+    dependencies:
+      '@vitest/expect': 4.1.2
+      '@vitest/mocker': 4.1.2(vite@7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3))
+      '@vitest/pretty-format': 4.1.2
+      '@vitest/runner': 4.1.2
+      '@vitest/snapshot': 4.1.2
+      '@vitest/spy': 4.1.2
+      '@vitest/utils': 4.1.2
+      es-module-lexer: 2.0.0
+      expect-type: 1.3.0
+      magic-string: 0.30.21
+      obug: 2.1.1
+      pathe: 2.0.3
+      picomatch: 4.0.4
+      std-env: 4.0.0
+      tinybench: 2.9.0
+      tinyexec: 1.0.4
+      tinyglobby: 0.2.15
+      tinyrainbow: 3.1.0
+      vite: 7.3.0(@types/node@25.5.0)(tsx@4.21.0)(yaml@2.8.3)
+      why-is-node-running: 2.3.0
+    optionalDependencies:
+      '@opentelemetry/api': 1.9.1
       '@types/node': 25.5.0
     transitivePeerDependencies:
       - msw
