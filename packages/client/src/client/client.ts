@@ -1150,7 +1150,7 @@ export class Client extends Protocol<ClientContext> {
             }
         } catch (error) {
             // Disconnect if initialization fails.
-            void this.close();
+            await this.close().catch(() => {});
             throw error;
         }
     }
