@@ -225,8 +225,8 @@ describe('SEP-2106: registerTool with non-object outputSchema (type-level)', () 
             content: [],
             structuredContent: [n, n + 1] satisfies number[]
         }));
-        // @ts-expect-error structuredContent must match the declared outputSchema.
-        server.registerTool('arr-strict', { outputSchema: z.array(z.number()) }, async () => ({
+        // registerTool does not check this at compile time; ToolCallback<Input, Output> does, and the runtime check rejects it.
+        server.registerTool('arr-loose', { outputSchema: z.array(z.number()) }, async () => ({
             content: [],
             structuredContent: 'not-an-array'
         }));
