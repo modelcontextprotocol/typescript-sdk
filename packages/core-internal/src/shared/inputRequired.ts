@@ -129,7 +129,7 @@ function buildInputRequired(spec: InputRequiredSpec): InputRequiredResult {
  * });
  * ```
  */
-export const inputRequired: InputRequiredBuilder = Object.assign(buildInputRequired, {
+export const inputRequired: InputRequiredBuilder = /* @__PURE__ */ Object.assign(buildInputRequired, {
     elicit(params: ElicitInputParams): InputRequest {
         try {
             return { method: 'elicitation/create', params: normalizeElicitInputParams(params) };

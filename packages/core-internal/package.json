@@ -56,7 +56,7 @@
     },
     "dependencies": {
         "@modelcontextprotocol/core": "workspace:*",
-        "@opentelemetry/api": "catalog:otel",
+        "@opentelemetry/api": "catalog:runtimeShared",
         "content-type": "catalog:runtimeShared",
         "json-schema-typed": "catalog:runtimeShared",
         "zod": "catalog:runtimeShared"
