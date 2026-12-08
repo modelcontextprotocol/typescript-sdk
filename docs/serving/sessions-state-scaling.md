@@ -7,7 +7,7 @@ shape: how-to
 
 ## Pin a client to a session
 
-A **session** pins a client to one long-lived transport instance; sessions belong to the hand-wired 2025-era transport — the 2026-07-28 revision is per-request and has no `Mcp-Session-Id` ([Protocol versions](../protocol-versions.md)). On `NodeStreamableHTTPServerTransport`, `sessionIdGenerator` turns sessions on; leaving it `undefined` is stateless mode.
+A **session** pins a client to one long-lived transport instance; sessions belong to the hand-wired 2025-era transport — the 2026-07-28 revision is per-request and has no `Mcp-Session-Id` ([Protocol versions](../protocol-versions.md)). On `NodeStreamableHTTPServerTransport`, `sessionIdGenerator` turns sessions on; leaving it `undefined` is stateless mode, where each transport instance handles a single request (create and connect a new transport per HTTP request).
 
 ```ts source="../../examples/guides/serving/sessions-state-scaling.examples.ts#sessions_stateful"
 import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';

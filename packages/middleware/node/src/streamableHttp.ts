@@ -45,6 +45,7 @@ export type StreamableHTTPServerTransportOptions = WebStandardStreamableHTTPServ
  * In stateless mode:
  * - No Session ID is included in any responses
  * - No session validation is performed
+ * - Each transport instance handles one request; create a new transport per request
  *
  * @example Stateful setup
  * ```ts source="./streamableHttp.examples.ts#NodeStreamableHTTPServerTransport_stateful"
@@ -199,10 +200,24 @@ export class NodeStreamableHTTPServerTransport implements Transport {
         // break frameworks like Next.js whose response classes extend the native Response
         const handler = getRequestListener(
             async (webRequest: Request) => {
-                return this._webStandardTransport.handleRequest(webRequest, {
-                    authInfo,
-                    parsedBody
-                });
+                try {
+                    return await this._webStandardTransport.handleRequest(webRequest, {
+                        authInfo,
+                        parsedBody
+                    });
+                } catch {
+                    return Response.json(
+                        {
+                            jsonrpc: '2.0',
+                            error: {
+                                code: -32_603,
+                                message: 'Internal server error'
+                            },
+                            id: null
+                        },
+                        { status: 500 }
+                    );
+                }
             },
             { overrideGlobalObjects: false }
         );

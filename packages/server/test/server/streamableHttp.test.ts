@@ -477,12 +477,21 @@ describe('Zod v4', () => {
             expect(response.status).toBe(200);
         });
 
-        it('should reject a second request on the same transport', async () => {
+        it('should reject a second request on the same transport and report the error via onerror', async () => {
+            const onerror = vi.fn();
+            transport.onerror = onerror;
+
             const first = await transport.handleRequest(createRequest('POST', TEST_MESSAGES.initialize));
             expect(first.status).toBe(200);
 
             await expect(transport.handleRequest(createRequest('POST', TEST_MESSAGES.toolsList))).rejects.toThrow(
                 'Stateless transport cannot be reused across requests. Create a new transport per request.'
+            );
+            expect(onerror).toHaveBeenCalledTimes(1);
+            expect(onerror).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: 'Stateless transport cannot be reused across requests. Create a new transport per request.'
+                })
             );
         });
     });
