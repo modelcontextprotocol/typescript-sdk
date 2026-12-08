@@ -936,6 +936,199 @@ describe('createMcpHandler — close()', () => {
         await handler.close();
         await expect(handler.fetch(postRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }))).rejects.toThrow(/closed/);
     });
+
+    it('closes the produced server and aborts with 499 when close() runs while factory() is pending', async () => {
+        let releaseFactory!: () => void;
+        let factoryStarted!: () => void;
+        const factoryReady = new Promise<void>(resolve => {
+            factoryStarted = resolve;
+        });
+        const toolCalls = vi.fn();
+        const onClose = vi.fn();
+        let closeCalls = 0;
+
+        const handler = createMcpHandler(async () => {
+            factoryStarted();
+            await new Promise<void>(resolve => {
+                releaseFactory = resolve;
+            });
+            const mcpServer = new McpServer({ name: 'close-race-factory', version: '1.0.0' });
+            mcpServer.server.onclose = onClose;
+            const realClose = mcpServer.close.bind(mcpServer);
+            mcpServer.close = async () => {
+                closeCalls += 1;
+                return realClose();
+            };
+            mcpServer.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => {
+                toolCalls();
+                return { content: [{ type: 'text', text }] };
+            });
+            return mcpServer;
+        });
+
+        const pending = handler.fetch(postRequest(modernToolsCall('echo', { text: 'late' })));
+        await factoryReady;
+
+        const closing = handler.close();
+        releaseFactory();
+        await closing;
+
+        const response = await pending;
+        expect(response.status).toBe(499);
+        expect(closeCalls).toBe(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(toolCalls).not.toHaveBeenCalled();
+    });
+
+    it('closes the produced server and aborts with 499 when close() runs while extensionsSettled() is pending', async () => {
+        let releaseSetup!: () => void;
+        let setupStarted!: () => void;
+        const setupReady = new Promise<void>(resolve => {
+            setupStarted = resolve;
+        });
+        const toolCalls = vi.fn();
+        const onClose = vi.fn();
+        let closeCalls = 0;
+
+        const handler = createMcpHandler(() => {
+            const mcpServer = new McpServer(
+                { name: 'close-race-extensions', version: '1.0.0' },
+                {
+                    extensions: [
+                        {
+                            id: 'com.example/slow-setup',
+                            setup: async () => {
+                                setupStarted();
+                                await new Promise<void>(resolve => {
+                                    releaseSetup = resolve;
+                                });
+                            }
+                        }
+                    ]
+                }
+            );
+            mcpServer.server.onclose = onClose;
+            const realClose = mcpServer.close.bind(mcpServer);
+            mcpServer.close = async () => {
+                closeCalls += 1;
+                return realClose();
+            };
+            mcpServer.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => {
+                toolCalls();
+                return { content: [{ type: 'text', text }] };
+            });
+            return mcpServer;
+        });
+
+        const pending = handler.fetch(postRequest(modernToolsCall('echo', { text: 'late' })));
+        await setupReady;
+
+        const closing = handler.close();
+        releaseSetup();
+        await closing;
+
+        const response = await pending;
+        expect(response.status).toBe(499);
+        expect(closeCalls).toBe(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(toolCalls).not.toHaveBeenCalled();
+    });
+
+    it('closes the produced server and aborts with 499 when close() runs while findScopeChallenge() is pending', async () => {
+        let releaseScopeCheck!: () => void;
+        let scopeCheckStarted!: () => void;
+        const scopeCheckReady = new Promise<void>(resolve => {
+            scopeCheckStarted = resolve;
+        });
+        const toolCalls = vi.fn();
+        const onClose = vi.fn();
+        let closeCalls = 0;
+
+        const handler = createMcpHandler(() => {
+            const mcpServer = new McpServer({ name: 'close-race-scope', version: '1.0.0' });
+            mcpServer.server.onclose = onClose;
+            const realClose = mcpServer.close.bind(mcpServer);
+            mcpServer.close = async () => {
+                closeCalls += 1;
+                return realClose();
+            };
+            mcpServer.registerTool(
+                'echo',
+                {
+                    inputSchema: z.object({ text: z.string() }),
+                    scopeChallenge: async () => {
+                        scopeCheckStarted();
+                        await new Promise<void>(resolve => {
+                            releaseScopeCheck = resolve;
+                        });
+                        return undefined;
+                    }
+                },
+                async ({ text }) => {
+                    toolCalls();
+                    return { content: [{ type: 'text', text }] };
+                }
+            );
+            return mcpServer;
+        });
+
+        const pending = handler.fetch(postRequest(modernToolsCall('echo', { text: 'late' })));
+        await scopeCheckReady;
+
+        const closing = handler.close();
+        releaseScopeCheck();
+        await closing;
+
+        const response = await pending;
+        expect(response.status).toBe(499);
+        expect(closeCalls).toBe(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(toolCalls).not.toHaveBeenCalled();
+    });
+
+    it('does not open a subscriptions/listen stream when close() runs while factory() is pending', async () => {
+        let releaseFactory!: () => void;
+        let factoryStarted!: () => void;
+        const factoryReady = new Promise<void>(resolve => {
+            factoryStarted = resolve;
+        });
+        const onClose = vi.fn();
+        let closeCalls = 0;
+
+        const handler = createMcpHandler(async () => {
+            factoryStarted();
+            await new Promise<void>(resolve => {
+                releaseFactory = resolve;
+            });
+            const mcpServer = new McpServer({ name: 'close-race-listen', version: '1.0.0' });
+            mcpServer.server.onclose = onClose;
+            const realClose = mcpServer.close.bind(mcpServer);
+            mcpServer.close = async () => {
+                closeCalls += 1;
+                return realClose();
+            };
+            return mcpServer;
+        });
+
+        const pending = handler.fetch(
+            postRequest({
+                jsonrpc: '2.0',
+                id: 'sub-1',
+                method: 'subscriptions/listen',
+                params: { _meta: ENVELOPE, notifications: {} }
+            })
+        );
+        await factoryReady;
+
+        const closing = handler.close();
+        releaseFactory();
+        await closing;
+
+        const response = await pending;
+        expect(response.status).toBe(499);
+        expect(closeCalls).toBe(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
 });
 
 // Type-level pin: a zero-argument factory stays assignable to McpServerFactory unchanged.
