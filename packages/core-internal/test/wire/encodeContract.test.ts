@@ -326,10 +326,9 @@ describe('inbound receiver-side defaults (the parse-side leniency that lets the 
 });
 
 describe('the error half of the encode seam — encodeErrorCode', () => {
-    test('the -32002 resource-not-found domain code maps to -32602 on BOTH eras (flat; no era branch preserves -32002)', () => {
-        // The seam owns wire-code selection; both era codecs select -32602.
+    test('the -32002 resource-not-found code maps to -32602 on 2026-07-28 and stays -32002 on 2025-11-25', () => {
         expect(rev2026Codec.encodeErrorCode(-32_002)).toBe(-32_602);
-        expect(rev2025Codec.encodeErrorCode(-32_002)).toBe(-32_602);
+        expect(rev2025Codec.encodeErrorCode(-32_002)).toBe(-32_002);
     });
 
     test('every other code passes through identically on both eras', () => {

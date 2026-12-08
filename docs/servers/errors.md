@@ -192,7 +192,7 @@ Match these by `code` and `data` shape when peers may run pre-brand SDK copies o
 | `MethodNotFound` | `-32601` | No handler is registered for the method. |
 | `InvalidParams` | `-32602` | The params are wrong — also the code for a `resources/read` miss. |
 | `InternalError` | `-32603` | The handler threw something other than a `ProtocolError`. |
-| `ResourceNotFound` | `-32002` | Receive-tolerated only: the SDK answers a `resources/read` miss with `-32602` and never emits `-32002`. Throw `ResourceNotFoundError` instead. |
+| `ResourceNotFound` | `-32002` | The 2025-11-25 resource-not-found code. The SDK answers its own `resources/read` miss with `-32602`; a handler that throws `-32002` keeps it on 2025-11-25 sessions and is sent `-32602` on 2026-07-28 sessions. Prefer `ResourceNotFoundError`. |
 | `MissingRequiredClientCapability` | `-32021` | The request needs a capability the client did not declare. |
 | `UnsupportedProtocolVersion` | `-32022` | The requested protocol version is unknown to the receiver or unsupported by it. |
 | `UrlElicitationRequired` | `-32042` | The tool needs the user to visit a URL before it can complete. |
