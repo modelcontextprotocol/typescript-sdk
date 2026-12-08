@@ -38,7 +38,8 @@ export function guardLogger(logger: SdkLogger | null | undefined): SdkLogger {
 const LOGGER = Symbol('sdkLogger');
 
 export function setInstanceLogger(instance: object, logger: SdkLogger | null | undefined): void {
-    Object.defineProperty(instance, LOGGER, { value: guardLogger(logger) });
+    // Configurable, or a Proxy that wraps the objects it returns throws on this read.
+    Object.defineProperty(instance, LOGGER, { value: guardLogger(logger), configurable: true });
 }
 
 export function instanceLogger(instance: object): SdkLogger {

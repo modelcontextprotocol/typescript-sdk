@@ -18,9 +18,19 @@ async function connected(client: Client) {
     await client.connect(clientTransport);
 }
 
+// Wraps the objects it returns, as Vue's `reactive` does.
+const deepProxy = <T extends object>(target: T): T =>
+    new Proxy(target, {
+        get(inner, key, receiver) {
+            const value: unknown = Reflect.get(inner, key, receiver);
+            return typeof value === 'object' && value !== null ? deepProxy(value) : value;
+        }
+    });
+
 describe('Client diagnostics on wrapped and subclassed clients', () => {
     it.each([
         ['a Proxy', (client: Client) => new Proxy(client, { get: (target, key, receiver) => Reflect.get(target, key, receiver) })],
+        ['a Proxy that wraps the objects it returns', (client: Client) => deepProxy(client)],
         ['Object.create', (client: Client) => Object.create(client) as Client]
     ])('keep the logger when wrapped with %s', async (_name, wrap) => {
         const debug = vi.fn();

@@ -28,7 +28,7 @@ The MCP semantic conventions are still in development. Span and attribute names 
 
 ## Register an OpenTelemetry SDK
 
-The SDK packages talk to the OpenTelemetry API, which does nothing until an application registers an SDK. Without one, nothing is recorded and nothing is added to `params._meta`.
+The SDK packages talk to the OpenTelemetry API, which does nothing until an application registers an SDK. Without one, nothing is recorded and nothing is added to `params._meta`. The same happens when the application registers its SDK through `@opentelemetry/api` older than 1.9.
 
 ```sh
 npm install @opentelemetry/api @opentelemetry/sdk-trace @opentelemetry/context-async-hooks @opentelemetry/core
