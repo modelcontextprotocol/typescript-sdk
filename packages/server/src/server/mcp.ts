@@ -54,7 +54,6 @@ import { getCompleter, isCompletable } from './completable';
 import type { ServerExtension } from './extension';
 import { installServerExtensions } from './extension';
 import type { ScopeChallengeHandler } from './scopeChallenge';
-import { supportsScopeChallengeResolver } from './scopeChallenge';
 import type { ServerOptions } from './server';
 import { Server } from './server';
 
@@ -180,6 +179,8 @@ export class McpServer {
         setInstanceLogger(this, options?.logger);
         // Extensions are set up at the end of the constructor, where this McpServer exists to hand to them.
         this.server = new Server(serverInfo, options);
+        this.server.setScopeChallengeHandler(context => this.resolveScopeChallenge(context));
+        this.server.setToolInputSchemaResolver(name => this.toolInputSchemaJson(name));
         this._maxToolInputElements = resolveMaxToolInputElements(options?.maxToolInputElements);
 
         // Per the MCP spec, a server that declares a primitive capability MUST respond to its
@@ -213,9 +214,6 @@ export class McpServer {
      * ```
      */
     async connect(transport: Transport): Promise<void> {
-        if (supportsScopeChallengeResolver(transport)) {
-            transport.setScopeChallengeResolver(context => this.resolveScopeChallenge(context));
-        }
         return await this.server.connect(transport);
     }
 
