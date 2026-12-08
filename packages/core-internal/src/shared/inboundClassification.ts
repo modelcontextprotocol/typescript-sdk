@@ -258,7 +258,7 @@ export interface InboundValidationRungDescriptor {
  * rung's rationale for the ordering caveat. The order is the precedence: a
  * request that fails several rungs is answered by the earliest one.
  */
-export const INBOUND_VALIDATION_LADDER: readonly InboundValidationRungDescriptor[] = [
+export const INBOUND_VALIDATION_LADDER: readonly InboundValidationRungDescriptor[] = /* @__PURE__ */ (() => [
     {
         rung: 'http-method',
         order: 1,
@@ -372,7 +372,7 @@ export const INBOUND_VALIDATION_LADDER: readonly InboundValidationRungDescriptor
             'rung (e.g. order-6 `request-params`, -32602) is answered by this gate first with 400 / -32020, not by the ' +
             'earlier-ordered rung.'
     }
-];
+])();
 
 /* ------------------------------------------------------------------------ *
  * HTTP status mapping for ladder-originated errors
