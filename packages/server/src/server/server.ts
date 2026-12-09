@@ -45,6 +45,7 @@ import {
     attachCacheHintFallback,
     CLIENT_CAPABILITIES_META_KEY,
     codecForVersion,
+    CreateTaskResultSchema,
     extensionStateOf,
     isInputRequiredResult,
     isModernProtocolVersion,
@@ -79,6 +80,16 @@ import { perRequestClassificationOf } from './perRequestTransport';
  * input-required result from any other handler is a server bug.
  */
 const INPUT_REQUIRED_CAPABLE_METHODS: ReadonlySet<string> = new Set(['tools/call', 'prompts/get', 'resources/read']);
+
+/**
+ * Whether a `tools/call` request is task-augmented — its params carry `task`
+ * (the 2025-11-25 core tasks vocabulary) — and so may legitimately be answered
+ * with a `CreateTaskResult` instead of a `CallToolResult`.
+ */
+function isTaskAugmentedRequest(request: { params?: unknown }): boolean {
+    const params = request.params;
+    return typeof params === 'object' && params !== null && (params as { task?: unknown }).task !== undefined;
+}
 
 export type ServerOptions = ProtocolOptions & {
     /**
@@ -581,6 +592,19 @@ export class Server extends Protocol<ServerContext> {
             // handler result normalizes to content: [] before era validation.
             // Other result families' bodies stay un-normalized and fail loudly.
             const normalizedResult = normalizeContentlessToolResult(result);
+
+            // 2025-11-25 core tasks: a `tools/call` whose params carry `task` is
+            // answered with a `CreateTaskResult` (`{ task: … }`), which the
+            // tools/call wire schema rejects by design (another result family's
+            // keys never default into a tool success). A server that keeps its
+            // own task store therefore validates against the task result schema
+            // on legacy eras; the 2026-07-28 tasks extension keeps its own path.
+            if (!this._servedModernEra() && isTaskAugmentedRequest(request)) {
+                const taskResult = CreateTaskResultSchema.safeParse(normalizedResult);
+                if (taskResult.success) {
+                    return taskResult.data;
+                }
+            }
 
             const validationResult = codec.validateResult('tools/call', normalizedResult);
             if (!validationResult.ok) {
