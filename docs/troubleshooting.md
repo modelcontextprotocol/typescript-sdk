@@ -168,6 +168,32 @@ The Resource Server helpers did not move there: `requireBearerAuth`, `mcpAuthMet
 
 HTTP SSE streams emit a `: keepalive` comment every 15 seconds by default so client body-idle timeouts and intermediaries do not terminate an otherwise idle connection. Configure the interval with `keepAliveMs` on the transport or `createMcpHandler`; set it to `0` to disable heartbeats.
 
+## `MCP error -32603: Cannot read properties of null (reading '_def')`
+
+On SDK v1, `tools/list` crashes with this error — or a tool silently publishes an empty input schema — when the tool was registered with a `z.object()` where v1 expects a raw shape. Pass the shape, not the object:
+
+```diff
+- server.tool('greet', 'Greet a user', z.object({ name: z.string() }), handler);
++ server.tool('greet', 'Greet a user', { name: z.string() }, handler);
+```
+
+```diff
+- server.registerTool('greet', { description: 'Greet a user', inputSchema: z.object({ name: z.string() }) }, handler);
++ server.registerTool('greet', { description: 'Greet a user', inputSchema: { name: z.string() } }, handler);
+```
+
+What you see depends on the version and the call:
+
+| SDK version | `registerTool` + `z.object()` | `server.tool()` + `z.object()` |
+|---|---|---|
+| 1.12.0–1.21.0 | `tools/list` crashes (`-32603`, `Cannot read properties of null (reading '_def')`) | silent empty schema (`{"type": "object"}`, no properties) |
+| 1.22.0–1.26.0 | works (normalized) | silent empty schema |
+| 1.28.0–1.30.0 | works (normalized) | throws a clear error at registration |
+
+The empty-schema case is the nasty one: the server starts fine and `tools/list` looks plausible, but clients strip every argument because the published schema has no properties, so the handler receives no args. If you are on v1, pass the raw shape. On v2 the `z.object()` form is the correct one — see [Upgrading from v1.x to v2](./migration/upgrade-to-v2.md).
+
+Behaviour matrix as reported in [modelcontextprotocol/typescript-sdk#2627](https://github.com/modelcontextprotocol/typescript-sdk/issues/2627).
+
 ## Recap
 
 - Every heading on this page is the exact message you searched for.
@@ -175,6 +201,7 @@ HTTP SSE streams emit a `: keepalive` comment every 15 seconds by default so cli
 - `TS2589` means two `zod` copies in the dependency tree.
 - The SDK raises `ERA_NEGOTIATION_FAILED` and `METHOD_NOT_SUPPORTED_BY_PROTOCOL_VERSION` locally — neither is a wire error.
 - Server SSE and the Authorization Server helpers live in `@modelcontextprotocol/server-legacy`.
+- On SDK v1, registering a tool with `z.object()` instead of a raw shape crashes `tools/list` or publishes an empty schema — pass the raw shape.
 
 <!-- maintainers: an entry on this page lives only as long as the surface that
 produces it. When an era, package, or supported Node.js version is removed,
