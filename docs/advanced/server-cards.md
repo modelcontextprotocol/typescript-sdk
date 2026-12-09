@@ -45,7 +45,7 @@ async function fetchHandler(request: Request): Promise<Response> {
 }
 ```
 
-`serverCardResponse` answers `GET <mcp-path>/server-card` (the reserved location) and `aiCatalogResponse` answers `GET /.well-known/ai-catalog.json`, both with the spec's CORS headers, `Cache-Control: public, max-age=3600`, and a strong ETag that turns unchanged refetches into 304s. Unmatched paths return `undefined` synchronously and fall through to your own routing.
+`serverCardResponse` answers `GET <mcp-path>/server-card` (the reserved location) and `aiCatalogResponse` answers `GET /.well-known/ai-catalog.json`, both with the spec's CORS headers (including `Access-Control-Expose-Headers: ETag`, so browser clients can revalidate), `Cache-Control: public, max-age=3600`, and a strong ETag that turns unchanged refetches into 304s. Unmatched paths return `undefined` synchronously and fall through to your own routing.
 
 ::: tip
 Publish the catalog on the domain users associate with your service, which is not always the API host serving MCP traffic. `aiCatalogResponse` takes a `path` option when the well-known location is taken.
