@@ -274,7 +274,7 @@ export function createListenRouter(options: ListenRouterOptions): ListenRouter {
  * Stdio listen router
  * ------------------------------------------------------------------------ */
 
-/** A graceful-close `subscriptions/listen` result frame emitted by {@linkcode StdioListenRouter.teardownAll}. */
+/** A graceful-close `subscriptions/listen` result frame emitted by {@linkcode StdioListenRouter.serve} or {@linkcode StdioListenRouter.teardownAll}. */
 export interface ListenCloseFrame {
     jsonrpc: '2.0';
     id: RequestId;
@@ -343,8 +343,10 @@ export class StdioListenRouter {
 
     /**
      * Serve one inbound `subscriptions/listen` request: registers the
-     * subscription and returns the stamped acknowledged notification (or, on
-     * capacity / params rejection, the in-band JSON-RPC error response).
+     * subscription and returns the messages to send, in order — the stamped
+     * acknowledged notification, followed by the graceful-close result when
+     * nothing was honored (no subscription is registered then), or, on
+     * capacity / params rejection, the in-band JSON-RPC error response.
      *
      * @throws when called before {@linkcode setServerCapabilities} (or the
      * constructor) has supplied the serving instance's capabilities. Honoring a
@@ -352,26 +354,42 @@ export class StdioListenRouter {
      * open (deliver unadvertised types); the entry guarantees capabilities are
      * set before any listen request is routed here.
      */
-    serve(message: JSONRPCRequest): NotificationBody | { jsonrpc: '2.0'; id: RequestId; error: { code: number; message: string } } {
+    serve(
+        message: JSONRPCRequest
+    ): (
+        | ({ jsonrpc: '2.0' } & NotificationBody)
+        | ListenCloseFrame
+        | { jsonrpc: '2.0'; id: RequestId; error: { code: number; message: string } }
+    )[] {
         if (this._serverCapabilities === undefined) {
             throw new Error(
                 'StdioListenRouter.serve() called before setServerCapabilities(); refusing to honor a filter without capabilities'
             );
         }
         if (this._subs.size >= this._maxSubscriptions) {
-            return { jsonrpc: '2.0', id: message.id, error: { code: -32_603, message: 'Subscription limit reached' } };
+            return [{ jsonrpc: '2.0', id: message.id, error: { code: -32_603, message: 'Subscription limit reached' } }];
         }
         const filter = parseListenFilter(message);
         if (filter === undefined) {
-            return {
-                jsonrpc: '2.0',
-                id: message.id,
-                error: { code: -32_602, message: "Invalid params: 'notifications' is required and must be a valid SubscriptionFilter" }
-            };
+            return [
+                {
+                    jsonrpc: '2.0',
+                    id: message.id,
+                    error: { code: -32_602, message: "Invalid params: 'notifications' is required and must be a valid SubscriptionFilter" }
+                }
+            ];
         }
         const honored = honoredSubset(filter, this._serverCapabilities);
+        const ack = {
+            jsonrpc: '2.0' as const,
+            ...stampSubscriptionId({ method: 'notifications/subscriptions/acknowledged', params: { notifications: honored } }, message.id)
+        };
+        // Nothing honored means nothing can ever be delivered: complete the subscription instead of holding a slot.
+        if (Object.keys(honored).length === 0) {
+            return [ack, this._closeFrame(message.id)];
+        }
         this._subs.set(message.id, honored);
-        return stampSubscriptionId({ method: 'notifications/subscriptions/acknowledged', params: { notifications: honored } }, message.id);
+        return [ack];
     }
 
     /**
@@ -416,22 +434,23 @@ export class StdioListenRouter {
      * closing the wire. Clears the set so nothing further is delivered.
      */
     teardownAll(): ListenCloseFrame[] {
-        const out: ListenCloseFrame[] = [];
-        for (const id of this._subs.keys()) {
-            out.push({
-                jsonrpc: '2.0',
-                id,
-                result: {
-                    resultType: 'complete',
-                    _meta: {
-                        [SUBSCRIPTION_ID_META_KEY]: id,
-                        ...(this._serverInfo !== undefined && { [SERVER_INFO_META_KEY]: this._serverInfo })
-                    }
-                }
-            });
-        }
+        const out = [...this._subs.keys()].map(id => this._closeFrame(id));
         this._subs.clear();
         return out;
+    }
+
+    private _closeFrame(id: RequestId): ListenCloseFrame {
+        return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+                resultType: 'complete',
+                _meta: {
+                    [SUBSCRIPTION_ID_META_KEY]: id,
+                    ...(this._serverInfo !== undefined && { [SERVER_INFO_META_KEY]: this._serverInfo })
+                }
+            }
+        };
     }
 }
 
