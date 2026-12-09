@@ -19,6 +19,7 @@ import type {
     Resource,
     ResourceTemplateReference,
     Result,
+    SdkLogger,
     ServerContext,
     StandardSchemaWithJSON,
     Tool,
@@ -32,6 +33,7 @@ import {
     assertCompleteRequestResourceTemplate,
     assertValidCacheHint,
     attachCacheHintFallback,
+    instanceLogger,
     isInputRequiredResult,
     normalizeRawShapeSchema,
     promptArgumentsFromStandardSchema,
@@ -39,7 +41,9 @@ import {
     ProtocolErrorCode,
     ResourceNotFoundError,
     scanXMcpHeaderDeclarations,
+    setInstanceLogger,
     standardSchemaToJsonSchema,
+    TOOL_RESULT_FOREIGN_FAMILY_KEYS,
     UriTemplate,
     validateAndWarnToolName,
     validateStandardSchema
@@ -47,6 +51,8 @@ import {
 import type * as z from 'zod/v4';
 
 import { getCompleter, isCompletable } from './completable';
+import type { ServerExtension } from './extension';
+import { installServerExtensions } from './extension';
 import type { ScopeChallengeHandler } from './scopeChallenge';
 import { supportsScopeChallengeResolver } from './scopeChallenge';
 import type { ServerOptions } from './server';
@@ -86,9 +92,29 @@ function resolveMaxToolInputElements(value: number | undefined): number | undefi
 }
 
 /**
- * Options for {@linkcode McpServer}: everything {@linkcode ServerOptions} accepts, plus `maxToolInputElements`.
+ * Options for {@linkcode McpServer}: everything {@linkcode ServerOptions} accepts, plus `extensions`, `maxToolInputElements` and `logger`.
  */
 export type McpServerOptions = ServerOptions & {
+    /**
+     * Extensions to set up at construction, in order. Each is advertised under
+     * `capabilities.extensions[id]` as `{}`, then its `setup` runs with a
+     * `ServerExtensionContext`. A duplicate id fails construction before any
+     * extension is set up.
+     *
+     * Experimental: may change in a minor release while the extensions SEPs settle.
+     *
+     * @experimental
+     */
+    extensions?: readonly ServerExtension[];
+
+    /**
+     * Console-compatible sink for local SDK diagnostics. This does not affect MCP protocol
+     * logging (`notifications/message`). Omitted methods discard diagnostics at that level.
+     *
+     * @default console
+     */
+    logger?: SdkLogger;
+
     /**
      * Largest combined number of array elements and object members a single `tools/call` `arguments` payload may contain.
      * A number of at least 1; unset or `Infinity` means no limit.
@@ -123,6 +149,7 @@ export class McpServer {
     } = {};
     private _registeredTools: { [name: string]: RegisteredTool } = {};
     private _registeredPrompts: { [name: string]: RegisteredPrompt } = {};
+
     /** Per-tool JSON-converted `inputSchema`, filled on first use by `toolInputSchemaJson()`. */
     private _toolInputSchemaJson: { [name: string]: Record<string, unknown> } = {};
 
@@ -141,7 +168,7 @@ export class McpServer {
         if (tool.inputSchema === undefined) return EMPTY_OBJECT_JSON_SCHEMA;
         // A conversion failure returns `undefined` so it surfaces where it always has (`tools/list`).
         try {
-            const json = standardSchemaToJsonSchema(tool.inputSchema, 'input');
+            const json = standardSchemaToJsonSchema(tool.inputSchema, 'input', instanceLogger(this));
             this._toolInputSchemaJson[name] = json;
             return json;
         } catch {
@@ -150,6 +177,8 @@ export class McpServer {
     }
 
     constructor(serverInfo: Implementation, options?: McpServerOptions) {
+        setInstanceLogger(this, options?.logger);
+        // Extensions are set up at the end of the constructor, where this McpServer exists to hand to them.
         this.server = new Server(serverInfo, options);
         this._maxToolInputElements = resolveMaxToolInputElements(options?.maxToolInputElements);
 
@@ -167,6 +196,8 @@ export class McpServer {
         if (options?.capabilities?.prompts) {
             this.setPromptRequestHandlers();
         }
+
+        installServerExtensions(this, options?.extensions ?? []);
     }
 
     /**
@@ -272,7 +303,7 @@ export class McpServer {
                             title: tool.title,
                             description: tool.description,
                             inputSchema: tool.inputSchema
-                                ? (convertListedInputSchema(name, tool.inputSchema) as Tool['inputSchema'])
+                                ? (convertListedInputSchema(name, tool.inputSchema, instanceLogger(this)) as Tool['inputSchema'])
                                 : EMPTY_OBJECT_JSON_SCHEMA,
                             annotations: tool.annotations,
                             icons: tool.icons,
@@ -285,7 +316,11 @@ export class McpServer {
                             // `{type:'object',properties:{result:<natural>},required:['result']}` toward
                             // 2025-era clients) lives in the 2025 wire codec's `encodeResult('tools/list', …)`
                             // — this handler is era-blind and emits the natural converted schema.
-                            toolDefinition.outputSchema = standardSchemaToJsonSchema(tool.outputSchema, 'output') as Tool['outputSchema'];
+                            toolDefinition.outputSchema = standardSchemaToJsonSchema(
+                                tool.outputSchema,
+                                'output',
+                                instanceLogger(this)
+                            ) as Tool['outputSchema'];
                         }
 
                         return toolDefinition;
@@ -307,12 +342,13 @@ export class McpServer {
                 const result = await this.executeToolHandler(tool, args, ctx);
                 await this.validateToolOutput(tool, result, request.params.name);
                 if (isInputRequiredResult(result)) return result;
+                const completed = withStructuredContentText(result);
                 // SEP-2106 result-side projection (the era-agnostic TextContent auto-append; the
                 // `{result:…}` wrap on the 2025 era) lives behind the wire codec's
                 // `projectCallToolResult`. The codec receives the SAME advertised JSON Schema
                 // `tools/list` emits (and that the codec's `encodeResult('tools/list', …)` may have
                 // wrapped) so the listing and the call cannot diverge.
-                return this.server.projectCallToolResult(result, tool.outputSchemaJson);
+                return this.server.projectCallToolResult(completed, tool.outputSchemaJson);
             } catch (error) {
                 if (error instanceof ProtocolError && error.code === ProtocolErrorCode.UrlElicitationRequired) {
                     throw error; // Return the error to the caller without wrapping in CallToolResult
@@ -643,7 +679,9 @@ export class McpServer {
                             name,
                             title: prompt.title,
                             description: prompt.description,
-                            arguments: prompt.argsSchema ? promptArgumentsFromStandardSchema(prompt.argsSchema) : undefined,
+                            arguments: prompt.argsSchema
+                                ? promptArgumentsFromStandardSchema(prompt.argsSchema, instanceLogger(this))
+                                : undefined,
                             icons: prompt.icons,
                             _meta: prompt._meta
                         };
@@ -937,19 +975,20 @@ export class McpServer {
         handler: AnyToolHandler<StandardSchemaWithJSON | undefined>
     ): RegisteredTool {
         // Validate tool name according to SEP specification
-        validateAndWarnToolName(name);
+        validateAndWarnToolName(name, instanceLogger(this));
 
         // Track current handler for executor regeneration
         let currentHandler = handler;
 
         let outputSchemaJson: Record<string, unknown> | undefined;
+        const logger = instanceLogger(this);
         const registeredTool: RegisteredTool = {
             title,
             description,
             inputSchema,
             outputSchema,
             get outputSchemaJson() {
-                return (outputSchemaJson ??= convertOutputSchemaJson(registeredTool.outputSchema));
+                return (outputSchemaJson ??= convertOutputSchemaJson(registeredTool.outputSchema, logger));
             },
             set outputSchemaJson(value) {
                 outputSchemaJson = value;
@@ -972,7 +1011,7 @@ export class McpServer {
                 // `_toolInputSchemaJson` slot rather than the original.
                 if (updates.name !== undefined && updates.name !== name) {
                     if (typeof updates.name === 'string') {
-                        validateAndWarnToolName(updates.name);
+                        validateAndWarnToolName(updates.name, instanceLogger(this));
                     }
                     delete this._registeredTools[name];
                     delete this._toolInputSchemaJson[name];
@@ -999,8 +1038,8 @@ export class McpServer {
                     needsExecutorRegen = true;
                 }
                 if (updates.callback !== undefined) {
-                    registeredTool.handler = updates.callback;
                     currentHandler = updates.callback as AnyToolHandler<StandardSchemaWithJSON | undefined>;
+                    registeredTool.handler = currentHandler;
                     needsExecutorRegen = true;
                 }
                 if (needsExecutorRegen) {
@@ -1009,7 +1048,7 @@ export class McpServer {
 
                 if (updates.outputSchema !== undefined) {
                     registeredTool.outputSchema = updates.outputSchema;
-                    registeredTool.outputSchemaJson = convertOutputSchemaJson(updates.outputSchema);
+                    registeredTool.outputSchemaJson = convertOutputSchemaJson(updates.outputSchema, instanceLogger(this));
                 }
                 if (updates.annotations !== undefined) registeredTool.annotations = updates.annotations;
                 if (updates.icons !== undefined) registeredTool.icons = updates.icons;
@@ -1068,7 +1107,7 @@ export class McpServer {
             scopeChallenge?: ScopeChallengeHandler;
             _meta?: Record<string, unknown>;
         },
-        cb: ToolCallback<InputArgs>
+        cb: ToolCallback<InputArgs> | ToolCallback<InputArgs, OutputArgs>
     ): RegisteredTool;
     /** @deprecated Wrap with `z.object({...})` instead. Raw-shape form: `inputSchema`/`outputSchema` may be a plain `{ field: z.string() }` record; it is auto-wrapped with `z.object()`. */
     registerTool<InputArgs extends ZodRawShape, OutputArgs extends ZodRawShape | StandardSchemaWithJSON | undefined = undefined>(
@@ -1083,7 +1122,7 @@ export class McpServer {
             scopeChallenge?: ScopeChallengeHandler;
             _meta?: Record<string, unknown>;
         },
-        cb: LegacyToolCallback<InputArgs>
+        cb: LegacyToolCallback<InputArgs> | LegacyToolCallback<InputArgs, OutputArgs>
     ): RegisteredTool;
     registerTool(
         name: string,
@@ -1097,7 +1136,7 @@ export class McpServer {
             scopeChallenge?: ScopeChallengeHandler;
             _meta?: Record<string, unknown>;
         },
-        cb: ToolCallback<StandardSchemaWithJSON | undefined> | LegacyToolCallback<ZodRawShape>
+        cb: ToolCallbackImplementation
     ): RegisteredTool {
         if (this._registeredTools[name]) {
             throw new Error(`Tool ${name} is already registered`);
@@ -1115,7 +1154,7 @@ export class McpServer {
             undefined,
             scopeChallenge,
             _meta,
-            cb as ToolCallback<StandardSchemaWithJSON | undefined>
+            cb as AnyToolHandler<StandardSchemaWithJSON | undefined>
         );
     }
 
@@ -1335,6 +1374,18 @@ export class ResourceTemplate {
     }
 }
 
+// Mirrors `structuredContent` as JSON text when a tool result omits `content`; other result families are left to fail validation.
+function withStructuredContentText(result: CallToolResult): CallToolResult {
+    if (
+        (result as { content?: unknown }).content !== undefined ||
+        result.structuredContent === undefined ||
+        TOOL_RESULT_FOREIGN_FAMILY_KEYS.some(key => key in result)
+    ) {
+        return result;
+    }
+    return { ...result, content: [{ type: 'text', text: JSON.stringify(result.structuredContent) }] };
+}
+
 /**
  * A plain record of Zod field schemas, e.g. `{ name: z.string() }`. Accepted by
  * `registerTool`/`registerPrompt` as a shorthand; auto-wrapped with `z.object()`.
@@ -1345,13 +1396,85 @@ export type ZodRawShape = Record<string, z.ZodType>;
 /** Infers the parsed-output type of a {@linkcode ZodRawShape}. */
 export type InferRawShape<S extends ZodRawShape> = z.infer<z.ZodObject<S>>;
 
+/**
+ * The `structuredContent` value a tool handler must return for a given `outputSchema`.
+ *
+ * The SDK validates the handler's value against `outputSchema` and then sends **that value**
+ * (not the parsed result), while `tools/list` advertises the schema's output-side JSON Schema.
+ * The value therefore has to satisfy both sides of the schema: it is the schema's output type
+ * when that type is also a valid input (the common case, including defaults and coercion), and
+ * the intersection of input and output otherwise — so a transforming schema whose output is not
+ * a valid input cannot be satisfied by accident. `undefined` is excluded because the runtime
+ * treats `structuredContent: undefined` as absent; `null` is kept when the schema allows it.
+ * A branded output (Zod `.brand()`) requires a branded value, as brands are meant to.
+ * For a schema whose output type is `unknown` this is `unknown`, and the result is not checked
+ * at compile time (see {@linkcode ToolResultFor}).
+ *
+ * @typeParam Output - the tool's `outputSchema`: a Standard Schema or a {@linkcode ZodRawShape}.
+ */
+export type ToolStructuredContent<Output extends StandardSchemaWithJSON | ZodRawShape> = Output extends StandardSchemaWithJSON
+    ? unknown extends StandardSchemaWithJSON.InferOutput<Output>
+        ? unknown
+        : ([StandardSchemaWithJSON.InferOutput<Output>] extends [StandardSchemaWithJSON.InferInput<Output>]
+              ? StandardSchemaWithJSON.InferOutput<Output>
+              : StandardSchemaWithJSON.InferInput<Output> & StandardSchemaWithJSON.InferOutput<Output>) &
+              (NonNullable<unknown> | null)
+    : Output extends ZodRawShape
+      ? [z.output<z.ZodObject<Output>>] extends [z.input<z.ZodObject<Output>>]
+          ? z.output<z.ZodObject<Output>>
+          : z.input<z.ZodObject<Output>> & z.output<z.ZodObject<Output>>
+      : never;
+
+/**
+ * The successful result of a tool that declares a typed `outputSchema`: `structuredContent` is
+ * required and typed by {@linkcode ToolStructuredContent}.
+ *
+ * `content` is optional here: when it is omitted, the server sends the JSON of
+ * `structuredContent` as a single text block. Supply your own `content` to control what
+ * clients that ignore `structuredContent` see.
+ */
+export type ToolResultWithStructuredContent<T> = {
+    // `Omit` would collapse CallToolResult's known keys into its index signature; key remapping keeps them.
+    [K in keyof CallToolResult as K extends 'content' | 'structuredContent' | 'isError' ? never : K]: CallToolResult[K];
+} & {
+    content?: CallToolResult['content'];
+    structuredContent: T;
+    isError?: false;
+};
+
+/** A tool error result. Exempt from `outputSchema` validation, so `structuredContent` is unconstrained. */
+export type ToolErrorResult = CallToolResult & { isError: true };
+
+/**
+ * Maps a tool's declared `outputSchema` to the {@link CallToolResult} its handler may return.
+ *
+ * With a typed `outputSchema`, a successful result must carry matching `structuredContent`
+ * ({@linkcode ToolResultWithStructuredContent}); `isError: true` results are unconstrained.
+ * Without one, or with one whose output type is `unknown` (such as an untyped
+ * `fromJsonSchema(...)`), any {@link CallToolResult} is allowed. A schema typed `S | undefined`
+ * also allows any result.
+ * Input-required results are added by {@linkcode ToolCallback} and are never constrained.
+ *
+ * @typeParam Output - the tool's `outputSchema`: a Standard Schema, a {@linkcode ZodRawShape}, or `undefined`.
+ */
+export type ToolResultFor<Output extends StandardSchemaWithJSON | ZodRawShape | undefined> = [Output] extends [
+    StandardSchemaWithJSON | ZodRawShape
+]
+    ? unknown extends ToolStructuredContent<Output>
+        ? CallToolResult
+        : ToolResultWithStructuredContent<ToolStructuredContent<Output>> | ToolErrorResult
+    : CallToolResult;
+
 /** {@linkcode ToolCallback} variant used when `inputSchema` is a {@linkcode ZodRawShape}. */
-export type LegacyToolCallback<Args extends ZodRawShape | undefined> = Args extends ZodRawShape
+export type LegacyToolCallback<
+    Args extends ZodRawShape | undefined,
+    Output extends StandardSchemaWithJSON | ZodRawShape | undefined = undefined
+> = Args extends ZodRawShape
     ? (
           args: InferRawShape<Args>,
           ctx: ServerContext
-      ) => CallToolResult | InputRequiredResult | Promise<CallToolResult | InputRequiredResult>
-    : (ctx: ServerContext) => CallToolResult | InputRequiredResult | Promise<CallToolResult | InputRequiredResult>;
+      ) => ToolResultFor<Output> | InputRequiredResult | Promise<ToolResultFor<Output> | InputRequiredResult>
+    : (ctx: ServerContext) => ToolResultFor<Output> | InputRequiredResult | Promise<ToolResultFor<Output> | InputRequiredResult>;
 
 /** {@linkcode PromptCallback} variant used when `argsSchema` is a {@linkcode ZodRawShape}. */
 export type LegacyPromptCallback<Args extends ZodRawShape | undefined> = Args extends ZodRawShape
@@ -1371,12 +1494,21 @@ export type BaseToolCallback<
 
 /**
  * Callback for a tool handler registered with {@linkcode McpServer.registerTool}.
+ *
+ * Pass the tool's `outputSchema` type as `Output` to check a successful result's
+ * `structuredContent` at compile time (see {@linkcode ToolResultFor}). Without it, any tool
+ * result is accepted. Runtime validation runs either way.
  */
-export type ToolCallback<Args extends StandardSchemaWithJSON | undefined = undefined> = BaseToolCallback<
-    CallToolResult | InputRequiredResult,
-    ServerContext,
-    Args
->;
+export type ToolCallback<
+    Args extends StandardSchemaWithJSON | undefined = undefined,
+    Output extends StandardSchemaWithJSON | ZodRawShape | undefined = undefined
+> = BaseToolCallback<ToolResultFor<Output> | InputRequiredResult, ServerContext, Args>;
+
+type ToolCallbackImplementation =
+    | ToolCallback<StandardSchemaWithJSON | undefined, StandardSchemaWithJSON | undefined>
+    | ToolCallback<StandardSchemaWithJSON | undefined, StandardSchemaWithJSON>
+    | LegacyToolCallback<ZodRawShape | undefined, StandardSchemaWithJSON | ZodRawShape | undefined>
+    | LegacyToolCallback<ZodRawShape | undefined, StandardSchemaWithJSON | ZodRawShape>;
 
 /**
  * Tool handler callback type.
@@ -1423,7 +1555,11 @@ export type RegisteredTool = {
         icons?: Icon[];
         scopeChallenge?: ScopeChallengeHandler | null;
         _meta?: Record<string, unknown>;
-        callback?: ToolCallback<StandardSchemaWithJSON>;
+        callback?: BaseToolCallback<
+            CallToolResult | ToolResultWithStructuredContent<unknown> | InputRequiredResult,
+            ServerContext,
+            StandardSchemaWithJSON
+        >;
         enabled?: boolean;
     }): void;
     remove(): void;
@@ -1456,11 +1592,11 @@ const EMPTY_OBJECT_JSON_SCHEMA = {
 };
 
 /** Converts a tool's `inputSchema` for `tools/list` and warns on an invalid SEP-2243 `x-mcp-header` declaration. */
-function convertListedInputSchema(name: string, inputSchema: StandardSchemaWithJSON): Record<string, unknown> {
-    const json = standardSchemaToJsonSchema(inputSchema, 'input');
+function convertListedInputSchema(name: string, inputSchema: StandardSchemaWithJSON, logger: SdkLogger): Record<string, unknown> {
+    const json = standardSchemaToJsonSchema(inputSchema, 'input', logger);
     const scan = scanXMcpHeaderDeclarations(json);
     if (!scan.valid) {
-        console.warn(
+        logger.warn?.(
             `[mcp-sdk] tool '${name}' carries an invalid x-mcp-header declaration and will be excluded by ` +
                 `conforming Streamable HTTP clients: ${scan.reason}`
         );
@@ -1474,10 +1610,10 @@ function convertListedInputSchema(name: string, inputSchema: StandardSchemaWithJ
  * `tools/list` emits (and that the 2025 codec's `encodeResult('tools/list', …)` may wrap). A conversion
  * failure yields `undefined` so the failure surfaces where it always has (`tools/list`).
  */
-function convertOutputSchemaJson(outputSchema: StandardSchemaWithJSON | undefined): Record<string, unknown> | undefined {
+function convertOutputSchemaJson(outputSchema: StandardSchemaWithJSON | undefined, logger: SdkLogger): Record<string, unknown> | undefined {
     if (outputSchema === undefined) return undefined;
     try {
-        return standardSchemaToJsonSchema(outputSchema, 'output');
+        return standardSchemaToJsonSchema(outputSchema, 'output', logger);
     } catch {
         return undefined;
     }
