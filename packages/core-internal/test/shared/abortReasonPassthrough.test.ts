@@ -50,7 +50,7 @@ describe('request() abort-reason passthrough', () => {
         await expect(protocol.request({ method: 'ping' }, { signal: controller.signal })).rejects.toBe(reason);
     });
 
-    it('wraps a non-SdkError abort reason in SdkError(RequestTimeout)', async () => {
+    it('wraps a non-SdkError abort reason in SdkError(RequestAborted)', async () => {
         const protocol = await connectedProtocol();
         const controller = new AbortController();
         controller.abort(new Error('plain'));
@@ -62,6 +62,25 @@ describe('request() abort-reason passthrough', () => {
             (e: unknown) => e
         );
         expect(rejection).toBeInstanceOf(SdkError);
-        expect((rejection as SdkError).code).toBe(SdkErrorCode.RequestTimeout);
+        expect((rejection as SdkError).code).toBe(SdkErrorCode.RequestAborted);
+    });
+
+    it('an in-flight abort rejects with SdkError(RequestAborted), not RequestTimeout', async () => {
+        const protocol = await connectedProtocol();
+        const controller = new AbortController();
+        // Nothing answers on the other end of the linked pair, so the request
+        // hangs until the timeout (60 s) or the abort below — the abort lands
+        // in-flight, which is the path the issue reports.
+        const pending = protocol.request({ method: 'ping' }, { signal: controller.signal, timeout: 60_000 });
+        setTimeout(() => controller.abort(new DOMException('User cancelled', 'AbortError')), 10);
+        const rejection = await pending.then(
+            () => {
+                throw new Error('request unexpectedly resolved');
+            },
+            (e: unknown) => e
+        );
+        expect(rejection).toBeInstanceOf(SdkError);
+        expect((rejection as SdkError).code).toBe(SdkErrorCode.RequestAborted);
+        expect((rejection as SdkError).message).toContain('User cancelled');
     });
 });
