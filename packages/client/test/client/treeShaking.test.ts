@@ -36,6 +36,15 @@ describe('tree shaking (built dist, bundled with esbuild)', () => {
         expect(bundle).not.toMatch(/cfWorkerProvider|@opentelemetry\/api/);
     });
 
+    test('Client is dropped on its own merits, not only because of the chunk it lands in', async () => {
+        expect(await bundleUsing('Protocol', { ignoreAnnotations: true })).not.toMatch(/\bClient = class\b/);
+    });
+
+    test('a browser app that uses only Protocol gets none of the lookup tables it does not use', async () => {
+        const bundle = await bundleUsing('Protocol');
+        expect(bundle).not.toMatch(/^var (specTypeSchemas|isSpecType|inputRequired|PROPERTY_KEYS_BY_TYPE|INBOUND_VALIDATION_LADDER) =/m);
+    });
+
     test('a browser app that uses Client still gets its JSON Schema validator', async () => {
         expect(await bundleUsing('Client')).toMatch(/\bCfWorkerJsonSchemaValidator = class\b/);
     });

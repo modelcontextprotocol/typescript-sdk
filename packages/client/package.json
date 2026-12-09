@@ -1,6 +1,6 @@
 {
     "name": "@modelcontextprotocol/client",
-    "version": "2.4.0",
+    "version": "2.5.0",
     "description": "Model Context Protocol implementation for TypeScript - Client package",
     "license": "Apache-2.0",
     "author": "Anthropic, PBC (https://anthropic.com)",
@@ -150,6 +150,7 @@
     },
     "dependencies": {
         "@modelcontextprotocol/core": "workspace:*",
+        "@opentelemetry/api": "catalog:runtimeShared",
         "cross-spawn": "catalog:runtimeClientOnly",
         "eventsource": "catalog:runtimeClientOnly",
         "eventsource-parser": "catalog:runtimeClientOnly",
@@ -157,11 +158,7 @@
         "pkce-challenge": "catalog:runtimeShared",
         "zod": "catalog:runtimeShared"
     },
-    "peerDependencies": {
-        "@opentelemetry/api": "catalog:otel"
-    },
     "devDependencies": {
-        "@opentelemetry/api": "catalog:otel",
         "@modelcontextprotocol/core-internal": "workspace:^",
         "@modelcontextprotocol/tsconfig": "workspace:^",
         "@modelcontextprotocol/vitest-config": "workspace:^",
