@@ -1664,6 +1664,7 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     async listPrompts(params?: ListPromptsRequest['params'], options?: CacheableRequestOptions): Promise<ListPromptsResult> {
+        this._assertConnected();
         if (!this._serverCapabilities?.prompts && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support prompts
             instanceLogger(this).debug?.(
@@ -1706,6 +1707,7 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     async listResources(params?: ListResourcesRequest['params'], options?: CacheableRequestOptions): Promise<ListResourcesResult> {
+        this._assertConnected();
         if (!this._serverCapabilities?.resources && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support resources
             instanceLogger(this).debug?.(
@@ -1737,6 +1739,7 @@ export class Client extends Protocol<ClientContext> {
         params?: ListResourceTemplatesRequest['params'],
         options?: CacheableRequestOptions
     ): Promise<ListResourceTemplatesResult> {
+        this._assertConnected();
         if (!this._serverCapabilities?.resources && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support resources
             instanceLogger(this).debug?.(
@@ -1898,6 +1901,12 @@ export class Client extends Protocol<ClientContext> {
     /** Route a custom-store failure to `onerror` without aborting the surrounding dispatch. */
     private _reportStoreError(e: unknown): void {
         this.onerror?.(e instanceof Error ? e : new Error(String(e)));
+    }
+
+    private _assertConnected(): void {
+        if (this.transport === undefined) {
+            throw new SdkError(SdkErrorCode.NotConnected, 'Not connected');
+        }
     }
 
     /**
@@ -2596,6 +2605,7 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     async listTools(params?: ListToolsRequest['params'], options?: CacheableRequestOptions): Promise<ListToolsResult> {
+        this._assertConnected();
         if (!this._serverCapabilities?.tools && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support tools
             instanceLogger(this).debug?.('Client.listTools() called but server does not advertise tools capability - returning empty list');
