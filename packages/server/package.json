@@ -43,6 +43,16 @@
                 "default": "./dist/stdio.cjs"
             }
         },
+        "./http2Stdio": {
+            "import": {
+                "types": "./dist/http2Stdio.d.mts",
+                "default": "./dist/http2Stdio.mjs"
+            },
+            "require": {
+                "types": "./dist/http2Stdio.d.cts",
+                "default": "./dist/http2Stdio.cjs"
+            }
+        },
         "./ext/skills": {
             "import": {
                 "types": "./dist/ext/skills/index.d.mts",
@@ -141,6 +151,9 @@
             ],
             "validators/cf-worker": [
                 "dist/validators/cfWorker.d.mts"
+            ],
+            "http2Stdio": [
+                "dist/http2Stdio.d.mts"
             ],
             "stdio": [
                 "dist/stdio.d.mts"
