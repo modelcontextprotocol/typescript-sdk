@@ -1,7 +1,14 @@
 {
     "extends": "@modelcontextprotocol/tsconfig",
     "include": ["./"],
-    "exclude": ["node_modules", "dist", "test/server/bun.test.ts", "test/server/deno.test.ts"],
+    "exclude": [
+        "node_modules",
+        "dist",
+        "test/server/bun.test.ts",
+        "test/server/deno.test.ts",
+        "test/http2Stdio/bun.test.ts",
+        "test/http2Stdio/deno.test.ts"
+    ],
     "compilerOptions": {
         "paths": {
             "*": ["./*"],
@@ -26,11 +33,13 @@
             ],
             "@modelcontextprotocol/client": ["./node_modules/@modelcontextprotocol/client/src/index.ts"],
             "@modelcontextprotocol/client/stdio": ["./node_modules/@modelcontextprotocol/client/src/stdio.ts"],
+            "@modelcontextprotocol/client/http2Stdio": ["./node_modules/@modelcontextprotocol/client/src/http2Stdio.ts"],
             "@modelcontextprotocol/client/_shims": ["./node_modules/@modelcontextprotocol/client/src/shimsNode.ts"],
             "@modelcontextprotocol/client/validators/ajv": ["./node_modules/@modelcontextprotocol/client/src/validators/ajv.ts"],
             "@modelcontextprotocol/client/validators/cf-worker": ["./node_modules/@modelcontextprotocol/client/src/validators/cfWorker.ts"],
             "@modelcontextprotocol/server": ["./node_modules/@modelcontextprotocol/server/src/index.ts"],
             "@modelcontextprotocol/server/stdio": ["./node_modules/@modelcontextprotocol/server/src/stdio.ts"],
+            "@modelcontextprotocol/server/http2Stdio": ["./node_modules/@modelcontextprotocol/server/src/http2Stdio.ts"],
             "@modelcontextprotocol/server/_shims": ["./node_modules/@modelcontextprotocol/server/src/shimsNode.ts"],
             "@modelcontextprotocol/server/validators/ajv": ["./node_modules/@modelcontextprotocol/server/src/validators/ajv.ts"],
             "@modelcontextprotocol/server/validators/cf-worker": ["./node_modules/@modelcontextprotocol/server/src/validators/cfWorker.ts"],

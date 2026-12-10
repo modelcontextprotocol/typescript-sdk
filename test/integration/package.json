@@ -28,8 +28,8 @@
         "check": "npm run typecheck && npm run lint",
         "test": "vitest run",
         "test:watch": "vitest",
-        "test:integration:bun": "bun test test/server/bun.test.ts",
-        "test:integration:deno": "deno test --no-check --allow-net --allow-read --allow-env test/server/deno.test.ts"
+        "test:integration:bun": "bun test test/server/bun.test.ts test/http2Stdio/bun.test.ts",
+        "test:integration:deno": "deno test --no-check --allow-net --allow-read --allow-env --allow-run test/server/deno.test.ts test/http2Stdio/deno.test.ts"
     },
     "devDependencies": {
         "@cfworker/json-schema": "catalog:runtimeShared",
