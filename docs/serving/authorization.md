@@ -90,7 +90,7 @@ With Express, `@modelcontextprotocol/express` has to be upgraded together with `
 
 ## Publish protected resource metadata
 
-`mcpAuthMetadataRouter` serves the [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) protected resource metadata document that the `401` challenge points at. `oauthMetadata` is your authorization server's own RFC 8414 metadata document.
+`mcpAuthMetadataRouter` serves the [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) protected resource metadata document that the `401` challenge points at. `oauthMetadata` is your authorization server's own RFC 8414 metadata document. If you only know your authorization server's issuer, pass `authorizationServers: ['https://auth.example.com']` instead: the router then serves the protected resource metadata alone, and clients fetch the authorization server's metadata from its own origin.
 
 ```ts source="../../examples/guides/serving/authorization.examples.ts#metadataRouter_basic"
 app.use(mcpAuthMetadataRouter({ oauthMetadata, resourceServerUrl: mcpServerUrl }));
