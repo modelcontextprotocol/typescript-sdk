@@ -7,11 +7,26 @@ import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/core-internal'
  */
 export interface AuthMetadataOptions {
     /**
+     * Issuer identifiers of the authorization servers this MCP server
+     * accepts tokens from, advertised as `authorization_servers` in the
+     * Protected Resource Metadata document. Each is published exactly as
+     * given, so it matches the `issuer` the authorization server reports.
+     *
+     * Enough on its own when clients discover the authorization server from
+     * its own origin, as the MCP specification requires. Takes precedence
+     * over `oauthMetadata.issuer` when both are set.
+     */
+    authorizationServers?: string[];
+
+    /**
      * Authorization Server metadata (RFC 8414) for the AS this MCP server
      * relies on. Served at `/.well-known/oauth-authorization-server` so
      * legacy clients that probe the resource origin still discover the AS.
+     * Without `authorizationServers`, its `issuer` is the one advertised.
+     *
+     * Optional: leave it out and that route is not served.
      */
-    oauthMetadata: OAuthMetadata;
+    oauthMetadata?: OAuthMetadata;
 
     /**
      * The public URL of this MCP server, used as the `resource` value in the
@@ -57,9 +72,18 @@ function checkIssuerUrl(issuer: URL, allowInsecure: boolean | undefined): void {
     }
 }
 
+/** The issuers to advertise: `authorizationServers`, else `oauthMetadata.issuer`. */
+function authorizationServerIssuers(options: AuthMetadataOptions): string[] {
+    const issuers = options.authorizationServers ?? (options.oauthMetadata ? [options.oauthMetadata.issuer] : []);
+    if (issuers.length === 0) {
+        throw new Error('Set authorizationServers or oauthMetadata to name at least one authorization server');
+    }
+    return issuers;
+}
+
 /**
  * Derive the RFC 9728 Protected Resource Metadata document from
- * {@link AuthMetadataOptions}, validating the Authorization Server issuer URL
+ * {@link AuthMetadataOptions}, validating each Authorization Server issuer URL
  * (HTTPS required outside localhost) in the process.
  *
  * `oauthMetadataResponse` and the Express `mcpAuthMetadataRouter` both build
@@ -68,10 +92,13 @@ function checkIssuerUrl(issuer: URL, allowInsecure: boolean | undefined): void {
  * issuer before any request arrives.
  */
 export function buildOAuthProtectedResourceMetadata(options: AuthMetadataOptions): OAuthProtectedResourceMetadata {
-    checkIssuerUrl(new URL(options.oauthMetadata.issuer), options.dangerouslyAllowInsecureIssuerUrl);
+    const issuers = authorizationServerIssuers(options);
+    for (const issuer of issuers) {
+        checkIssuerUrl(new URL(issuer), options.dangerouslyAllowInsecureIssuerUrl);
+    }
     return {
         resource: options.resourceServerUrl.href,
-        authorization_servers: [options.oauthMetadata.issuer],
+        authorization_servers: issuers,
         scopes_supported: options.scopesSupported,
         resource_name: options.resourceName,
         resource_documentation: options.serviceDocumentationUrl?.href
@@ -148,7 +175,8 @@ function metadataDocumentResponse(request: Request, metadata: OAuthMetadata | OA
  *    Resource Metadata, derived from the supplied options (path-aware: the
  *    resource URL's path is reflected in the route).
  *  - `/.well-known/oauth-authorization-server` — RFC 8414 Authorization
- *    Server Metadata, passed through verbatim.
+ *    Server Metadata, passed through verbatim. Only when `oauthMetadata` is
+ *    set; otherwise that path falls through like any other.
  *
  * Returns the matched document `Response` (JSON with permissive CORS, `405`
  * with an `Allow` header for non-GET methods, `204` for CORS preflight), or
@@ -175,7 +203,7 @@ export function oauthMetadataResponse(request: Request, options: AuthMetadataOpt
     if (requestPath === protectedResourceMetadataPath(options.resourceServerUrl)) {
         return metadataDocumentResponse(request, buildOAuthProtectedResourceMetadata(options));
     }
-    if (requestPath === '/.well-known/oauth-authorization-server') {
+    if (requestPath === '/.well-known/oauth-authorization-server' && options.oauthMetadata) {
         buildOAuthProtectedResourceMetadata(options); // issuer validation
         return metadataDocumentResponse(request, options.oauthMetadata);
     }
