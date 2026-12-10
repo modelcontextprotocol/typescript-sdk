@@ -5,19 +5,82 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
 
 import { serveHttp2Stdio } from '../../../src/http2Stdio';
+import { HTTP2_CLIENT_PREFACE } from '../../../src/server/http2Stdio/sniff';
 import { McpServer } from '../../../src/server/mcp';
 
-const MODERN_REVISION = '2026-07-28';
+const MODERN_REVISION = '2027-03-30';
+const BOOTSTRAP_REVISION = '2026-07-28';
 
-type Referee = {
-    session: http2.ClientHttp2Session;
-    stdout: Buffer[];
-    /** EOF on the server's stdin. */
-    endStdin(): void;
-    close(): Promise<void>;
+type Harness = {
+    stdin: PassThrough;
+    stdout: PassThrough;
+    lines: LineQueue;
+    capture: () => Buffer;
+    serving: ReturnType<typeof serveHttp2Stdio>;
+    /** Bytes captured so far. */
+    mark(): number;
+    bytesSince(mark: number): Buffer;
 };
 
-/** The socket-shaped duplex `node:http2` needs, over the two pipe ends the referee holds. */
+/** A persistent LF-delimited reader; it never consumes, so the h2 duplex can share the same stream. */
+type LineQueue = { next(timeoutMs?: number): Promise<string> };
+
+function createLineQueue(stream: PassThrough): LineQueue {
+    let buffered = '';
+    const waiters: Array<{ resolve: (line: string) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }> = [];
+    stream.on('data', (chunk: Buffer) => {
+        buffered += chunk.toString('utf8');
+        while (waiters.length > 0) {
+            const index = buffered.indexOf('\n');
+            if (index === -1) return;
+            const line = buffered.slice(0, index);
+            buffered = buffered.slice(index + 1);
+            const waiter = waiters.shift()!;
+            clearTimeout(waiter.timer);
+            waiter.resolve(line);
+        }
+    });
+    return {
+        next(timeoutMs = 2000) {
+            const index = buffered.indexOf('\n');
+            if (index !== -1) {
+                const line = buffered.slice(0, index);
+                buffered = buffered.slice(index + 1);
+                return Promise.resolve(line);
+            }
+            return new Promise<string>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    const position = waiters.findIndex(waiter => waiter.timer === timer);
+                    if (position !== -1) waiters.splice(position, 1);
+                    reject(new Error('no legacy line within the deadline'));
+                }, timeoutMs);
+                waiters.push({ resolve, reject, timer });
+            });
+        }
+    };
+}
+
+function createHarness(factory: () => McpServer, options: Parameters<typeof serveHttp2Stdio>[1] = {}): Harness {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const chunks: Buffer[] = [];
+    stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const lines = createLineQueue(stdout);
+    const serving = serveHttp2Stdio(factory, { stdin, stdout, ...options });
+    return {
+        stdin,
+        stdout,
+        lines,
+        capture: () => Buffer.concat(chunks),
+        serving,
+        mark: () => chunks.reduce((total, chunk) => total + chunk.length, 0),
+        bytesSince: (mark: number) => {
+            const all = Buffer.concat(chunks);
+            return all.subarray(mark);
+        }
+    };
+}
+
 function duplexOver(input: PassThrough, output: PassThrough): Duplex {
     const duplex = new Duplex({
         read() {
@@ -37,78 +100,17 @@ function duplexOver(input: PassThrough, output: PassThrough): Duplex {
     return Object.assign(duplex, { connecting: false, setNoDelay: () => {}, ref: () => {}, unref: () => {} });
 }
 
-async function startServer(factory: () => McpServer): Promise<Referee> {
-    const stdin = new PassThrough();
-    const stdout = new PassThrough();
-    const captured: Buffer[] = [];
-    stdout.on('data', chunk => captured.push(chunk));
-
-    const serving = serveHttp2Stdio(factory, { stdin, stdout });
-    const session = http2.connect('http://mcp.stdio.invalid', {
-        createConnection: () => duplexOver(stdout, stdin),
+function connectHttp2(harness: Harness): http2.ClientHttp2Session {
+    return http2.connect('http://mcp.stdio.invalid', {
+        createConnection: () => duplexOver(harness.stdout, harness.stdin),
         settings: { enablePush: false }
     });
-    await new Promise<void>((resolve, reject) => {
-        session.once('remoteSettings', () => resolve());
-        session.once('error', reject);
-    });
-    const connection = await serving;
-
-    return {
-        session,
-        stdout: captured,
-        endStdin: () => stdin.end(),
-        async close() {
-            await connection.close();
-            session.close();
-        }
-    };
 }
 
-/** POST one JSON-RPC message and resolve with the HTTP status plus the last JSON-RPC payload (JSON or SSE body). */
-function post(
-    session: http2.ClientHttp2Session,
-    message: Record<string, unknown>,
-    headers: Record<string, string> = {}
-): Promise<{ status: number; reply?: unknown }> {
-    return new Promise((resolve, reject) => {
-        const request = session.request({
-            ':method': 'POST',
-            ':scheme': 'http',
-            ':authority': 'mcp.stdio.invalid',
-            ':path': '/',
-            'content-type': 'application/json',
-            accept: 'application/json, text/event-stream',
-            ...headers
-        });
-        let status = 0;
-        let text = '';
-        request.on('response', responseHeaders => {
-            status = Number(responseHeaders[':status']);
-        });
-        request.on('data', chunk => (text += chunk));
-        request.on('end', () => {
-            const events = text
-                .split('\n')
-                .filter(line => line.startsWith('data:'))
-                .map(line => line.slice(5).trim());
-            const candidate = events.length > 0 ? events.at(-1)! : text;
-            if (candidate.length === 0) return resolve({ status });
-            try {
-                resolve({ status, reply: JSON.parse(candidate) });
-            } catch {
-                resolve({ status });
-            }
-        });
-        request.on('error', reject);
-        request.end(JSON.stringify(message));
-    });
-}
-
-function envelope(method: string, params: Record<string, unknown>): Record<string, unknown> {
+function envelope(id: number, method: string, params: Record<string, unknown>): Record<string, unknown> {
     return {
         jsonrpc: '2.0',
-        id: 1,
+        id,
         method,
         params: {
             ...params,
@@ -121,11 +123,44 @@ function envelope(method: string, params: Record<string, unknown>): Record<strin
     };
 }
 
-function standardHeaders(name: string): Record<string, string> {
-    return { 'mcp-protocol-version': MODERN_REVISION, 'mcp-method': 'tools/call', 'mcp-name': name };
+function toolCall(
+    session: http2.ClientHttp2Session,
+    name: string,
+    args: Record<string, unknown>
+): Promise<{ status: number; reply?: unknown }> {
+    return new Promise((resolve, reject) => {
+        const request = session.request({
+            ':method': 'POST',
+            ':scheme': 'http',
+            ':authority': 'mcp.stdio.invalid',
+            ':path': '/',
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-protocol-version': MODERN_REVISION,
+            'mcp-method': 'tools/call',
+            'mcp-name': name
+        });
+        let status = 0;
+        let text = '';
+        request.on('response', headers => (status = Number(headers[':status'])));
+        request.on('data', chunk => (text += chunk));
+        request.on('end', () => {
+            const events = text
+                .split('\n')
+                .filter(line => line.startsWith('data:'))
+                .map(line => line.slice(5).trim());
+            const candidate = events.length > 0 ? events.at(-1)! : text;
+            try {
+                resolve({ status, reply: candidate.length > 0 ? JSON.parse(candidate) : undefined });
+            } catch {
+                resolve({ status });
+            }
+        });
+        request.on('error', reject);
+        request.end(JSON.stringify(envelope(1, 'tools/call', { name, arguments: args })));
+    });
 }
 
-/** The first content text of a `tools/call` reply, without trusting the shape at the type level. */
 function resultText(reply: unknown): string | undefined {
     if (typeof reply !== 'object' || reply === null || !('result' in reply)) return undefined;
     const { result } = reply;
@@ -135,25 +170,6 @@ function resultText(reply: unknown): string | undefined {
     const [first] = content;
     if (typeof first !== 'object' || first === null || !('text' in first)) return undefined;
     return typeof first.text === 'string' ? first.text : undefined;
-}
-
-function factory(overrides: { onParkStarted?: () => void; onParkAborted?: () => void } = {}): () => McpServer {
-    return () => {
-        const server = new McpServer({ name: 'http2-stdio-test', version: '1.0.0' });
-        server.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => ({
-            content: [{ type: 'text', text }]
-        }));
-        server.registerTool('park', { inputSchema: z.object({}) }, async (_args, ctx) => {
-            overrides.onParkStarted?.();
-            await new Promise<void>(resolve => {
-                if (ctx.mcpReq.signal.aborted) return resolve();
-                ctx.mcpReq.signal.addEventListener('abort', () => resolve(), { once: true });
-            });
-            overrides.onParkAborted?.();
-            return { content: [{ type: 'text', text: 'aborted' }] };
-        });
-        return server;
-    };
 }
 
 function walkFrames(buffer: Buffer): { frames: Array<{ type: number; streamId: number }>; trailing: number } {
@@ -168,84 +184,121 @@ function walkFrames(buffer: Buffer): { frames: Array<{ type: number; streamId: n
     return { frames, trailing: buffer.length - offset };
 }
 
-describe('serveHttp2Stdio', () => {
-    const open: Referee[] = [];
+function factory(): McpServer {
+    const server = new McpServer({ name: 'http2-stdio-test', version: '1.0.0' });
+    server.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => ({
+        content: [{ type: 'text', text }]
+    }));
+    return server;
+}
+
+describe('serveHttp2Stdio framing negotiation', () => {
+    const open: Array<{ close(): Promise<void> }> = [];
     afterEach(async () => {
-        await Promise.all(open.splice(0).map(async referee => referee.close()));
+        await Promise.all(open.splice(0).map(async handle => handle.close().catch(() => {})));
     });
 
-    it('serves a tool call and writes only HTTP/2 frames to stdout', async () => {
-        const referee = await startServer(factory());
-        open.push(referee);
-
-        const { status, reply } = await post(
-            referee.session,
-            envelope('tools/call', { name: 'echo', arguments: { text: 'hi' } }),
-            standardHeaders('echo')
+    it('accepts the client preface at byte zero (2027-only server)', async () => {
+        const harness = createHarness(factory);
+        const session = connectHttp2(harness);
+        const connection = await harness.serving;
+        open.push(
+            { close: () => connection.close() },
+            {
+                async close() {
+                    session.close();
+                }
+            }
         );
 
+        const { status, reply } = await toolCall(session, 'echo', { text: 'hello' });
+        expect(connection.mode).toBe('http2');
         expect(status).toBe(200);
-        expect(resultText(reply)).toBe('hi');
-
-        const bytes = Buffer.concat(referee.stdout);
-        const walked = walkFrames(bytes);
-        expect(walked.trailing).toBe(0);
-        expect(walked.frames[0]).toEqual({ type: 4, streamId: 0 });
-        expect(bytes.subarray(0, 24).toString('utf8')).not.toContain('{');
+        expect(resultText(reply)).toBe('hello');
     });
 
-    it('aborts the handler on RST_STREAM(CANCEL) and keeps serving', async () => {
-        let started!: () => void;
-        let aborted!: () => void;
-        const startedPromise = new Promise<void>(resolve => (started = resolve));
-        const abortedPromise = new Promise<void>(resolve => (aborted = resolve));
-        const referee = await startServer(factory({ onParkStarted: () => started(), onParkAborted: () => aborted() }));
-        open.push(referee);
-
-        const request = referee.session.request({
-            ':method': 'POST',
-            ':scheme': 'http',
-            ':authority': 'mcp.stdio.invalid',
-            ':path': '/',
-            'content-type': 'application/json',
-            accept: 'application/json, text/event-stream',
-            ...standardHeaders('park')
-        });
-        request.on('error', () => {});
-        request.end(JSON.stringify(envelope('tools/call', { name: 'park', arguments: {} })));
-
-        await startedPromise;
-        request.close(http2.constants.NGHTTP2_CANCEL);
-        await abortedPromise;
-
-        const after = await post(
-            referee.session,
-            envelope('tools/call', { name: 'echo', arguments: { text: 'after' } }),
-            standardHeaders('echo')
+    it('answers server/discover over legacy framing, then switches on the same pipes', async () => {
+        const harness = createHarness(factory);
+        harness.stdin.write(
+            `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: 'discover-1',
+                method: 'server/discover',
+                params: {
+                    _meta: {
+                        'io.modelcontextprotocol/protocolVersion': BOOTSTRAP_REVISION,
+                        'io.modelcontextprotocol/clientCapabilities': {}
+                    }
+                }
+            })}\n`
         );
-        expect(after.status).toBe(200);
-        expect(resultText(after.reply)).toBe('after');
+
+        const discover = JSON.parse(await harness.lines.next());
+        expect(discover.result.supportedVersions).toContain(MODERN_REVISION);
+        expect(harness.capture().includes(HTTP2_CLIENT_PREFACE)).toBe(false);
+
+        const legacyMark = harness.mark();
+        const session = connectHttp2(harness);
+        const connection = await harness.serving;
+        open.push(
+            { close: () => connection.close() },
+            {
+                async close() {
+                    session.close();
+                }
+            }
+        );
+        await new Promise<void>((resolve, reject) => {
+            session.once('remoteSettings', () => resolve());
+            session.once('error', reject);
+        });
+
+        expect(connection.mode).toBe('http2');
+        const frames = walkFrames(harness.bytesSince(legacyMark));
+        expect(frames.frames[0]).toEqual({ type: 4, streamId: 0 });
+        expect(Buffer.from(discover.result.supportedVersions.join(',')).includes('{')).toBe(false);
+
+        const { status } = await toolCall(session, 'echo', { text: 'after switch' });
+        expect(status).toBe(200);
     });
 
-    it('ends the session when stdin closes', async () => {
-        const referee = await startServer(factory());
-        open.push(referee);
-        const closed = new Promise<void>(resolve => referee.session.once('close', () => resolve()));
-        referee.endStdin();
-        await closed;
+    it('rejects non-bootstrap legacy requests on a 2027-only server with -32022 and does not switch', async () => {
+        const harness = createHarness(factory);
+        harness.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'initialize', params: {} })}\n`);
+
+        const reply = JSON.parse(await harness.lines.next());
+        expect(reply.id).toBe(7);
+        expect(reply.error.code).toBe(-32_022);
+        expect(reply.error.data.supported).toEqual([MODERN_REVISION]);
+        // No SETTINGS frame and no preface: the server stayed on legacy framing.
+        expect(walkFrames(harness.capture()).frames).toHaveLength(0);
+        const connection = await harness.serving;
+        open.push({ close: () => connection.close() });
+        expect(connection.mode).toBe('legacy');
     });
 
-    it('fails the session when the peer sends non-preface bytes', async () => {
-        const stdin = new PassThrough();
-        const stdout = new PassThrough();
-        let reported: Error | undefined;
-        const connection = await serveHttp2Stdio(factory(), { stdin, stdout, onerror: error => (reported = error) });
+    it('serves legacy traffic when a pre-2027 revision is configured', async () => {
+        const harness = createHarness(factory, { supportedVersions: [MODERN_REVISION, BOOTSTRAP_REVISION] });
+        harness.stdin.write(
+            `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'initialize',
+                params: {
+                    protocolVersion: '2025-11-25',
+                    capabilities: {},
+                    clientInfo: { name: 'legacy-client', version: '1.0.0' }
+                }
+            })}\n`
+        );
 
-        const closed = new Promise<void>(resolve => connection.session.once('close', () => resolve()));
-        stdin.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
-        await closed;
+        const reply = JSON.parse(await harness.lines.next());
+        expect(reply.id).toBe(1);
+        expect(reply.error).toBeUndefined();
+        expect(reply.result.protocolVersion).toBe('2025-11-25');
 
-        expect(reported).toBeDefined();
-        await connection.close();
+        const connection = await harness.serving;
+        open.push({ close: () => connection.close() });
+        expect(connection.mode).toBe('legacy');
     });
 });

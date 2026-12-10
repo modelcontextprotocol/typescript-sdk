@@ -1,12 +1,209 @@
 import type { ClientHttp2Session, Settings } from 'node:http2';
 import http2 from 'node:http2';
-import type { Duplex } from 'node:stream';
+import type { Duplex, Writable } from 'node:stream';
 
-import { SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
+import type { ClientCapabilities, Implementation } from '@modelcontextprotocol/core-internal';
+import { legacyProtocolVersions, modernProtocolVersions, SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
 
+import { buildProbeRequest } from '../versionNegotiation';
+import type { PipeInbox } from './inbox';
 import { MCP_STDIO_ORIGIN } from './pipe';
 
-/** Default deadline for the server's initial `SETTINGS` frame. */
+/** The framing revision this transport introduces. Never part of the stock supported-versions lists. */
+export const HTTP2_STDIO_REVISION = '2027-03-30';
+
+/** Bootstrap discovery always travels as `2026-07-28`, whatever the client ultimately negotiates. */
+export const BOOTSTRAP_DISCOVERY_REVISION = '2026-07-28';
+
+/** Error codes that are recognized modern evidence: they must never trigger an `initialize` fallback. */
+const NO_FALLBACK_ERROR_CODES: ReadonlySet<number> = new Set([
+    -32_020, // HeaderMismatch
+    -32_021, // MissingRequiredClientCapability
+    -32_022 // UnsupportedProtocolVersion
+]);
+
+/**
+ * What the client knows about its own pre-switch legacy traffic.
+ *
+ * The switch is only legal once every pending legacy response has been consumed and every open legacy
+ * `subscriptions/listen` stream has closed; otherwise the client stays on legacy framing (SEP `Startup
+ * Negotiation`, "Switching from Legacy STDIO to HTTP/2", item 2).
+ */
+export type LegacyQuiescePort = {
+    /** Resolves once no legacy request is outstanding. */
+    drain(): Promise<void>;
+    /** Number of legacy `subscriptions/listen` streams still open. */
+    openSubscriptions(): number;
+    /** Cancel every open listen stream; resolves `true` when all closed within `deadlineMs`. */
+    cancelSubscriptions(deadlineMs: number): Promise<boolean>;
+};
+
+/** The startup posture: nothing has been sent yet, so nothing can be outstanding. */
+export const IDLE_LEGACY: LegacyQuiescePort = {
+    async drain() {},
+    openSubscriptions: () => 0,
+    async cancelSubscriptions() {
+        return true;
+    }
+};
+
+export type DiscoveryOutcome =
+    | { kind: 'result'; result: unknown }
+    | { kind: 'rpc-error'; code: number; message: string; data?: unknown }
+    | { kind: 'unusable'; error: unknown }
+    | { kind: 'timeout' }
+    | { kind: 'closed' };
+
+export type FramingVerdict =
+    | { kind: 'http2'; version: string }
+    | { kind: 'legacy'; reason: 'no-modern-offered' | 'newest-mutual-is-legacy' | 'no-usable-answer' }
+    | { kind: 'fail'; error: SdkError };
+
+export type FramingNegotiationOptions = {
+    inbox: PipeInbox;
+    output: Writable;
+    /** Revisions this transport offers, newest first. */
+    supportedVersions: readonly string[];
+    discoverTimeoutMs?: number;
+    switchTimeoutMs?: number;
+    quiesce?: LegacyQuiescePort;
+    clientInfo?: Implementation;
+    clientCapabilities?: ClientCapabilities;
+};
+
+/**
+ * Decide the framing before any HTTP parser is attached.
+ *
+ * A client that offers no modern revision never sends a preface. A client that offers only the 2027 revision
+ * sends it immediately (SEP "Client Startup", direct HTTP/2). A multi-version client probes with legacy
+ * `server/discover` first, because preface bytes prevent a same-pipe fallback.
+ */
+export async function negotiateFraming(options: FramingNegotiationOptions): Promise<FramingVerdict> {
+    const modern = modernProtocolVersions(options.supportedVersions);
+    const legacy = legacyProtocolVersions(options.supportedVersions);
+    if (modern.length === 0) return { kind: 'legacy', reason: 'no-modern-offered' };
+    if (legacy.length === 0) return { kind: 'http2', version: modern[0]! };
+
+    const outcome = await probeDiscovery(options);
+    const verdict = classifyDiscovery(outcome, options.supportedVersions);
+    if (verdict.kind !== 'http2') return verdict;
+
+    if (!(await canSwitchNow(options.quiesce ?? IDLE_LEGACY, options.switchTimeoutMs ?? 2000))) {
+        return { kind: 'legacy', reason: 'no-usable-answer' };
+    }
+    return verdict;
+}
+
+/**
+ * Whether the switch may start now: drain pending legacy responses, then cancel open `subscriptions/listen`
+ * streams and require them to close inside the deadline. A timeout keeps the connection on legacy framing.
+ */
+export async function canSwitchNow(port: LegacyQuiescePort, deadlineMs: number): Promise<boolean> {
+    await port.drain();
+    if (port.openSubscriptions() === 0) return true;
+    return port.cancelSubscriptions(deadlineMs);
+}
+
+/** Map one discovery exchange onto a framing verdict (pure; the fallback matrix lives here). */
+export function classifyDiscovery(outcome: DiscoveryOutcome, supportedVersions: readonly string[]): FramingVerdict {
+    const modern = modernProtocolVersions(supportedVersions);
+    const legacy = legacyProtocolVersions(supportedVersions);
+    const fallback = (reason: Extract<FramingVerdict, { kind: 'legacy' }>['reason'], advertised: readonly string[] = []): FramingVerdict =>
+        legacy.length > 0 ? { kind: 'legacy', reason } : { kind: 'fail', error: unsupported(advertised) };
+
+    switch (outcome.kind) {
+        case 'result': {
+            const advertised = advertisedVersions(outcome.result);
+            if (advertised === undefined) return fallback('no-usable-answer');
+            const mutual = modern.filter(version => advertised.includes(version));
+            if (mutual.length === 0) return fallback('newest-mutual-is-legacy', advertised);
+            // Only the newest modern framing revision switches; older mutual revisions stay on legacy framing.
+            return mutual[0] === HTTP2_STDIO_REVISION
+                ? { kind: 'http2', version: HTTP2_STDIO_REVISION }
+                : fallback('newest-mutual-is-legacy');
+        }
+        case 'rpc-error': {
+            // Recognized modern errors must not fall back to `initialize` (SEP "Fallback to 2025-11-25").
+            if (NO_FALLBACK_ERROR_CODES.has(outcome.code)) {
+                return {
+                    kind: 'fail',
+                    error: new SdkError(
+                        SdkErrorCode.EraNegotiationFailed,
+                        `The server rejected bootstrap discovery with ${outcome.code}: ${outcome.message}`,
+                        { code: outcome.code, data: outcome.data }
+                    )
+                };
+            }
+            return fallback('no-usable-answer');
+        }
+        case 'timeout': {
+            // On a local pipe, silence during discovery is a legacy server, not an outage.
+            return fallback('no-usable-answer');
+        }
+        case 'closed':
+        case 'unusable': {
+            return fallback('no-usable-answer');
+        }
+    }
+}
+
+async function probeDiscovery(options: FramingNegotiationOptions): Promise<DiscoveryOutcome> {
+    const timeoutMs = options.discoverTimeoutMs ?? 10_000;
+    const id = 'http2-stdio-discover';
+    const request = buildProbeRequest(
+        id,
+        BOOTSTRAP_DISCOVERY_REVISION,
+        options.clientInfo ?? { name: 'http2-stdio', version: '0.0.0' },
+        options.clientCapabilities ?? {}
+    );
+
+    await new Promise<void>((resolve, reject) => {
+        options.output.write(`${JSON.stringify(request)}\n`, error => (error ? reject(error) : resolve()));
+    });
+
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { kind: 'timeout' };
+        const event = await options.inbox.readEvent(remaining);
+        if (event.kind === 'timeout') return { kind: 'timeout' };
+        if (event.kind === 'closed') return { kind: 'closed' };
+
+        let message: unknown;
+        try {
+            message = JSON.parse(event.line.toString('utf8').replace(/\r$/, ''));
+        } catch {
+            continue;
+        }
+        if (typeof message !== 'object' || message === null) continue;
+        // Ignore server notifications and anything not answering this probe.
+        if (!('id' in message) || message.id !== id) continue;
+        if ('error' in message && typeof message.error === 'object' && message.error !== null) {
+            const error = message.error as { code?: unknown; message?: unknown; data?: unknown };
+            return {
+                kind: 'rpc-error',
+                code: typeof error.code === 'number' ? error.code : 0,
+                message: typeof error.message === 'string' ? error.message : '',
+                data: error.data
+            };
+        }
+        return { kind: 'result', result: 'result' in message ? message.result : undefined };
+    }
+}
+
+function advertisedVersions(result: unknown): string[] | undefined {
+    if (typeof result !== 'object' || result === null) return undefined;
+    if (!('supportedVersions' in result)) return undefined;
+    const { supportedVersions } = result;
+    if (!Array.isArray(supportedVersions)) return undefined;
+    return supportedVersions.filter((version): version is string => typeof version === 'string');
+}
+
+function unsupported(supported: readonly string[]): SdkError {
+    return new SdkError(SdkErrorCode.EraNegotiationFailed, 'The server advertised no revision this client supports.', { supported });
+}
+
+/** Default deadline for the server's initial `SETTINGS` frame after the client preface. */
 export const DEFAULT_SETTINGS_TIMEOUT_MS = 10_000;
 
 export type Http2SessionStartOptions = {
@@ -15,17 +212,16 @@ export type Http2SessionStartOptions = {
 };
 
 /**
- * Open the cleartext HTTP/2 connection with prior knowledge (SEP `HTTP/2 Pipe Profile`, item 2) over an
- * already-connected pipe duplex, and wait for the server's initial `SETTINGS` frame.
+ * Open the cleartext HTTP/2 connection with prior knowledge over an already-connected pipe duplex and wait for
+ * the server's initial `SETTINGS` frame.
  *
- * The client sends the 24-byte preface itself; `node:http2` does it when the session starts. A server that
- * answers with anything other than a `SETTINGS` frame fails startup within the deadline.
+ * Creating the session is the moment the client preface is written (SEP `HTTP/2 Pipe Profile`, item 2); after
+ * it, nothing but frames may travel on those pipes.
  */
 export async function startHttp2Session(duplex: Duplex, options: Http2SessionStartOptions = {}): Promise<ClientHttp2Session> {
     const timeoutMs = options.settingsTimeoutMs ?? DEFAULT_SETTINGS_TIMEOUT_MS;
     const session = http2.connect(MCP_STDIO_ORIGIN, {
         createConnection: () => duplex,
-        // SEP `HTTP/2 Pipe Profile`, item 4: the client never accepts pushes.
         settings: { enablePush: false }
     });
 

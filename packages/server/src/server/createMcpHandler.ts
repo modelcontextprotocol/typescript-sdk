@@ -169,6 +169,15 @@ export interface CreateMcpHandlerOptions {
      * documentation for the pattern.
      */
     legacy?: 'stateless' | 'reject';
+    /**
+     * Modern revisions this endpoint serves, newest first. Defaults to
+     * {@linkcode SUPPORTED_MODERN_PROTOCOL_VERSIONS} (2026-07-28).
+     *
+     * A revision listed here is accepted in the per-request `_meta` envelope and named by the instance's
+     * `server/discover` advertisement. Listing a revision this SDK build does not ship a codec for is a caller
+     * error; revisions of the same era share that era's codec.
+     */
+    modernVersions?: readonly string[];
     /** Callback for out-of-band errors and rejected requests (reporting only; it never alters the response). */
     onerror?: (error: Error) => void;
     /** Logger used for SDK diagnostics emitted by the HTTP handler. Defaults to `console`. */
@@ -686,6 +695,7 @@ export async function isLegacyRequest(request: Request, parsedBody?: unknown, op
  */
 export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHandlerOptions = {}): McpHttpHandler {
     const { legacy, onerror, responseMode } = options;
+    const modernVersions = options.modernVersions ?? SUPPORTED_MODERN_PROTOCOL_VERSIONS;
     const logger = guardLogger(options.logger);
     const maxRequestBodySize = resolveMaxRequestBodySize(options.maxRequestBodySize);
 
@@ -733,12 +743,12 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
 
     async function serveModern(route: InboundModernRoute, request: Request, authInfo: AuthInfo | undefined): Promise<Response> {
         const claimedRevision = route.classification.revision;
-        if (claimedRevision === undefined || !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(claimedRevision)) {
+        if (claimedRevision === undefined || !modernVersions.includes(claimedRevision)) {
             // The claim names a revision this endpoint does not serve (an
             // unknown future revision, or a 2025-era revision delivered via the
             // envelope mechanism).
             const error = new UnsupportedProtocolVersionError({
-                supported: [...SUPPORTED_MODERN_PROTOCOL_VERSIONS],
+                supported: [...modernVersions],
                 requested: claimedRevision ?? 'unknown'
             });
             reportError(error);
@@ -875,7 +885,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // Era-write at instance binding, then modern-only handler installation —
         // both before the instance is connected to the per-request transport.
         setNegotiatedProtocolVersion(server, claimedRevision);
-        installModernOnlyHandlers(server, SUPPORTED_MODERN_PROTOCOL_VERSIONS);
+        installModernOnlyHandlers(server, modernVersions);
 
         if (meta !== undefined) {
             seedClientIdentityFromEnvelope(server, {
@@ -940,7 +950,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
                 ...(parsedBody !== undefined && { parsedBody })
             });
         }
-        const strict = modernOnlyStrictRejection(route, SUPPORTED_MODERN_PROTOCOL_VERSIONS);
+        const strict = modernOnlyStrictRejection(route, modernVersions);
         if (strict === undefined) {
             // Legacy-classified notification on a modern-only endpoint:
             // acknowledged and dropped, never dispatched.

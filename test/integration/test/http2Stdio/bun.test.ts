@@ -19,7 +19,10 @@ describe('HTTP/2 over stdio on Bun', () => {
         stderr: 'pipe',
         settingsTimeoutMs: 15_000
     });
-    const client = new Client({ name: 'bun-http2-client', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
+    const client = new Client(
+        { name: 'bun-http2-client', version: '1.0.0' },
+        { versionNegotiation: { mode: 'auto' }, supportedProtocolVersions: ['2027-03-30', '2026-07-28', '2025-11-25'] }
+    );
 
     afterAll(async () => {
         await client.close();

@@ -3,7 +3,13 @@ import type { ClientHttp2Session } from 'node:http2';
 import process from 'node:process';
 import { PassThrough } from 'node:stream';
 
-import type { JSONRPCMessage, Transport, TransportSendOptions } from '@modelcontextprotocol/core-internal';
+import type {
+    ClientCapabilities,
+    Implementation,
+    JSONRPCMessage,
+    Transport,
+    TransportSendOptions
+} from '@modelcontextprotocol/core-internal';
 import { SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
 import spawn from 'cross-spawn';
 
@@ -11,24 +17,50 @@ import type { StdioServerParameters } from '../stdio';
 import { getDefaultEnvironment } from '../stdio';
 import { StreamableHTTPClientTransport } from '../streamableHttp';
 import { createPipeFetch } from './fetch';
-import { startHttp2Session } from './negotiate';
+import { PipeInbox } from './inbox';
+import { LegacyPipeTransport } from './legacyPipe';
+import type { LegacyQuiescePort } from './negotiate';
+import { HTTP2_STDIO_REVISION, negotiateFraming, startHttp2Session } from './negotiate';
 import { createPipeDuplex, MCP_STDIO_ORIGIN } from './pipe';
+
+/** Revisions a multi-version client offers, newest first, unless the caller narrows the list. */
+const DEFAULT_SUPPORTED_VERSIONS = [HTTP2_STDIO_REVISION, '2026-07-28', '2025-11-25'] as const;
 
 export type Http2StdioServerParameters = StdioServerParameters & {
     /** Deadline for the server's initial HTTP/2 `SETTINGS` frame, in milliseconds. Defaults to 10s. */
     settingsTimeoutMs?: number;
+    /** Deadline for the legacy bootstrap-discovery reply, in milliseconds. Defaults to 10s. */
+    discoverTimeoutMs?: number;
+    /** Deadline for closing open legacy subscriptions before the switch. Defaults to 2s. */
+    switchTimeoutMs?: number;
+    /**
+     * Revisions this transport offers, newest first.
+     *
+     * Defaults to `['2027-03-30', '2026-07-28', '2025-11-25']`: a multi-version client that probes with legacy
+     * `server/discover` first. A list with no pre-`2027-03-30` entry sends the preface immediately; a list with
+     * no modern entry never negotiates framing and stays on legacy STDIO.
+     */
+    supportedVersions?: readonly string[];
+    /** Identity and capabilities carried by the bootstrap-discovery request. */
+    clientInfo?: Implementation;
+    clientCapabilities?: ClientCapabilities;
+    /** How the pre-switch legacy traffic is drained before the switch. Defaults to "nothing outstanding". */
+    quiesce?: LegacyQuiescePort;
 };
 
 /**
- * Client transport that spawns a process and speaks cleartext HTTP/2 over its inherited `stdin`/`stdout`.
+ * Client transport that spawns a process and negotiates cleartext HTTP/2 over its inherited `stdin`/`stdout`.
  *
- * This is a facade: it owns the subprocess, the pipe duplex, and startup, then hands every HTTP semantic to the
- * stock `StreamableHTTPClientTransport` through an injected `FetchLike`. See the Project PRD, D1.
+ * Framing is decided on the raw bytes before any parser attaches (SEP `Startup Negotiation`). Once the peer
+ * accepts the switch, every HTTP semantic is delegated to the stock `StreamableHTTPClientTransport` through an
+ * injected `FetchLike`; when the peer stays on legacy framing, the same running process is served by the stock
+ * newline-JSON transport (Project PRD, D1).
  */
 export class Http2StdioClientTransport implements Transport {
     private _process?: ChildProcess;
     private _session?: ClientHttp2Session;
-    private _inner?: StreamableHTTPClientTransport;
+    private _inner?: Transport;
+    private _legacy?: LegacyPipeTransport;
     private readonly _params: Http2StdioServerParameters;
     private readonly _stderrStream: PassThrough | null = null;
     private _closing = false;
@@ -52,8 +84,7 @@ export class Http2StdioClientTransport implements Transport {
      * The child's `stderr` stream when `stderr: 'pipe'`.
      *
      * Deliberately not named `stderr`: `versionNegotiation.detectProbeTransportKind` structurally recognizes a
-     * stdio transport by the presence of `stderr` and `pid`, and this transport must probe in place instead of
-     * via a short-lived sibling process (Project PRD, D2).
+     * stdio transport by the presence of `stderr` and `pid`, and this transport probes in place.
      */
     getStderr(): PassThrough | null {
         return this._stderrStream;
@@ -62,6 +93,11 @@ export class Http2StdioClientTransport implements Transport {
     /** The spawned child's pid, or `undefined` before startup. */
     getPid(): number | undefined {
         return this._process?.pid;
+    }
+
+    /** `'legacy'` until the peer completes the preface, then `'http2'`. */
+    get framing(): 'legacy' | 'http2' {
+        return this._inner === undefined || this._legacy !== undefined ? 'legacy' : 'http2';
     }
 
     get sessionId(): string | undefined {
@@ -106,20 +142,45 @@ export class Http2StdioClientTransport implements Transport {
         });
         stdin.on('error', error => this.onerror?.(error));
 
-        const duplex = createPipeDuplex({ input: stdout, output: stdin });
-        const session = await startHttp2Session(duplex, { settingsTimeoutMs: params.settingsTimeoutMs });
-        this._session = session;
-        session.on('error', error => this.onerror?.(error));
-        session.once('close', () => {
-            if (!this._closing) this._emitClose();
+        const inbox = new PipeInbox(stdout);
+        const verdict = await negotiateFraming({
+            inbox,
+            output: stdin,
+            supportedVersions: params.supportedVersions ?? DEFAULT_SUPPORTED_VERSIONS,
+            discoverTimeoutMs: params.discoverTimeoutMs,
+            switchTimeoutMs: params.switchTimeoutMs,
+            quiesce: params.quiesce,
+            clientInfo: params.clientInfo,
+            clientCapabilities: params.clientCapabilities
         });
+        if (verdict.kind === 'fail') throw verdict.error;
 
-        const inner = new StreamableHTTPClientTransport(new URL(MCP_STDIO_ORIGIN), { fetch: createPipeFetch(session) });
-        this._inner = inner;
-        inner.onmessage = message => this.onmessage?.(message);
-        inner.onerror = error => this.onerror?.(error);
-        inner.onclose = () => this._emitClose();
-        await inner.start();
+        if (verdict.kind === 'http2') {
+            const duplex = createPipeDuplex({ input: stdout, output: stdin });
+            const remainder = inbox.detach();
+            if (remainder.length > 0) duplex.unshift(remainder);
+            const session = await startHttp2Session(duplex, { settingsTimeoutMs: params.settingsTimeoutMs });
+            this._session = session;
+            session.on('error', error => this.onerror?.(error));
+            session.once('close', () => {
+                if (!this._closing) this._emitClose();
+            });
+            const inner = new StreamableHTTPClientTransport(new URL(MCP_STDIO_ORIGIN), { fetch: createPipeFetch(session) });
+            this._inner = inner;
+            inner.onmessage = message => this.onmessage?.(message);
+            inner.onerror = error => this.onerror?.(error);
+            inner.onclose = () => this._emitClose();
+            await inner.start();
+            return;
+        }
+
+        const legacy = new LegacyPipeTransport(inbox, stdin);
+        this._legacy = legacy;
+        this._inner = legacy;
+        legacy.onmessage = message => this.onmessage?.(message);
+        legacy.onerror = error => this.onerror?.(error);
+        legacy.onclose = () => this._emitClose();
+        await legacy.start();
     }
 
     async send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
@@ -130,7 +191,7 @@ export class Http2StdioClientTransport implements Transport {
     }
 
     setProtocolVersion(version: string): void {
-        this._inner?.setProtocolVersion(version);
+        this._inner?.setProtocolVersion?.(version);
     }
 
     async close(): Promise<void> {
