@@ -83,6 +83,15 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
     private _ajv2019: AjvLike | undefined;
     /** True iff the constructor received a caller-supplied engine; the `$schema` dispatch is skipped. */
     private readonly _userAjv: boolean;
+    /**
+     * Compiled validators for schemas without `$id`, keyed by their JSON content.
+     *
+     * Ajv retains every compiled schema in its own scope for the lifetime of the
+     * engine, so compiling the same schema again on each call grows the heap
+     * without bound. Keying by content keeps the number of compilations bounded
+     * by the number of distinct schemas.
+     */
+    private readonly _compiledByContent = new Map<string, AjvValidateFunction>();
 
     /**
      * @param ajv - Optional pre-configured AJV-compatible instance. When supplied, this instance is
@@ -128,12 +137,51 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
         return (this._ajvDraft7 ??= createDefaultAjvInstance(Draft7Ajv));
     }
 
+    /**
+     * Compile `schema`, reusing an earlier compilation when the same schema content
+     * was seen before.
+     *
+     * Schemas carrying an `$id` are looked up in the engine's registry first, which
+     * already converges on repeated calls. Schemas without an `$id` have no registry
+     * key, so they are cached by JSON content instead.
+     *
+     * @param schema - Schema to validate against.
+     * @param engine - Engine selected for the schema's declared dialect.
+     * @returns The compiled AJV validate function.
+     */
+    private _compile(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
+        if ('$id' in schema && typeof schema.$id === 'string') {
+            return engine.getSchema(schema.$id) ?? engine.compile(schema);
+        }
+
+        let key: string | undefined;
+        try {
+            key = JSON.stringify(schema);
+        } catch {
+            // Cyclic or otherwise non-serialisable schema: compile without caching.
+            return engine.compile(schema);
+        }
+
+        if (key === undefined) {
+            return engine.compile(schema);
+        }
+
+        const cached = this._compiledByContent.get(key);
+        if (cached !== undefined) {
+            return cached;
+        }
+
+        // Compile a fresh copy rather than the caller's object. Ajv caches by object
+        // identity, so a caller that mutates a schema in place would otherwise get the
+        // validator compiled from the object's earlier state.
+        const compiled = engine.compile(JSON.parse(key) as JsonSchemaType);
+        this._compiledByContent.set(key, compiled);
+        return compiled;
+    }
+
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
         const engine = this._engineFor(schema);
-        const ajvValidator =
-            '$id' in schema && typeof schema.$id === 'string'
-                ? (engine.getSchema(schema.$id) ?? engine.compile(schema))
-                : engine.compile(schema);
+        const ajvValidator = this._compile(schema, engine);
 
         return (input: unknown): JsonSchemaValidatorResult<T> => {
             const valid = ajvValidator(input);
