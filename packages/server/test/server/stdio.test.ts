@@ -339,9 +339,7 @@ test('should reject send() when stdout errors before drain', async () => {
 
     await expect(sendPromise).rejects.toThrow('write EPIPE');
     expect(slowOutput.listenerCount('drain')).toBe(0);
-    // send()'s per-send listeners are cleaned up; only the transport's own 'error'
-    // listener remains — the stdout error triggered close(), which keeps it
-    // attached (as a no-op) to swallow late write failures.
+    // The closed transport keeps one listener to swallow late write failures.
     expect(slowOutput.listenerCount('error')).toBe(1);
 });
 
@@ -357,8 +355,7 @@ test('should swallow stdout errors that surface after close (late EPIPE from a p
 
     await server.start();
 
-    // Fast-path send: write() returns true, so the per-send 'error' listener is
-    // detached immediately — but the OS-level write may still be pending.
+    // The accepted write can still fail after the client disconnects.
     await server.send({ jsonrpc: '2.0', id: 1, method: 'ping' });
 
     // The client hangs up: stdin EOF closes the transport.
@@ -465,4 +462,210 @@ test('should fire onerror and close when ReadBuffer overflows', async () => {
 
     expect(receivedError?.message).toMatch(/ReadBuffer exceeded maximum size/);
     expect(closeCount).toBe(1);
+});
+
+test('concurrent accepted sends resolve before stdout processes their chunks', async () => {
+    output.cork();
+    const server = new StdioServerTransport(input, output);
+    await server.start();
+    let accepted = 0;
+    const sends = Array.from({ length: 16 }, (_, id) => server.send({ jsonrpc: '2.0', id, result: {} }).then(() => accepted++));
+    await Promise.resolve();
+    expect(accepted).toBe(16);
+    expect(output.listenerCount('error')).toBe(1);
+    output.uncork();
+    await Promise.all(sends);
+    await server.close();
+});
+
+test('concurrent observed sends share one stdout error listener', async () => {
+    output.cork();
+    const server = new StdioServerTransport(input, output);
+    await server.start();
+    const sends = Array.from({ length: 16 }, (_, id) => server.send({ jsonrpc: '2.0', id, result: {} }, { waitForWriteCallback: true }));
+    expect(output.listenerCount('error')).toBe(1);
+    output.uncork();
+    await Promise.all(sends);
+    await server.close();
+});
+
+test('ordinary backpressured sends wait for drain and reject if the transport closes first', async () => {
+    const held = new Writable({ highWaterMark: 1, write() {} });
+    const server = new StdioServerTransport(input, held);
+    await server.start();
+    const message = { jsonrpc: '2.0', id: 1, result: {} } as const;
+    let sent = false;
+    const first = server.send(message).then(() => {
+        sent = true;
+    });
+    await Promise.resolve();
+    expect(sent).toBe(false);
+    held.emit('drain');
+    await first;
+    const pending = server.send(message);
+    await server.close();
+    await expect(pending).rejects.toThrow('closed');
+    expect(held.listenerCount('drain')).toBe(0);
+});
+
+test.each(['drain', 'transport close', 'stdout close', 'stdout finish', 'stdout error'] as const)(
+    'concurrent ordinary backpressured sends share listeners and settle on %s',
+    async completion => {
+        const writes: ((error?: Error | null) => void)[] = [];
+        const held = new Writable({
+            highWaterMark: 1,
+            autoDestroy: false,
+            write(_chunk, _encoding, callback) {
+                writes.push(callback);
+            }
+        });
+        const server = new StdioServerTransport(input, held);
+        await server.start();
+
+        let settled = 0;
+        const results = Promise.allSettled(
+            Array.from({ length: 16 }, (_, id) =>
+                server.send({ jsonrpc: '2.0', id, result: {} }).finally(() => {
+                    settled++;
+                })
+            )
+        );
+        await Promise.resolve();
+        expect(settled).toBe(0);
+        for (const event of ['drain', 'error', 'close', 'finish']) {
+            expect(held.listenerCount(event)).toBe(1);
+        }
+
+        if (completion === 'transport close') {
+            await server.close();
+        } else if (completion === 'stdout close') {
+            held.destroy();
+        } else if (completion === 'stdout error') {
+            writes.shift()!(new Error('backpressured write failed'));
+        } else {
+            if (completion === 'stdout finish') held.end();
+            while (writes.length > 0) writes.shift()!();
+        }
+
+        const expected =
+            completion === 'drain'
+                ? { status: 'fulfilled', value: undefined }
+                : {
+                      status: 'rejected',
+                      reason: new Error(
+                          completion === 'stdout error'
+                              ? 'backpressured write failed'
+                              : completion === 'transport close'
+                                ? 'StdioServerTransport is closed'
+                                : 'stdout closed before drain'
+                      )
+                  };
+        expect(await results).toEqual(Array.from({ length: 16 }, () => expected));
+        expect(settled).toBe(16);
+        for (const event of ['drain', 'close', 'finish']) {
+            expect(held.listenerCount(event)).toBe(0);
+        }
+        expect(held.listenerCount('error')).toBe(1);
+        await server.close();
+        held.destroy();
+    }
+);
+
+test('observed send remains pending after write accepts a chunk until its actual callback', async () => {
+    let complete!: () => void;
+    const held = new Writable({
+        write(_chunk, _encoding, callback) {
+            complete = callback;
+        }
+    });
+    const server = new StdioServerTransport(input, held);
+    await server.start();
+    let done = false;
+    const sending = server.send({ jsonrpc: '2.0', id: 1, result: {} }, { waitForWriteCallback: true });
+    void sending.then(() => {
+        done = true;
+    });
+    await Promise.resolve();
+    expect(done).toBe(false);
+    await server.close();
+    await Promise.resolve();
+    expect(done).toBe(false);
+    complete();
+    await sending;
+    expect(done).toBe(true);
+});
+
+test('send error also waits for the owned write callback', async () => {
+    let complete!: (error?: Error) => void;
+    const held = new Writable({
+        write(_chunk, _encoding, callback) {
+            complete = callback;
+        }
+    });
+    const server = new StdioServerTransport(input, held);
+    server.onerror = () => {};
+    await server.start();
+    let done = false;
+    const sending = server.send({ jsonrpc: '2.0', id: 1, result: {} }, { waitForWriteCallback: true });
+    const rejected = expect(sending).rejects.toThrow('held failure');
+    void sending.catch(() => {
+        done = true;
+    });
+    held.emit('error', new Error('held failure'));
+    await Promise.resolve();
+    expect(done).toBe(false);
+    complete(new Error('held failure'));
+    await rejected;
+    expect(done).toBe(true);
+});
+
+test('send rejects a destroyed writable after its callback without requiring an error event', async () => {
+    const held = new Writable({
+        write(_chunk, _encoding, callback) {
+            callback();
+        }
+    });
+    const server = new StdioServerTransport(input, held);
+    await server.start();
+    held.destroy();
+    await new Promise<void>(resolve => held.once('close', resolve));
+    await expect(server.send({ jsonrpc: '2.0', id: 1, result: {} }, { waitForWriteCallback: true })).rejects.toThrow();
+    await server.close();
+});
+
+test('send joins a final backpressured write without requiring drain after end', async () => {
+    let complete!: () => void;
+    const held = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, callback) {
+            complete = callback;
+        }
+    });
+    const server = new StdioServerTransport(input, held);
+    await server.start();
+    let done = false;
+    const sending = server.send({ jsonrpc: '2.0', id: 1, result: {} }, { waitForWriteCallback: true });
+    void sending.then(() => {
+        done = true;
+    });
+    held.end();
+    await Promise.resolve();
+    expect(done).toBe(false);
+    complete();
+    await sending;
+    expect(done).toBe(true);
+    await server.close();
+});
+
+test('observed send rejects a synchronous stream error after a synchronous write callback', async () => {
+    const server = new StdioServerTransport(input, output);
+    await server.start();
+    vi.spyOn(output, 'write').mockImplementation((_chunk, callback?: BufferEncoding | ((error?: Error | null) => void)) => {
+        if (typeof callback === 'function') callback();
+        output.emit('error', new Error('synchronous write failure'));
+        return true;
+    });
+    await expect(server.send({ jsonrpc: '2.0', id: 1, result: {} }, { waitForWriteCallback: true })).rejects.toThrow(
+        'synchronous write failure'
+    );
 });

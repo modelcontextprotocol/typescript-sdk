@@ -213,7 +213,11 @@ export function runInputRequiredFlow<T extends StandardSchemaV1>(
         ...(decoded.requestState !== undefined && { requestState: decoded.requestState })
     };
     const hooks: InputRequiredDriverHooks = {
-        dispatchInputRequest: (key, entry, signal) => dispatchInputRequest(host, codec, key, entry, signal),
+        dispatchInputRequest: (key, entry, signal) => {
+            const work = dispatchInputRequest(host, codec, key, entry, signal);
+            flow.trackProcessing?.(work);
+            return work;
+        },
         retry: (params, legOptions) => flow.retry(params, buildRetryLegRequestOptions(options, legOptions))
     };
     return runInputRequiredDriver({

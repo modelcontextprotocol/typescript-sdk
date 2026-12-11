@@ -183,6 +183,8 @@ export interface NonCompleteResultFlow<T extends StandardSchemaV1 = StandardSche
     flowStartedAt: number;
     /** Re-issue the originating request with the given params and per-leg options. */
     retry(params: Record<string, unknown> | undefined, legOptions: RequestOptions): Promise<unknown>;
+    /** Retain completion while local input handlers settle, including aborted siblings. */
+    trackProcessing?(work: Promise<unknown>): void;
 }
 
 /**
@@ -637,7 +639,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
     private _acceptedResultTypes: Map<string, Set<string>> = new Map();
     private _requestHandlerAbortControllers: Map<RequestId, AbortController> = new Map();
     private _notificationHandlers: Map<string, (notification: JSONRPCNotification, codec: WireCodec) => Promise<void>> = new Map();
-    private _responseHandlers: Map<number, (response: JSONRPCResultResponse | Error) => void> = new Map();
+    private _responseHandlers: Map<number, (response: JSONRPCResultResponse | Error) => void | Promise<void>> = new Map();
     private _progressHandlers: Map<number, ProgressCallback> = new Map();
     private _timeoutInfo: Map<number, TimeoutInfo> = new Map();
     private _pendingDebouncedNotifications = new Set<string>();
@@ -886,15 +888,54 @@ export abstract class Protocol<ContextT extends BaseContext> {
 
         const _onmessage = this._transport?.onmessage;
         this._transport.onmessage = (message, extra) => {
-            _onmessage?.(message, extra);
-            if (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) {
-                this._onresponse(message);
-            } else if (isJSONRPCRequest(message)) {
-                this._onrequest(message, extra);
-            } else if (isJSONRPCNotification(message)) {
-                this._onnotification(message, extra);
-            } else {
-                this._onerror(new Error(`Unknown message type: ${JSON.stringify(message)}`));
+            let processed = false;
+            const complete = () => {
+                if (processed) return;
+                processed = true;
+                try {
+                    extra?.onMessageProcessed?.();
+                } catch (error) {
+                    this._onerror(error instanceof Error ? error : new Error('Inbound completion callback failed'));
+                }
+            };
+            let work: void | Promise<void> | undefined;
+            try {
+                _onmessage?.(message, extra);
+                if (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) {
+                    work = this._onresponse(message);
+                } else if (isJSONRPCRequest(message)) {
+                    work = this._onrequest(message, extra);
+                } else if (isJSONRPCNotification(message)) {
+                    work = this._onnotification(message, extra);
+                } else {
+                    this._onerror(new Error(`Unknown message type: ${JSON.stringify(message)}`));
+                }
+            } catch (error) {
+                // Without a completion observer retain the historical dispatch behavior.
+                if (!extra?.onMessageProcessed) throw error;
+                this._onerror(error instanceof Error ? error : new Error('Inbound dispatch failed'));
+                if (isJSONRPCRequest(message)) {
+                    const transport = this._transport;
+                    work = Promise.resolve().then(() =>
+                        transport?.send(
+                            {
+                                jsonrpc: '2.0',
+                                id: message.id,
+                                error: { code: ProtocolErrorCode.InternalError, message: 'Internal server error' }
+                            },
+                            { waitForWriteCallback: true }
+                        )
+                    );
+                }
+            }
+            if (extra?.onMessageProcessed) {
+                void Promise.resolve(work).then(complete, error => {
+                    try {
+                        this._onerror(error instanceof Error ? error : new Error('Inbound processing failed'));
+                    } finally {
+                        complete();
+                    }
+                });
             }
         };
 
@@ -950,7 +991,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
      * an override that consumes only what it owns and falls through to base
      * dispatch for everything else.
      */
-    protected _onnotification(rawNotification: JSONRPCNotification, extra?: MessageExtraInfo): void {
+    protected _onnotification(rawNotification: JSONRPCNotification, extra?: MessageExtraInfo): void | Promise<void> {
         // Hide wire-only material from notification handlers too — but ONLY
         // the reserved envelope `_meta` keys (the retry params names are
         // reserved on requests, not notifications). There is no
@@ -1012,7 +1053,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         );
 
         // Starting with Promise.resolve() puts any synchronous errors into the monad as well.
-        runInScope(scope, () =>
+        return runInScope(scope, () =>
             Promise.resolve().then(() => (handler === undefined ? fallback!(notification) : handler(notification, codec)))
         ).then(
             () => scope?.end({ type: 'delivered' }),
@@ -1023,7 +1064,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         );
     }
 
-    private _onrequest(rawRequest: JSONRPCRequest, extra?: MessageExtraInfo): void {
+    private _onrequest(rawRequest: JSONRPCRequest, extra?: MessageExtraInfo): void | Promise<void> {
         // Lift wire-only material before dispatch: handlers (including the
         // fallback handler and the per-method schema parse) see exactly the
         // 2025-era shape; the envelope and retry fields surface via ctx.
@@ -1048,6 +1089,9 @@ export abstract class Protocol<ContextT extends BaseContext> {
 
         // Capture the current transport at request time to ensure responses go to the correct client
         const capturedTransport = this._transport;
+        const writeOptions = extra?.onMessageProcessed ? { waitForWriteCallback: true } : undefined;
+        const sendResponse = async (response: JSONRPCResultResponse | JSONRPCErrorResponse) =>
+            writeOptions ? capturedTransport?.send(response, writeOptions) : capturedTransport?.send(response);
 
         const scope = this._startInbound(
             rawRequest,
@@ -1062,7 +1106,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 id: request.id,
                 error: { code, message, ...(data !== undefined && { data }) }
             };
-            capturedTransport?.send(errorResponse).catch(error => this._onerror(new Error(`Failed to send an error response: ${error}`)));
+            return sendResponse(errorResponse).catch(error => this._onerror(new Error(`Failed to send an error response: ${error}`)));
         };
 
         // Edge→instance handoff check: a classification that disagrees with
@@ -1083,7 +1127,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 // only the fallback for classifications without an exact
                 // revision.
                 const requested = extra.classification.revision ?? classified;
-                sendErrorResponse(ProtocolErrorCode.UnsupportedProtocolVersion, `Unsupported protocol version: ${requested}`, {
+                return sendErrorResponse(ProtocolErrorCode.UnsupportedProtocolVersion, `Unsupported protocol version: ${requested}`, {
                     // Per spec, `supported` is the full list of protocol
                     // versions the receiver supports — not just the version
                     // this connection is on — so the peer can pick a mutually
@@ -1094,7 +1138,6 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     supported: this._supportedProtocolVersions,
                     requested
                 });
-                return;
             }
         }
 
@@ -1110,15 +1153,13 @@ export abstract class Protocol<ContextT extends BaseContext> {
             !codec.hasRequestMethod(request.method) &&
             !(isExtensionReusedRequestMethod(request.method) && this._customSchemaRequestMethods.has(request.method))
         ) {
-            sendErrorResponse(ProtocolErrorCode.MethodNotFound, 'Method not found');
-            return;
+            return sendErrorResponse(ProtocolErrorCode.MethodNotFound, 'Method not found');
         }
 
         const handler = this._resolveRequestHandler(request.method);
 
         if (handler === undefined) {
-            sendErrorResponse(ProtocolErrorCode.MethodNotFound, 'Method not found');
-            return;
+            return sendErrorResponse(ProtocolErrorCode.MethodNotFound, 'Method not found');
         }
 
         // Envelope enforcement: the 2026 era requires the per-request `_meta`
@@ -1132,9 +1173,19 @@ export abstract class Protocol<ContextT extends BaseContext> {
         // only the −32601-over-−32602 rule.)
         const envelopeError = codec.checkInboundEnvelope(lifted);
         if (envelopeError !== undefined) {
-            sendErrorResponse(ProtocolErrorCode.InvalidParams, envelopeError);
-            return;
+            return sendErrorResponse(ProtocolErrorCode.InvalidParams, envelopeError);
         }
+
+        const pendingRelatedWrites = writeOptions ? new Set<Promise<void>>() : undefined;
+        const trackWrite = pendingRelatedWrites
+            ? (work: Promise<void>) => {
+                  pendingRelatedWrites.add(work);
+                  void work.then(
+                      () => pendingRelatedWrites.delete(work),
+                      () => pendingRelatedWrites.delete(work)
+                  );
+              }
+            : undefined;
 
         // Related sends resolve through the SAME instance era as every other
         // sender (the per-request/instance asymmetry is deliberately gone):
@@ -1142,6 +1193,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         const sendNotification = (notification: Notification, options?: NotificationOptions) =>
             this._notificationViaCodec(this._resolveOutboundCodec(notification.method), notification, {
                 ...options,
+                ...writeOptions,
                 relatedRequestId: request.id
             });
         const sendRequest = <U extends StandardSchemaV1>(r: Request, resultSchema: U, options?: RequestOptions, explicitSchema = false) =>
@@ -1149,8 +1201,10 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 this._resolveOutboundCodec(r.method),
                 r,
                 resultSchema,
-                { ...options, relatedRequestId: request.id },
-                explicitSchema
+                { ...options, ...writeOptions, relatedRequestId: request.id },
+                explicitSchema,
+                undefined,
+                trackWrite
             );
 
         const abortController = new AbortController();
@@ -1206,7 +1260,6 @@ export abstract class Protocol<ContextT extends BaseContext> {
             },
             http: extra?.authInfo ? { authInfo: extra.authInfo } : undefined
         };
-        const ctx = this.buildContext(baseCtx, extra);
 
         if (scope !== undefined) {
             abortController.signal.addEventListener('abort', () => scope.end(outcomeForAbort(abortController.signal.reason)), {
@@ -1214,9 +1267,15 @@ export abstract class Protocol<ContextT extends BaseContext> {
             });
         }
 
+        const cleanup = () => {
+            if (this._requestHandlerAbortControllers.get(request.id) === abortController) {
+                this._requestHandlerAbortControllers.delete(request.id);
+            }
+        };
+
         // Starting with Promise.resolve() puts any synchronous errors into the monad as well.
         // Only the handler runs in the instrumentation's context; encoding and sending do not need it.
-        runInScope(scope, () => Promise.resolve().then(() => handler(request, ctx)))
+        return runInScope(scope, () => Promise.resolve().then(() => handler(request, this.buildContext(baseCtx, extra))))
             .then(
                 async result => {
                     if (abortController.signal.aborted) {
@@ -1237,8 +1296,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         encoded = codec.encodeResult(request.method, result, this._outboundServerInfo());
                     } catch (error) {
                         this._onerror(new Error(`Failed to encode result for ${request.method}: ${error}`));
-                        sendErrorResponse(ProtocolErrorCode.InternalError, 'Internal error');
-                        return;
+                        return sendErrorResponse(ProtocolErrorCode.InternalError, 'Internal error');
                     }
 
                     scope?.end({ type: 'result', result: encoded });
@@ -1247,7 +1305,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         jsonrpc: '2.0',
                         id: request.id
                     };
-                    await capturedTransport?.send(response);
+                    await sendResponse(response);
                 },
                 async error => {
                     if (abortController.signal.aborted) {
@@ -1275,15 +1333,11 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         error: { code: errorResponse.error.code, message: errorResponse.error.message },
                         cause: error
                     });
-                    await capturedTransport?.send(errorResponse);
+                    await sendResponse(errorResponse);
                 }
             )
             .catch(error => this._onerror(new Error(`Failed to send response: ${error}`)))
-            .finally(() => {
-                if (this._requestHandlerAbortControllers.get(request.id) === abortController) {
-                    this._requestHandlerAbortControllers.delete(request.id);
-                }
-            });
+            .finally(() => (pendingRelatedWrites?.size ? Promise.allSettled(pendingRelatedWrites).then(cleanup) : cleanup()));
     }
 
     private _onprogress(notification: ProgressNotification): void {
@@ -1321,7 +1375,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
      * only what it owns and falls through to base dispatch for everything
      * else.
      */
-    protected _onresponse(response: JSONRPCResponse | JSONRPCErrorResponse): void {
+    protected _onresponse(response: JSONRPCResponse | JSONRPCErrorResponse): void | Promise<void> {
         const messageId = Number(response.id);
 
         const handler = this._responseHandlers.get(messageId);
@@ -1335,10 +1389,10 @@ export abstract class Protocol<ContextT extends BaseContext> {
         this._progressHandlers.delete(messageId);
 
         if (isJSONRPCResultResponse(response)) {
-            handler(response);
+            return handler(response);
         } else {
             const error = ProtocolError.fromError(response.error.code, response.error.message, response.error.data);
-            handler(error);
+            return handler(error);
         }
     }
 
@@ -1493,7 +1547,9 @@ export abstract class Protocol<ContextT extends BaseContext> {
         resultSchema: T,
         options?: RequestOptions,
         // Whether an `acceptResultType` kind reaches the caller's schema (explicit-schema calls) or is refused (typed calls).
-        acceptExtensionResultTypes = false
+        acceptExtensionResultTypes = false,
+        inputRequiredCompletion?: Promise<void>,
+        trackWrite?: (work: Promise<void>) => void
     ): Promise<StandardSchemaV1.InferOutput<T>> {
         const { relatedRequestId, resumptionToken, onresumptiontoken, headers } = options ?? {};
         // Flow start for non-complete result resolution: `maxTotalTimeout`
@@ -1502,6 +1558,10 @@ export abstract class Protocol<ContextT extends BaseContext> {
         const flowStartedAt = Date.now();
 
         let onAbort: (() => void) | undefined;
+        let observedWrite: Promise<void> | undefined;
+        let observedCancellation: Promise<void> | undefined;
+        const observeWrite = options?.waitForWriteCallback || trackWrite !== undefined;
+        let cancelled = false;
         let cleanupMessageId: number | undefined;
 
         // Send the request
@@ -1579,6 +1639,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 if (responseReceived) {
                     return;
                 }
+                cancelled = true;
                 this._progressHandlers.delete(messageId);
                 scope?.end({ type: outcome });
 
@@ -1592,7 +1653,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     // legacy era can reach this — `initialize` is absent from the
                     // modern registry, which negotiates via `server/discover`.
                     if (request.method !== 'initialize') {
-                        this._sendNotificationMessage(
+                        const cancellation = this._sendNotificationMessage(
                             this._envelopeOutbound({
                                 jsonrpc: '2.0',
                                 method: 'notifications/cancelled',
@@ -1601,8 +1662,15 @@ export abstract class Protocol<ContextT extends BaseContext> {
                                     reason: String(reason)
                                 }
                             }),
-                            { relatedRequestId, resumptionToken, onresumptiontoken }
+                            {
+                                ...(observeWrite && { waitForWriteCallback: true }),
+                                relatedRequestId,
+                                resumptionToken,
+                                onresumptiontoken
+                            }
                         ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`)));
+                        if (observeWrite) observedCancellation = cancellation;
+                        trackWrite?.(cancellation);
                     }
                 } else {
                     // Modern-era per-request-stream transport: aborting the
@@ -1642,14 +1710,13 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         );
                         return;
                     }
-                    validateStandardSchema(resultSchema, response.result).then(parseResult => {
+                    return validateStandardSchema(resultSchema, response.result).then(parseResult => {
                         if (parseResult.success) {
                             resolve(parseResult.data);
                         } else {
                             reject(new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${request.method}: ${parseResult.error}`));
                         }
                     }, reject);
-                    return;
                 }
 
                 // Codec decode hop — the structural V-1 home. The era codec
@@ -1683,38 +1750,63 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     // Manual mode (the primitive any driver layers over):
                     // hand the input-required value back to the caller.
                     if (options?.allowInputRequired === true) {
-                        return resolve(manualInputRequiredValue(decoded) as StandardSchemaV1.InferOutput<T>);
+                        resolve(manualInputRequiredValue(decoded) as StandardSchemaV1.InferOutput<T>);
+                        return inputRequiredCompletion;
                     }
                     // Non-complete result extension point: the role class may
                     // resolve the flow itself (the Client wires the
                     // multi-round-trip auto-fulfilment engine here). The base
                     // default is the typed UnsupportedResultType error.
+                    let handOff!: () => void;
+                    const nextRound = () =>
+                        new Promise<void>(resolve => {
+                            handOff = resolve;
+                        });
+                    const handedOff = nextRound();
+                    const processing = new Set<Promise<unknown>>();
                     const flow: NonCompleteResultFlow<T> = {
                         codec,
                         request,
                         resultSchema,
                         options,
                         flowStartedAt,
-                        retry: (params, legOptions) =>
-                            this._requestWithSchemaViaCodec(
+                        trackProcessing: work => {
+                            processing.add(work);
+                            void work.then(
+                                () => processing.delete(work),
+                                () => processing.delete(work)
+                            );
+                        },
+                        retry: (params, legOptions) => {
+                            const releasePrevious = handOff;
+                            const completion = nextRound();
+                            releasePrevious();
+                            return this._requestWithSchemaViaCodec(
                                 codec,
                                 params === undefined ? { method: request.method } : { method: request.method, params },
                                 resultSchema,
                                 legOptions,
-                                acceptExtensionResultTypes
-                            )
+                                acceptExtensionResultTypes,
+                                completion,
+                                trackWrite
+                            );
+                        }
                     };
-                    // Embedded input requests are fulfilled in this leg's context, so their spans nest under it.
+                    // Keep the credit during local fulfilment, then release it so the next
+                    // response can arrive. The caller still awaits the entire flow.
                     const inputRequired = decoded;
-                    return resolve(
-                        runInScope(scope, () => this._resolveNonCompleteResult(inputRequired, flow)) as Promise<
-                            StandardSchemaV1.InferOutput<T>
-                        >
-                    );
+                    const driver = runInScope(scope, async () => this._resolveNonCompleteResult(inputRequired, flow)) as Promise<
+                        StandardSchemaV1.InferOutput<T>
+                    >;
+                    void driver.then(resolve, reject).then(async () => {
+                        await Promise.allSettled(processing);
+                        handOff();
+                    });
+                    return handedOff;
                 }
                 const result = decoded.result;
 
-                validateStandardSchema(resultSchema, result).then(
+                return validateStandardSchema(resultSchema, result).then(
                     parseResult => {
                         if (parseResult.success) {
                             scope?.end({ type: 'result', result: response.result });
@@ -1744,15 +1836,19 @@ export abstract class Protocol<ContextT extends BaseContext> {
             this._setupTimeout(messageId, timeout, options?.maxTotalTimeout, timeoutHandler, options?.resetTimeoutOnProgress ?? false);
 
             const transport = this._transport;
-            runInScope(scope, () =>
+            const write = runInScope(scope, () =>
                 transport.send(outbound, {
+                    ...(observeWrite && { waitForWriteCallback: true }),
                     relatedRequestId,
                     resumptionToken,
                     onresumptiontoken,
                     headers,
                     requestSignal: requestAbort?.signal
                 })
-            ).catch(error => {
+            );
+            if (observeWrite) observedWrite = write;
+            trackWrite?.(write);
+            write.catch(error => {
                 this._progressHandlers.delete(messageId);
                 scope?.end({ type: 'failed', error });
                 reject(error);
@@ -1769,6 +1865,9 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 this._responseHandlers.delete(cleanupMessageId);
                 this._cleanupTimeout(cleanupMessageId);
             }
+            // The inbound owner retains cancelled writes without delaying handler cleanup.
+            if (cancelled && trackWrite !== undefined) return;
+            return observedCancellation?.finally(() => observedWrite) ?? observedWrite;
         });
     }
 
