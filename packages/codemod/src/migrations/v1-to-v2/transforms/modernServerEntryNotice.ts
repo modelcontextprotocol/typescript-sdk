@@ -55,6 +55,9 @@ export const modernServerEntryNoticeTransform: Transform = {
             const namespaceImport = declaration.getNamespaceImport();
             if (namespaceImport === undefined || declaration.isTypeOnly()) continue;
 
+            const namespaceSymbol = namespaceImport.getSymbol();
+            if (namespaceSymbol === undefined) continue;
+
             for (const [transport, message] of LEGACY_SERVER_TRANSPORTS) {
                 const separator = transport.lastIndexOf(':');
                 if (transport.slice(0, separator) !== specifier) continue;
@@ -62,7 +65,7 @@ export const modernServerEntryNoticeTransform: Transform = {
 
                 for (const construction of sourceFile.getDescendantsOfKind(SyntaxKind.NewExpression)) {
                     const expression = construction.getExpression().asKind(SyntaxKind.PropertyAccessExpression);
-                    if (expression?.getExpression().getText() !== namespaceImport.getText() || expression.getName() !== transportName) {
+                    if (expression?.getExpression().getSymbol() !== namespaceSymbol || expression.getName() !== transportName) {
                         continue;
                     }
                     diagnostics.push({
