@@ -115,7 +115,7 @@ export function unfollowedRedirect(url: string | URL, response: Response): strin
  * Options for sending a JSON-RPC message.
  */
 export type TransportSendOptions = {
-    /** Wait for the individual stdio write callback when tracking an observed inbound message. */
+    /** Wait for the individual write callback in `StdioServerTransport` when observing inbound completion. */
     waitForWriteCallback?: boolean;
 
     /**

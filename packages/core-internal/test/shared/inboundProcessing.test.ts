@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { vi } from 'vitest';
 import * as z from 'zod/v4';
-import { SdkErrorCode } from '../../src/errors/sdkErrors';
+import { SdkError, SdkErrorCode } from '../../src/errors/sdkErrors';
 import type { BaseContext } from '../../src/shared/protocol';
 import type { OperationScope } from '../../src/shared/instrumentation';
 import { Protocol, setProtocolInstrumentation } from '../../src/shared/protocol';
@@ -19,10 +19,12 @@ class TestProtocol extends Protocol<BaseContext> {
 }
 function deferred() {
     let resolve!: () => void;
-    const promise = new Promise<void>(r => {
+    let reject!: (error: Error) => void;
+    const promise = new Promise<void>((r, j) => {
         resolve = r;
+        reject = j;
     });
-    return { promise, resolve };
+    return { promise, resolve, reject };
 }
 async function fixture(instrumented = false) {
     const protocol = new TestProtocol();
@@ -254,49 +256,68 @@ test('completion can immediately reuse a request ID without retaining the previo
     expect(transport.send).toHaveBeenCalledOnce();
 });
 
-test.each(['response', 'abort'] as const)('observed related request waits for its write after %s', async outcome => {
-    const { protocol, transport, receive } = await fixture();
-    const write = deferred();
-    const complete = vi.fn();
-    const abort = new AbortController();
-    const returned = vi.fn();
-    transport.send = vi.fn(message => ('method' in message && message.method === 'test/related' ? write.promise : Promise.resolve()));
-    protocol.setRequestHandler('test/work', { params: z.object({}), result: z.object({}) }, async (_params, ctx) => {
+test.each(['response', 'abort', 'abort-write-error'] as const)(
+    'inbound completion retains a related request write after %s',
+    async outcome => {
+        const { protocol, transport, receive } = await fixture();
+        const write = deferred();
+        const complete = vi.fn();
+        const abort = new AbortController();
+        const abortReason = new SdkError(SdkErrorCode.RequestTimeout, 'cancel related request');
+        const rejected = vi.fn();
+        const returned = vi.fn();
+        transport.send = vi.fn(message => ('method' in message && message.method === 'test/related' ? write.promise : Promise.resolve()));
+        protocol.setRequestHandler('test/work', { params: z.object({}), result: z.object({}) }, async (_params, ctx) => {
+            try {
+                await ctx.mcpReq.send({ method: 'test/related' }, z.object({}), { signal: abort.signal });
+            } catch (error) {
+                rejected(error);
+            } finally {
+                returned();
+            }
+            return {};
+        });
+        receive(request, { onMessageProcessed: complete });
+        await vi.waitFor(() => expect(transport.send).toHaveBeenCalledOnce());
+        const [related, options] = vi.mocked(transport.send).mock.calls[0]!;
+        if (!('id' in related) || related.id === undefined) throw new Error('expected related request');
+        expect(options?.waitForWriteCallback).toBe(true);
+        if (outcome === 'response') receive({ jsonrpc: '2.0', id: related.id, result: {} });
+        else abort.abort(abortReason);
+        await new Promise<void>(resolve => setImmediate(resolve));
         try {
-            await ctx.mcpReq.send({ method: 'test/related' }, z.object({}), { signal: abort.signal });
+            expect(returned).toHaveBeenCalledTimes(outcome === 'response' ? 0 : 1);
+            expect(complete).not.toHaveBeenCalled();
         } finally {
-            returned();
+            if (outcome === 'abort-write-error') write.reject(new Error('late initial write failure'));
+            else write.resolve();
         }
-        return {};
-    });
-    receive(request, { onMessageProcessed: complete });
-    await vi.waitFor(() => expect(transport.send).toHaveBeenCalledOnce());
-    const [related, options] = vi.mocked(transport.send).mock.calls[0]!;
-    if (!('id' in related) || related.id === undefined) throw new Error('expected related request');
-    expect(options?.waitForWriteCallback).toBe(true);
-    if (outcome === 'response') receive({ jsonrpc: '2.0', id: related.id, result: {} });
-    else abort.abort();
-    await new Promise<void>(resolve => setImmediate(resolve));
-    try {
-        expect(returned).not.toHaveBeenCalled();
-        expect(complete).not.toHaveBeenCalled();
-    } finally {
-        write.resolve();
+        await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
+        expect(returned).toHaveBeenCalledOnce();
+        if (outcome !== 'response') expect(rejected).toHaveBeenCalledExactlyOnceWith(abortReason);
     }
-    await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
-    expect(returned).toHaveBeenCalledOnce();
-});
+);
 
-test.each(['success', 'failure'] as const)('observed related cancellation waits for its write on %s', async outcome => {
+test.each([
+    { trigger: 'abort', outcome: 'success' },
+    { trigger: 'abort', outcome: 'failure' },
+    { trigger: 'timeout', outcome: 'success' },
+    { trigger: 'timeout', outcome: 'failure' }
+] as const)('related $trigger settles promptly while completion retains a cancellation write on $outcome', async ({ trigger, outcome }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { protocol, transport, receive } = await fixture();
     const write = deferred();
+    const requested = deferred();
     const cancelling = deferred();
     const complete = vi.fn();
     const returned = vi.fn();
+    const rejected = vi.fn();
     const abort = new AbortController();
+    const abortReason = new SdkError(SdkErrorCode.RequestTimeout, 'cancel related request');
     const report = vi.fn();
     protocol.onerror = report;
     transport.send = vi.fn(async message => {
+        if ('method' in message && message.method === 'test/related') requested.resolve();
         if ('method' in message && message.method === 'notifications/cancelled') {
             cancelling.resolve();
             await write.promise;
@@ -305,7 +326,9 @@ test.each(['success', 'failure'] as const)('observed related cancellation waits 
     });
     protocol.setRequestHandler('test/work', { params: z.object({}), result: z.object({}) }, async (_params, ctx) => {
         try {
-            await ctx.mcpReq.send({ method: 'test/related' }, z.object({}), { signal: abort.signal });
+            await ctx.mcpReq.send({ method: 'test/related' }, z.object({}), { signal: abort.signal, timeout: 5 });
+        } catch (error) {
+            rejected(error);
         } finally {
             returned();
         }
@@ -313,11 +336,15 @@ test.each(['success', 'failure'] as const)('observed related cancellation waits 
     });
     try {
         receive(request, { onMessageProcessed: complete });
-        await vi.waitFor(() => expect(transport.send).toHaveBeenCalledOnce());
-        abort.abort('cancel related request');
+        await requested.promise;
+        if (trigger === 'abort') abort.abort(abortReason);
+        else await vi.advanceTimersByTimeAsync(5);
         await cancelling.promise;
         await new Promise<void>(resolve => setImmediate(resolve));
-        expect(returned).not.toHaveBeenCalled();
+        expect(returned).toHaveBeenCalledOnce();
+        expect(rejected).toHaveBeenCalledOnce();
+        if (trigger === 'abort') expect(rejected).toHaveBeenCalledWith(abortReason);
+        else expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: SdkErrorCode.RequestTimeout, data: { timeout: 5 } }));
         expect(complete).not.toHaveBeenCalled();
         const cancellation = vi
             .mocked(transport.send)
@@ -326,6 +353,7 @@ test.each(['success', 'failure'] as const)('observed related cancellation waits 
         write.resolve();
         await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
         expect(returned).toHaveBeenCalledOnce();
+        expect(rejected).toHaveBeenCalledOnce();
         if (outcome === 'failure') {
             expect(report).toHaveBeenCalledExactlyOnceWith(
                 expect.objectContaining({ message: 'Failed to send cancellation: Error: cancellation write failed' })
@@ -336,5 +364,6 @@ test.each(['success', 'failure'] as const)('observed related cancellation waits 
     } finally {
         write.resolve();
         await protocol.close();
+        vi.useRealTimers();
     }
 });

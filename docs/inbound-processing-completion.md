@@ -6,6 +6,10 @@ For writes owned by an observed message, `StdioServerTransport` waits for the in
 
 Other transports complete writes according to their `send()` promise. Wrappers around `StdioServerTransport` must forward `TransportSendOptions` and await the underlying `send()` to preserve its write-callback guarantee. A cancellation notification or transport close does not settle an unfinished handler or write.
 
+A related `ctx.mcpReq.send()` call rejects promptly on abort or timeout. The inbound message retains any already-started request and cancellation writes until they settle, so handling that error does not release its completion early.
+
+Completion follows the existing [stdio shutdown behavior](./serving/stdio.md#shut-down-cleanly): stdin EOF aborts in-flight requests and suppresses their responses. A handler that continues running after abort retains its completion until it settles.
+
 For `subscriptions/listen`, the opening acknowledgement is queued before routed change notifications and is not completion. The stdio entry waits for cancellation or teardown, including a pending acknowledgement and any graceful terminal write it owns. A failed acknowledgement retires that subscription and releases its slot. Completion waits for any writes already started for it. Pending subscription writes retain admission without blocking unrelated inbound cancellation. `supportsInboundMessageCompletion` is exported from `@modelcontextprotocol/server/stdio` for adapters that require this contract before accepting input.
 
 Keep responses, cancellation notifications and other control traffic flowing when request admission slots are full. A long-lived listen holds its slot until cancellation or teardown, so queuing its cancellation behind the same limit can prevent it from completing.

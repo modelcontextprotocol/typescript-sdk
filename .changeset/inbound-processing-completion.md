@@ -7,4 +7,4 @@ Add local inbound-processing completion metadata for transport adapters. Complet
 
 Queue subscription acknowledgements before routed changes and retain pending writes without blocking unrelated cancellation. Client completion also waits for asynchronous cache invalidation while notification handlers dispatch immediately.
 
-Retain observed related cancellation writes and every automatically fulfilled input-required round through local handler settlement, including aborted sibling handlers. A disconnect during graceful stdio shutdown aborts active handlers immediately while subscription completion still waits for its pending writes.
+Keep related-request aborts and timeouts prompt while retaining ownership of their started request and cancellation writes through completion. Retain every automatically fulfilled input-required round through local handler settlement, including aborted sibling handlers. A disconnect during graceful stdio shutdown aborts active handlers immediately while subscription completion still waits for its pending writes.

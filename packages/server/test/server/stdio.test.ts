@@ -508,6 +508,69 @@ test('ordinary backpressured sends wait for drain and reject if the transport cl
     expect(held.listenerCount('drain')).toBe(0);
 });
 
+test.each(['drain', 'transport close', 'stdout close', 'stdout finish', 'stdout error'] as const)(
+    'concurrent ordinary backpressured sends share listeners and settle on %s',
+    async completion => {
+        const writes: ((error?: Error | null) => void)[] = [];
+        const held = new Writable({
+            highWaterMark: 1,
+            autoDestroy: false,
+            write(_chunk, _encoding, callback) {
+                writes.push(callback);
+            }
+        });
+        const server = new StdioServerTransport(input, held);
+        await server.start();
+
+        let settled = 0;
+        const results = Promise.allSettled(
+            Array.from({ length: 16 }, (_, id) =>
+                server.send({ jsonrpc: '2.0', id, result: {} }).finally(() => {
+                    settled++;
+                })
+            )
+        );
+        await Promise.resolve();
+        expect(settled).toBe(0);
+        for (const event of ['drain', 'error', 'close', 'finish']) {
+            expect(held.listenerCount(event)).toBe(1);
+        }
+
+        if (completion === 'transport close') {
+            await server.close();
+        } else if (completion === 'stdout close') {
+            held.destroy();
+        } else if (completion === 'stdout error') {
+            writes.shift()!(new Error('backpressured write failed'));
+        } else {
+            if (completion === 'stdout finish') held.end();
+            while (writes.length > 0) writes.shift()!();
+        }
+
+        const expected =
+            completion === 'drain'
+                ? { status: 'fulfilled', value: undefined }
+                : {
+                      status: 'rejected',
+                      reason: new Error(
+                          completion === 'stdout error'
+                              ? 'backpressured write failed'
+                              : completion === 'transport close'
+                                ? 'StdioServerTransport is closed'
+                                : 'stdout closed before drain'
+                      )
+                  };
+        expect(await results).toEqual(Array.from({ length: 16 }, () => expected));
+        expect(settled).toBe(16);
+        for (const event of ['drain', 'close', 'finish']) {
+            expect(held.listenerCount(event)).toBe(0);
+        }
+        expect(held.listenerCount('error')).toBe(1);
+        await server.close();
+        held.destroy();
+    }
+);
+
 test('observed send remains pending after write accepts a chunk until its actual callback', async () => {
     let complete!: () => void;
     const held = new Writable({

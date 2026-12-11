@@ -1176,6 +1176,17 @@ export abstract class Protocol<ContextT extends BaseContext> {
             return sendErrorResponse(ProtocolErrorCode.InvalidParams, envelopeError);
         }
 
+        const pendingRelatedWrites = writeOptions ? new Set<Promise<void>>() : undefined;
+        const trackWrite = pendingRelatedWrites
+            ? (work: Promise<void>) => {
+                  pendingRelatedWrites.add(work);
+                  void work.then(
+                      () => pendingRelatedWrites.delete(work),
+                      () => pendingRelatedWrites.delete(work)
+                  );
+              }
+            : undefined;
+
         // Related sends resolve through the SAME instance era as every other
         // sender (the per-request/instance asymmetry is deliberately gone):
         // the codec is resolved at send time from the connection state.
@@ -1191,7 +1202,9 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 r,
                 resultSchema,
                 { ...options, ...writeOptions, relatedRequestId: request.id },
-                explicitSchema
+                explicitSchema,
+                undefined,
+                trackWrite
             );
 
         const abortController = new AbortController();
@@ -1253,6 +1266,12 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 once: true
             });
         }
+
+        const cleanup = () => {
+            if (this._requestHandlerAbortControllers.get(request.id) === abortController) {
+                this._requestHandlerAbortControllers.delete(request.id);
+            }
+        };
 
         // Starting with Promise.resolve() puts any synchronous errors into the monad as well.
         // Only the handler runs in the instrumentation's context; encoding and sending do not need it.
@@ -1318,11 +1337,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 }
             )
             .catch(error => this._onerror(new Error(`Failed to send response: ${error}`)))
-            .finally(() => {
-                if (this._requestHandlerAbortControllers.get(request.id) === abortController) {
-                    this._requestHandlerAbortControllers.delete(request.id);
-                }
-            });
+            .finally(() => (pendingRelatedWrites?.size ? Promise.allSettled(pendingRelatedWrites).then(cleanup) : cleanup()));
     }
 
     private _onprogress(notification: ProgressNotification): void {
@@ -1533,7 +1548,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
         options?: RequestOptions,
         // Whether an `acceptResultType` kind reaches the caller's schema (explicit-schema calls) or is refused (typed calls).
         acceptExtensionResultTypes = false,
-        inputRequiredCompletion?: Promise<void>
+        inputRequiredCompletion?: Promise<void>,
+        trackWrite?: (work: Promise<void>) => void
     ): Promise<StandardSchemaV1.InferOutput<T>> {
         const { relatedRequestId, resumptionToken, onresumptiontoken, headers } = options ?? {};
         // Flow start for non-complete result resolution: `maxTotalTimeout`
@@ -1544,6 +1560,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
         let onAbort: (() => void) | undefined;
         let observedWrite: Promise<void> | undefined;
         let observedCancellation: Promise<void> | undefined;
+        const observeWrite = options?.waitForWriteCallback || trackWrite !== undefined;
+        let cancelled = false;
         let cleanupMessageId: number | undefined;
 
         // Send the request
@@ -1621,6 +1639,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 if (responseReceived) {
                     return;
                 }
+                cancelled = true;
                 this._progressHandlers.delete(messageId);
                 scope?.end({ type: outcome });
 
@@ -1644,13 +1663,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
                                 }
                             }),
                             {
-                                ...(options?.waitForWriteCallback && { waitForWriteCallback: true }),
+                                ...(observeWrite && { waitForWriteCallback: true }),
                                 relatedRequestId,
                                 resumptionToken,
                                 onresumptiontoken
                             }
                         ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`)));
-                        if (options?.waitForWriteCallback) observedCancellation = cancellation;
+                        if (observeWrite) observedCancellation = cancellation;
+                        trackWrite?.(cancellation);
                     }
                 } else {
                     // Modern-era per-request-stream transport: aborting the
@@ -1767,7 +1787,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
                                 resultSchema,
                                 legOptions,
                                 acceptExtensionResultTypes,
-                                completion
+                                completion,
+                                trackWrite
                             );
                         }
                     };
@@ -1817,7 +1838,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
             const transport = this._transport;
             const write = runInScope(scope, () =>
                 transport.send(outbound, {
-                    ...(options?.waitForWriteCallback && { waitForWriteCallback: true }),
+                    ...(observeWrite && { waitForWriteCallback: true }),
                     relatedRequestId,
                     resumptionToken,
                     onresumptiontoken,
@@ -1825,7 +1846,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     requestSignal: requestAbort?.signal
                 })
             );
-            if (options?.waitForWriteCallback) observedWrite = write;
+            if (observeWrite) observedWrite = write;
+            trackWrite?.(write);
             write.catch(error => {
                 this._progressHandlers.delete(messageId);
                 scope?.end({ type: 'failed', error });
@@ -1843,7 +1865,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 this._responseHandlers.delete(cleanupMessageId);
                 this._cleanupTimeout(cleanupMessageId);
             }
-            // Observed requests retain both their initial write and any cancellation write.
+            // The inbound owner retains cancelled writes without delaying handler cleanup.
+            if (cancelled && trackWrite !== undefined) return;
             return observedCancellation?.finally(() => observedWrite) ?? observedWrite;
         });
     }
