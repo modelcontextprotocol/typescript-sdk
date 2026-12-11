@@ -5,6 +5,8 @@
  * (never wrapped) inputResponses, multi-round flows, the round cap, manual
  * mode, and the synthesized handler context contract.
  */
+import { setImmediate as nextTurn } from 'node:timers/promises';
+
 import type { ElicitResult, JSONRPCMessage, JSONRPCRequest, Transport } from '@modelcontextprotocol/core-internal';
 import { InMemoryTransport, SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
 import { describe, expect, it, vi } from 'vitest';
@@ -72,6 +74,14 @@ function makeClient(options?: ClientOptions): Client {
 
 const COMPLETE_RESULT = { resultType: 'complete', content: [{ type: 'text', text: 'deployed' }] };
 
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(r => {
+        resolve = r;
+    });
+    return { promise, resolve };
+}
+
 describe('auto-fulfilment (default on)', () => {
     it('fulfils an elicitation via the registered handler and retries with a fresh id, bare responses, and a byte-exact requestState echo', async () => {
         const { clientTx, toolCalls } = await scriptedModernServer((request, call) => {
@@ -114,17 +124,23 @@ describe('auto-fulfilment (default on)', () => {
         await client.close();
     });
 
-    it('completes the retry when the transport delivers one response at a time', async () => {
-        const { clientTx, toolCalls } = await scriptedModernServer((_request, call) =>
-            call === 1 ? { resultType: 'input_required', inputRequests: { name: ELICIT_ENTRY } } : COMPLETE_RESULT
-        );
-        const client = makeClient();
-        let release!: () => void;
-        const held = new Promise<void>(resolve => {
-            release = resolve;
+    it('retains each round during local fulfilment when the transport delivers one response at a time', async () => {
+        const { clientTx, toolCalls } = await scriptedModernServer((_request, call) => {
+            if (call === 1) return { resultType: 'input_required', inputRequests: { first: ELICIT_ENTRY } };
+            if (call === 2) return { resultType: 'input_required', inputRequests: { second: ELICIT_ENTRY } };
+            return COMPLETE_RESULT;
         });
-        const elicitation = vi.fn(async () => {
-            await held;
+        const client = makeClient();
+        const first = deferred();
+        const second = deferred();
+        const enteredSecond = deferred();
+        const elicitation = vi.fn(async (_request, ctx) => {
+            if (ctx.mcpReq.id === 'first') {
+                await first.promise;
+            } else {
+                enteredSecond.resolve();
+                await second.promise;
+            }
             return { action: 'accept' as const };
         });
         client.setRequestHandler('elicitation/create', elicitation);
@@ -153,13 +169,61 @@ describe('auto-fulfilment (default on)', () => {
         try {
             await vi.waitFor(() => expect(elicitation).toHaveBeenCalledOnce());
             expect(processed).not.toHaveBeenCalled();
-            release();
+            first.resolve();
+            await enteredSecond.promise;
+            await nextTurn();
+            expect(processed).toHaveBeenCalledOnce();
+            second.resolve();
             const result = await outcome;
             expect(result.content).toEqual(COMPLETE_RESULT.content);
-            expect(toolCalls).toHaveLength(2);
+            expect(toolCalls).toHaveLength(3);
             await credit;
+            expect(processed).toHaveBeenCalledTimes(3);
         } finally {
-            release();
+            first.resolve();
+            second.resolve();
+            await outcome.catch(() => {});
+            await client.close();
+        }
+    });
+
+    it('retains failed input-required completion until an aborted sibling handler settles', async () => {
+        const { clientTx, toolCalls } = await scriptedModernServer(() => ({
+            resultType: 'input_required',
+            inputRequests: { held: ELICIT_ENTRY, failed: ELICIT_ENTRY }
+        }));
+        const client = makeClient();
+        const entered = deferred();
+        const held = deferred();
+        const failure = new Error('input failed');
+        let siblingSignal!: AbortSignal;
+        client.setRequestHandler('elicitation/create', async (_request, ctx) => {
+            if (ctx.mcpReq.id === 'failed') {
+                await entered.promise;
+                throw failure;
+            }
+            siblingSignal = ctx.mcpReq.signal;
+            entered.resolve();
+            await held.promise;
+            return { action: 'accept' as const };
+        });
+        await client.connect(clientTx);
+        const transport: Transport = clientTx;
+        const deliver = transport.onmessage!;
+        const processed = vi.fn();
+        transport.onmessage = (message, extra) => deliver(message, { ...extra, onMessageProcessed: processed });
+        const outcome = client.callTool({ name: 'deploy' });
+
+        try {
+            await expect(outcome).rejects.toBe(failure);
+            expect(siblingSignal.aborted).toBe(true);
+            await nextTurn();
+            expect(processed).not.toHaveBeenCalled();
+            held.resolve();
+            await vi.waitFor(() => expect(processed).toHaveBeenCalledOnce());
+            expect(toolCalls).toHaveLength(1);
+        } finally {
+            held.resolve();
             await outcome.catch(() => {});
             await client.close();
         }

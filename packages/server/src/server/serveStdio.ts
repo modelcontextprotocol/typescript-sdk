@@ -388,6 +388,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
     /** Channel currently being discarded (its close must not tear the connection down). */
     let discarding: StdioConnectionChannel | undefined;
     let closing = false;
+    let closingInstance: ConnectedInstance | undefined;
 
     /**
      * Whether the connection has been torn down (`handle.close()` or the wire
@@ -874,6 +875,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
         }
         closing = true;
         const current = state;
+        closingInstance = current.phase === 'probe' || current.phase === 'pinned' ? current.instance : undefined;
         state = { phase: 'closed' };
         // Stdio server-side graceful teardown: emit the empty
         // `subscriptions/listen` JSON-RPC result for every active subscription
@@ -887,6 +889,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
         if (current.phase === 'probe' || current.phase === 'pinned') {
             await current.instance.product.close().catch(error => reportError(toError(error)));
         }
+        closingInstance = undefined;
         await wire.close().catch(error => reportError(toError(error)));
     };
 
@@ -912,6 +915,8 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
     };
     wire.onclose = () => {
         if (closing || state.phase === 'closed') {
+            // A wire close still aborts handlers while graceful terminal writes are pending.
+            void closingInstance?.product.close().catch(error => reportError(toError(error)));
             return;
         }
         closing = true;

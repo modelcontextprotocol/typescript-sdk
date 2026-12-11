@@ -135,6 +135,83 @@ test('cancelled tool remains charged through actual handler completion', async (
     expect(f.sent.filter(m => 'id' in m && m.id === 2)).toEqual([]);
 });
 
+test('stdin closure aborts handlers while graceful teardown waits for an observed terminal write', async () => {
+    const entered = deferred();
+    const held = deferred();
+    const acknowledged = deferred();
+    const writing = deferred();
+    const closed = deferred();
+    const complete = vi.fn();
+    let signal!: AbortSignal;
+    let finishWrite: (() => void) | undefined;
+    const input = new Readable({ read() {} });
+    const output = new Writable({
+        write(chunk, _encoding, callback) {
+            const message = JSON.parse(chunk.toString()) as JSONRPCMessage;
+            if ('id' in message && message.id === 1) {
+                finishWrite = () => {
+                    finishWrite = undefined;
+                    callback();
+                };
+                writing.resolve();
+            } else {
+                callback();
+                acknowledged.resolve();
+            }
+        }
+    });
+    const official = new StdioServerTransport(input, output);
+    const wire: Transport = {
+        start: () => official.start(),
+        close: () => official.close(),
+        send: (message, options) => official.send(message, options)
+    };
+    official.onmessage = message =>
+        wire.onmessage!(message, 'id' in message && message.id === 1 ? { onMessageProcessed: complete } : undefined);
+    official.onclose = () => {
+        wire.onclose?.();
+        closed.resolve();
+    };
+    const handle = serveStdio(
+        () => {
+            const server = new McpServer({ name: 'test', version: '1' });
+            server.registerTool('work', { inputSchema: z.object({}) }, async (_args, ctx) => {
+                signal = ctx.mcpReq.signal;
+                entered.resolve();
+                await held.promise;
+                return { content: [] };
+            });
+            return server;
+        },
+        { transport: wire }
+    );
+    const receive = (message: JSONRPCMessage) => input.push(JSON.stringify(message) + '\n');
+    let closing: Promise<void> | undefined;
+    try {
+        receive({ jsonrpc: '2.0', id: 1, method: 'subscriptions/listen', params: { _meta: envelope, notifications: {} } });
+        await acknowledged.promise;
+        receive({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'work', arguments: {}, _meta: envelope } });
+        await entered.promise;
+        closing = handle.close();
+        await writing.promise;
+        input.push(null);
+        await closed.promise;
+        await nextTurn();
+        expect(signal.aborted).toBe(true);
+        expect(complete).not.toHaveBeenCalled();
+        finishWrite!();
+        await closing;
+        expect(complete).toHaveBeenCalledOnce();
+    } finally {
+        finishWrite?.();
+        held.resolve();
+        await closing;
+        await handle.close();
+        input.destroy();
+        output.end();
+    }
+});
+
 test('listen acknowledgement does not release the subscription request', async () => {
     const complete = vi.fn();
     const f = fixture(() => new McpServer({ name: 'test', version: '1' }, { capabilities: { tools: { listChanged: true } } }));
@@ -183,7 +260,7 @@ test.skipIf(!process.env.MCP_LIFECYCLE_LONG_RUN)(
                 const wire: Transport = {
                     start: () => official.start(),
                     close: () => official.close(),
-                    send: message => official.send(message)
+                    send: (message, options) => official.send(message, options)
                 };
                 official.onmessage = message => {
                     if (!('id' in message) || typeof message.id !== 'number') throw new Error('unexpected inbound frame');

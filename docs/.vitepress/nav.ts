@@ -71,6 +71,7 @@ export const guideSidebar: DefaultTheme.SidebarItem[] = [
             { text: 'Extensions', link: '/advanced/extensions' },
             { text: 'Schema libraries', link: '/advanced/schema-libraries' },
             { text: 'Custom transports', link: '/advanced/custom-transports' },
+            { text: 'Inbound processing completion', link: '/inbound-processing-completion' },
             { text: 'Wire schemas', link: '/advanced/wire-schemas' },
             { text: 'Gateway', link: '/advanced/gateway' },
             { text: 'OpenTelemetry', link: '/advanced/opentelemetry' }

@@ -286,3 +286,55 @@ test.each(['response', 'abort'] as const)('observed related request waits for it
     await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
     expect(returned).toHaveBeenCalledOnce();
 });
+
+test.each(['success', 'failure'] as const)('observed related cancellation waits for its write on %s', async outcome => {
+    const { protocol, transport, receive } = await fixture();
+    const write = deferred();
+    const cancelling = deferred();
+    const complete = vi.fn();
+    const returned = vi.fn();
+    const abort = new AbortController();
+    const report = vi.fn();
+    protocol.onerror = report;
+    transport.send = vi.fn(async message => {
+        if ('method' in message && message.method === 'notifications/cancelled') {
+            cancelling.resolve();
+            await write.promise;
+            if (outcome === 'failure') throw new Error('cancellation write failed');
+        }
+    });
+    protocol.setRequestHandler('test/work', { params: z.object({}), result: z.object({}) }, async (_params, ctx) => {
+        try {
+            await ctx.mcpReq.send({ method: 'test/related' }, z.object({}), { signal: abort.signal });
+        } finally {
+            returned();
+        }
+        return {};
+    });
+    try {
+        receive(request, { onMessageProcessed: complete });
+        await vi.waitFor(() => expect(transport.send).toHaveBeenCalledOnce());
+        abort.abort('cancel related request');
+        await cancelling.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(returned).not.toHaveBeenCalled();
+        expect(complete).not.toHaveBeenCalled();
+        const cancellation = vi
+            .mocked(transport.send)
+            .mock.calls.find(([message]) => 'method' in message && message.method === 'notifications/cancelled');
+        expect(cancellation?.[1]).toMatchObject({ relatedRequestId: request.id, waitForWriteCallback: true });
+        write.resolve();
+        await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
+        expect(returned).toHaveBeenCalledOnce();
+        if (outcome === 'failure') {
+            expect(report).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ message: 'Failed to send cancellation: Error: cancellation write failed' })
+            );
+        } else {
+            expect(report).not.toHaveBeenCalled();
+        }
+    } finally {
+        write.resolve();
+        await protocol.close();
+    }
+});

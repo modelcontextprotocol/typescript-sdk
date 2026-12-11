@@ -183,6 +183,8 @@ export interface NonCompleteResultFlow<T extends StandardSchemaV1 = StandardSche
     flowStartedAt: number;
     /** Re-issue the originating request with the given params and per-leg options. */
     retry(params: Record<string, unknown> | undefined, legOptions: RequestOptions): Promise<unknown>;
+    /** Retain completion while local input handlers settle, including aborted siblings. */
+    trackProcessing?(work: Promise<unknown>): void;
 }
 
 /**
@@ -1530,7 +1532,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
         resultSchema: T,
         options?: RequestOptions,
         // Whether an `acceptResultType` kind reaches the caller's schema (explicit-schema calls) or is refused (typed calls).
-        acceptExtensionResultTypes = false
+        acceptExtensionResultTypes = false,
+        inputRequiredCompletion?: Promise<void>
     ): Promise<StandardSchemaV1.InferOutput<T>> {
         const { relatedRequestId, resumptionToken, onresumptiontoken, headers } = options ?? {};
         // Flow start for non-complete result resolution: `maxTotalTimeout`
@@ -1540,6 +1543,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
 
         let onAbort: (() => void) | undefined;
         let observedWrite: Promise<void> | undefined;
+        let observedCancellation: Promise<void> | undefined;
         let cleanupMessageId: number | undefined;
 
         // Send the request
@@ -1630,7 +1634,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     // legacy era can reach this — `initialize` is absent from the
                     // modern registry, which negotiates via `server/discover`.
                     if (request.method !== 'initialize') {
-                        this._sendNotificationMessage(
+                        const cancellation = this._sendNotificationMessage(
                             this._envelopeOutbound({
                                 jsonrpc: '2.0',
                                 method: 'notifications/cancelled',
@@ -1639,8 +1643,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
                                     reason: String(reason)
                                 }
                             }),
-                            { relatedRequestId, resumptionToken, onresumptiontoken }
+                            {
+                                ...(options?.waitForWriteCallback && { waitForWriteCallback: true }),
+                                relatedRequestId,
+                                resumptionToken,
+                                onresumptiontoken
+                            }
                         ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`)));
+                        if (options?.waitForWriteCallback) observedCancellation = cancellation;
                     }
                 } else {
                     // Modern-era per-request-stream transport: aborting the
@@ -1720,30 +1730,44 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     // Manual mode (the primitive any driver layers over):
                     // hand the input-required value back to the caller.
                     if (options?.allowInputRequired === true) {
-                        return resolve(manualInputRequiredValue(decoded) as StandardSchemaV1.InferOutput<T>);
+                        resolve(manualInputRequiredValue(decoded) as StandardSchemaV1.InferOutput<T>);
+                        return inputRequiredCompletion;
                     }
                     // Non-complete result extension point: the role class may
                     // resolve the flow itself (the Client wires the
                     // multi-round-trip auto-fulfilment engine here). The base
                     // default is the typed UnsupportedResultType error.
                     let handOff!: () => void;
-                    const handedOff = new Promise<void>(resolve => {
-                        handOff = resolve;
-                    });
+                    const nextRound = () =>
+                        new Promise<void>(resolve => {
+                            handOff = resolve;
+                        });
+                    const handedOff = nextRound();
+                    const processing = new Set<Promise<unknown>>();
                     const flow: NonCompleteResultFlow<T> = {
                         codec,
                         request,
                         resultSchema,
                         options,
                         flowStartedAt,
+                        trackProcessing: work => {
+                            processing.add(work);
+                            void work.then(
+                                () => processing.delete(work),
+                                () => processing.delete(work)
+                            );
+                        },
                         retry: (params, legOptions) => {
-                            handOff();
+                            const releasePrevious = handOff;
+                            const completion = nextRound();
+                            releasePrevious();
                             return this._requestWithSchemaViaCodec(
                                 codec,
                                 params === undefined ? { method: request.method } : { method: request.method, params },
                                 resultSchema,
                                 legOptions,
-                                acceptExtensionResultTypes
+                                acceptExtensionResultTypes,
+                                completion
                             );
                         }
                     };
@@ -1753,7 +1777,11 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     const driver = runInScope(scope, async () => this._resolveNonCompleteResult(inputRequired, flow)) as Promise<
                         StandardSchemaV1.InferOutput<T>
                     >;
-                    return Promise.race([handedOff, driver.then(resolve, reject)]);
+                    void driver.then(resolve, reject).then(async () => {
+                        await Promise.allSettled(processing);
+                        handOff();
+                    });
+                    return handedOff;
                 }
                 const result = decoded.result;
 
@@ -1815,9 +1843,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 this._responseHandlers.delete(cleanupMessageId);
                 this._cleanupTimeout(cleanupMessageId);
             }
-            // A response or abort can win the race with a transport write callback.
-            // Observed requests retain ownership of that write through settlement.
-            return observedWrite;
+            // Observed requests retain both their initial write and any cancellation write.
+            return observedCancellation?.finally(() => observedWrite) ?? observedWrite;
         });
     }
 

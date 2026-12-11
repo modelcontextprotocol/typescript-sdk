@@ -1,6 +1,7 @@
 ---
 shape: how-to
 ---
+
 # Custom transports
 
 A **transport** moves `JSONRPCMessage` values in both directions over a channel the SDK knows nothing about. Implement the `Transport` interface and `connect()` accepts it like a built-in one.
@@ -51,6 +52,10 @@ The interface carries three rules that no type checker enforces.
 - Never call `start()` on a transport you hand to a `Client` or `Server`: `connect()` installs the three callbacks and then calls `start()` itself. A transport that starts reading before the callbacks exist drops messages.
 - `close()` must end by firing your own `onclose` — the protocol layer tears down its side of the connection from that callback, however the channel ended.
 - `onerror` reports out-of-band conditions (a malformed frame, a dropped socket) and is not necessarily fatal. For a failure the sender must see, throw from `send` instead.
+
+## Observe inbound processing
+
+Attach `MessageExtraInfo.onMessageProcessed` when passing an inbound message to `onmessage` if your adapter needs to know when the SDK has finished processing it. Release that message's local admission slot from the callback. [Local inbound-processing completion](../inbound-processing-completion.md) covers cancellation, long-lived subscriptions, and the transport write boundary.
 
 ## Connect it like a built-in transport
 
