@@ -1,7 +1,7 @@
 /**
  * OpenTelemetry — a traced server.
  *
- * The application registers an OpenTelemetry SDK and nothing else: the SDK turns
+ * With `openTelemetry: true` and an OpenTelemetry SDK registered, the SDK turns
  * every MCP request the server handles into a SERVER span, parented on the
  * client's span through `params._meta`. Code in a tool runs inside that span, so
  * its own spans nest under it.
@@ -22,14 +22,14 @@ import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 import { TracerProvider } from '@opentelemetry/sdk-trace';
 import * as z from 'zod/v4';
 
-// Register the OpenTelemetry SDK before any MCP traffic. That is all the MCP server needs.
+// Register the OpenTelemetry SDK before any MCP traffic. The MCP server also needs `openTelemetry: true`.
 // Add `spanProcessors: [new BatchSpanProcessor({ exporter: new OTLPTraceExporter() })]` to export the spans.
 context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
 propagation.setGlobalPropagator(new W3CTraceContextPropagator());
 trace.setGlobalTracerProvider(new TracerProvider());
 
 function buildServer(): McpServer {
-    const server = new McpServer({ name: 'opentelemetry-example', version: '1.0.0' });
+    const server = new McpServer({ name: 'opentelemetry-example', version: '1.0.0' }, { openTelemetry: true });
 
     server.registerTool(
         'trace-info',

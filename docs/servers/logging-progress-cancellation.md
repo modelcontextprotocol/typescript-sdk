@@ -84,7 +84,7 @@ const stderrLogger = {
 const diagnosticServer = new McpServer({ name: 'file-processor', version: '1.0.0' }, { logger: stderrLogger });
 ```
 
-`Client` and `createMcpHandler` take the same option. The low-level `Server` has no diagnostics of its own, so it does not take one. The SDK logs at two levels, `debug` and `warn`. Both methods are optional, and an omitted one discards diagnostics at that level. The default is `console`, and a logger that throws is ignored.
+`Client` and `createMcpHandler` take the same option. The low-level `Server` has no diagnostics of its own, so it does not take one. The SDK logs at two levels, `debug` and `warn`. Both methods are optional, and an omitted one discards diagnostics at that level. The default is `console`, called directly, so an error it throws reaches the caller. An error thrown by a logger you pass is ignored.
 
 The client's OAuth helpers run outside a `Client`, so they read the logger from the auth provider instead: set `sdkLogger` on your `OAuthClientProvider`, or pass `logger` to a built-in provider such as `ClientCredentialsProvider`.
 

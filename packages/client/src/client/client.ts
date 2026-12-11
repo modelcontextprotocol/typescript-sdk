@@ -60,8 +60,8 @@ import {
     codecForVersion,
     DEFAULT_REQUEST_TIMEOUT_MSEC,
     DiscoverResultSchema,
-    guardLogger,
     HEADER_MISMATCH_ERROR_CODE,
+    instanceLogger,
     isJSONRPCErrorResponse,
     isJSONRPCRequest,
     isModernProtocolVersion,
@@ -80,6 +80,7 @@ import {
     SdkError,
     SdkErrorCode,
     SERVER_INFO_META_KEY,
+    setInstanceLogger,
     setProtocolInstrumentation,
     SUBSCRIPTION_ID_META_KEY,
     SUPPORTED_MODERN_PROTOCOL_VERSIONS
@@ -463,8 +464,8 @@ const LIST_CHANGED_EVICTIONS: Readonly<Record<string, readonly string[]>> = {
 
 const DEFAULT_LIST_MAX_PAGES = 64;
 
-// Package-internal (not exported from the package): what the `ext/` clients share with Client. Set in Client's static block.
-export const clientInternals = {} as {
+// Package-internal (not exported from the package): what the `ext/` clients share with Client. Not a static block, which would keep Client in every bundle.
+export const clientInternals: {
     enforceStrictCapabilities(client: Client): boolean;
     logger(client: Client): SdkLogger;
     walkPages<R extends { nextCursor?: string }>(
@@ -478,6 +479,11 @@ export const clientInternals = {} as {
         params: ReadResourceRequest['params'],
         options?: CacheableRequestOptions
     ): Promise<{ result: ReadResourceResult; cached: boolean }>;
+} = {
+    enforceStrictCapabilities: client => client['_enforceStrictCapabilities'],
+    logger: client => instanceLogger(client),
+    walkPages: (client, method, fetchPage, items) => client['_walkPages'](method, fetchPage, items),
+    readResource: (client, params, options) => client['_readResource'](params, options)
 };
 
 /**
@@ -578,7 +584,6 @@ export class Client extends Protocol<ClientContext> {
     private _capabilities: ClientCapabilities;
     private _instructions?: string;
     private _jsonSchemaValidator: jsonSchemaValidator;
-    private readonly _logger: SdkLogger;
     /**
      * The response-cache substrate. Owns the backing store, the per-method
      * eviction-generation counter, the user-supplied/default flag, and the
@@ -617,13 +622,6 @@ export class Client extends Protocol<ClientContext> {
     private _autoOpenedSubscription?: McpSubscription;
     /** Backing store for {@linkcode getDiscoverResult}. Per-connection. */
     private _discoverResult?: DiscoverResult;
-
-    static {
-        clientInternals.enforceStrictCapabilities = client => client._enforceStrictCapabilities;
-        clientInternals.logger = client => client._logger;
-        clientInternals.walkPages = (client, method, fetchPage, items) => client._walkPages(method, fetchPage, items);
-        clientInternals.readResource = (client, params, options) => client._readResource(params, options);
-    }
 
     /**
      * Clears every per-connection field in one place. Called at the start of
@@ -687,8 +685,8 @@ export class Client extends Protocol<ClientContext> {
         options?: ClientOptions
     ) {
         super(options);
-        this._logger = guardLogger(options?.logger);
-        if (options?.openTelemetry !== false) setProtocolInstrumentation(this, defaultInstrumentation());
+        setInstanceLogger(this, options?.logger);
+        if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
         this._enforceStrictCapabilities = options?.enforceStrictCapabilities ?? false;
@@ -1668,7 +1666,9 @@ export class Client extends Protocol<ClientContext> {
     async listPrompts(params?: ListPromptsRequest['params'], options?: CacheableRequestOptions): Promise<ListPromptsResult> {
         if (!this._serverCapabilities?.prompts && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support prompts
-            this._logger.debug?.('Client.listPrompts() called but server does not advertise prompts capability - returning empty list');
+            instanceLogger(this).debug?.(
+                'Client.listPrompts() called but server does not advertise prompts capability - returning empty list'
+            );
             return { prompts: [] };
         }
         if (params?.cursor !== undefined) {
@@ -1708,7 +1708,9 @@ export class Client extends Protocol<ClientContext> {
     async listResources(params?: ListResourcesRequest['params'], options?: CacheableRequestOptions): Promise<ListResourcesResult> {
         if (!this._serverCapabilities?.resources && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support resources
-            this._logger.debug?.('Client.listResources() called but server does not advertise resources capability - returning empty list');
+            instanceLogger(this).debug?.(
+                'Client.listResources() called but server does not advertise resources capability - returning empty list'
+            );
             return { resources: [] };
         }
         if (params?.cursor !== undefined) {
@@ -1737,7 +1739,7 @@ export class Client extends Protocol<ClientContext> {
     ): Promise<ListResourceTemplatesResult> {
         if (!this._serverCapabilities?.resources && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support resources
-            this._logger.debug?.(
+            instanceLogger(this).debug?.(
                 'Client.listResourceTemplates() called but server does not advertise resources capability - returning empty list'
             );
             return { resourceTemplates: [] };
@@ -2597,7 +2599,7 @@ export class Client extends Protocol<ClientContext> {
     async listTools(params?: ListToolsRequest['params'], options?: CacheableRequestOptions): Promise<ListToolsResult> {
         if (!this._serverCapabilities?.tools && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support tools
-            this._logger.debug?.('Client.listTools() called but server does not advertise tools capability - returning empty list');
+            instanceLogger(this).debug?.('Client.listTools() called but server does not advertise tools capability - returning empty list');
             return { tools: [] };
         }
         if (params?.cursor !== undefined) {
@@ -2644,7 +2646,7 @@ export class Client extends Protocol<ClientContext> {
         const filtered = result.tools.filter(tool => {
             const scan = scanXMcpHeaderDeclarations(tool.inputSchema);
             if (!scan.valid) {
-                this._logger.warn?.(
+                instanceLogger(this).warn?.(
                     `[mcp-sdk] excluding tool '${tool.name}' from tools/list: invalid x-mcp-header declaration — ${scan.reason}`
                 );
                 return false;
