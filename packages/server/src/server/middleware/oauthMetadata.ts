@@ -73,6 +73,7 @@ export function buildOAuthProtectedResourceMetadata(options: AuthMetadataOptions
         resource: options.resourceServerUrl.href,
         authorization_servers: [options.oauthMetadata.issuer],
         scopes_supported: options.scopesSupported,
+        bearer_methods_supported: ['header'],
         resource_name: options.resourceName,
         resource_documentation: options.serviceDocumentationUrl?.href
     };
