@@ -55,22 +55,22 @@ function isAnnotationOnlyJsonSchemaKeyword(key: string): boolean {
 
 // The wire grammar, derived from the wire schemas so it tracks spec revisions. `$schema`
 // is spec-declared on the root but reaches the wire type via its catchall.
-const ROOT_KEYS = new Set(['$schema', ...Object.keys(ElicitRequestFormParamsSchema.shape.requestedSchema.shape)]);
+const ROOT_KEYS = /* @__PURE__ */ (() => new Set(['$schema', ...Object.keys(ElicitRequestFormParamsSchema.shape.requestedSchema.shape)]))();
 
 const PROPERTY_KEYS_BY_TYPE: Record<string, ReadonlySet<string>> = {
-    string: shapeKeys([
+    string: /* @__PURE__ */ shapeKeys([
         StringSchemaSchema,
         UntitledSingleSelectEnumSchemaSchema,
         TitledSingleSelectEnumSchemaSchema,
         LegacyTitledEnumSchemaSchema
     ]),
-    number: shapeKeys([NumberSchemaSchema]),
-    integer: shapeKeys([NumberSchemaSchema]),
-    boolean: shapeKeys([BooleanSchemaSchema]),
-    array: shapeKeys([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema])
+    number: /* @__PURE__ */ shapeKeys([NumberSchemaSchema]),
+    integer: /* @__PURE__ */ shapeKeys([NumberSchemaSchema]),
+    boolean: /* @__PURE__ */ shapeKeys([BooleanSchemaSchema]),
+    array: /* @__PURE__ */ shapeKeys([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema])
 };
 
-const SUPPORTED_STRING_FORMATS: ReadonlySet<string> = new Set(StringSchemaSchema.shape.format.unwrap().options);
+const SUPPORTED_STRING_FORMATS: ReadonlySet<string> = /* @__PURE__ */ (() => new Set(StringSchemaSchema.shape.format.unwrap().options))();
 
 /** Walks one property node: keeps grammar keys, drops the library format pattern, rejects unknown constraints. */
 function walkProperty(node: unknown, path: string, vendor: string, unsupported: string[]): unknown {

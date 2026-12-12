@@ -39,10 +39,10 @@ const metricAttributes = async (name: string) => {
 
 describe('client-chosen strings stay out of span names and metrics', () => {
     it('records methods served only by a fallback handler as _OTHER, but keeps spec method names', async () => {
-        const server = new Server({ name: 'gateway', version: '1.0.0' }, { capabilities: { completions: {} } });
+        const server = new Server({ name: 'gateway', version: '1.0.0' }, { capabilities: { completions: {} }, openTelemetry: true });
         server.fallbackRequestHandler = async () => ({});
         server.fallbackNotificationHandler = async () => {};
-        const client = new Client({ name: 'agent', version: '1.0.0' });
+        const client = new Client({ name: 'agent', version: '1.0.0' }, { openTelemetry: true });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
         await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
@@ -63,7 +63,7 @@ describe('client-chosen strings stay out of span names and metrics', () => {
     });
 
     it('drops an unknown tool name when the call is cancelled before the server answers', async () => {
-        const server = new McpServer({ name: 'weather', version: '1.0.0' });
+        const server = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
         server.registerTool('get-weather', { inputSchema: z.object({}) }, () => ({ content: [] }));
         const { peer } = await rawPeer(server);
         await peer.send(initialize('2025-11-25'));
@@ -81,7 +81,7 @@ describe('client-chosen strings stay out of span names and metrics', () => {
     });
 
     it('drops a tool name sent to a server that has no tool handler at all', async () => {
-        const server = new McpServer({ name: 'docs', version: '1.0.0' });
+        const server = new McpServer({ name: 'docs', version: '1.0.0' }, { openTelemetry: true });
         server.registerResource('readme', 'file:///readme.md', {}, uri => ({ contents: [{ uri: uri.href, text: '# hi' }] }));
         const { peer, received } = await rawPeer(server);
         await peer.send(initialize('2025-11-25'));
@@ -98,7 +98,7 @@ describe('client-chosen strings stay out of span names and metrics', () => {
     });
 
     it('records the protocol version an initialize requests only when the server supports it', async () => {
-        const server = new McpServer({ name: 'weather', version: '1.0.0' });
+        const server = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
         const { peer } = await rawPeer(server);
 
         await peer.send(initialize('bogus-version-4242'));
@@ -110,7 +110,7 @@ describe('client-chosen strings stay out of span names and metrics', () => {
         await server.close();
 
         sdk.reset();
-        const supported = new McpServer({ name: 'weather', version: '1.0.0' });
+        const supported = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
         const second = await rawPeer(supported);
         await second.peer.send(initialize('2025-11-25'));
         await tick();
@@ -133,7 +133,7 @@ describe('client-chosen strings stay out of span names and metrics', () => {
             }
         };
         await peer.start();
-        const client = new Client({ name: 'agent', version: '1.0.0' });
+        const client = new Client({ name: 'agent', version: '1.0.0' }, { openTelemetry: true });
         await client.connect(clientTransport);
 
         await expect(client.request({ method: 'x/anything', params: {} }, z.object({}))).rejects.toThrow('made up');
