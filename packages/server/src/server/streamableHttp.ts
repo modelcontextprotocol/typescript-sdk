@@ -738,13 +738,16 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
         message: JSONRPCMessage,
         eventId?: string
     ): boolean {
+        // Serialize before entering the stream-write try/catch so JSON.stringify
+        // failures (e.g. BigInt or circular refs) reject send() instead of silently
+        // retiring the request without sending a response.
+        let eventData = `event: message\n`;
+        // Include event ID if provided - this is important for resumability
+        if (eventId) {
+            eventData += `id: ${eventId}\n`;
+        }
+        eventData += `data: ${JSON.stringify(message)}\n\n`;
         try {
-            let eventData = `event: message\n`;
-            // Include event ID if provided - this is important for resumability
-            if (eventId) {
-                eventData += `id: ${eventId}\n`;
-            }
-            eventData += `data: ${JSON.stringify(message)}\n\n`;
             controller.enqueue(encoder.encode(eventData));
             return true;
         } catch (error) {
@@ -1240,6 +1243,11 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
         }
 
         if (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) {
+            if (this._enableJsonResponse) {
+                // Verify serializability before storing so an unserializable result
+                // rejects send() and lets Protocol answer with -32603.
+                JSON.stringify(message);
+            }
             this._requestResponseMap.set(requestId, message);
             const relatedIds = [...this._requestToStreamMapping.entries()].filter(([_, sid]) => sid === streamId).map(([id]) => id);
 

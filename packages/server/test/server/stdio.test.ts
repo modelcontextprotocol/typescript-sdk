@@ -4,6 +4,7 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/core-internal';
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/core-internal';
 
 import { StdioServerTransport } from '../../src/server/stdio';
+import { McpServer } from '../../src/server/mcp';
 
 let input: Readable;
 let outputBuffer: ReadBuffer;
@@ -440,6 +441,75 @@ test('should respect custom maxBufferSize option', async () => {
 
     expect(receivedError?.message).toMatch(/ReadBuffer exceeded maximum size/);
     expect(closeCount).toBe(1);
+});
+
+test('should answer with -32603 instead of hanging when a tool returns an unserializable result', async () => {
+    const transport = new StdioServerTransport(input, output);
+    const mcpServer = new McpServer({ name: 'test-stdio', version: '1.0.0' }, { capabilities: { tools: {} } });
+    const errors: Error[] = [];
+    mcpServer.server.onerror = err => void errors.push(err);
+
+    mcpServer.registerTool('bigint', {}, async () => ({
+        content: [{ type: 'text', text: 'ok' }],
+        structuredContent: { count: 1n } as unknown as Record<string, unknown>
+    }));
+    mcpServer.registerTool('circular', {}, async () => {
+        const obj: Record<string, unknown> = {};
+        obj.self = obj;
+        return {
+            content: [{ type: 'text', text: 'ok' }],
+            structuredContent: obj
+        };
+    });
+    mcpServer.registerTool('ok', {}, async () => ({
+        content: [{ type: 'text', text: 'healthy' }]
+    }));
+
+    await mcpServer.connect(transport);
+
+    const initMsg: JSONRPCMessage = {
+        jsonrpc: '2.0',
+        id: 0,
+        method: 'initialize',
+        params: {
+            protocolVersion: '2025-11-25',
+            capabilities: {},
+            clientInfo: { name: 'test', version: '1.0.0' }
+        }
+    };
+    input.push(serializeMessage(initMsg));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    outputBuffer.readMessage(); // consume initialize response
+
+    for (const [id, name] of [
+        [1, 'bigint'],
+        [2, 'circular'],
+        [3, 'ok']
+    ] as const) {
+        input.push(
+            serializeMessage({
+                jsonrpc: '2.0',
+                id,
+                method: 'tools/call',
+                params: { name, arguments: {} }
+            })
+        );
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+
+    const r1 = outputBuffer.readMessage() as { id: number; error?: { code: number; message: string } };
+    const r2 = outputBuffer.readMessage() as { id: number; error?: { code: number; message: string } };
+    const r3 = outputBuffer.readMessage() as { id: number; result?: { content: Array<{ text: string }> } };
+
+    expect(r1?.id).toBe(1);
+    expect(r1?.error?.code).toBe(-32_603);
+    expect(r2?.id).toBe(2);
+    expect(r2?.error?.code).toBe(-32_603);
+    expect(r3?.id).toBe(3);
+    expect(r3?.result?.content[0]?.text).toBe('healthy');
+    expect(errors).toHaveLength(2);
+
+    await mcpServer.close();
 });
 
 test('should fire onerror and close when ReadBuffer overflows', async () => {

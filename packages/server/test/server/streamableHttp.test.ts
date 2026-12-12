@@ -1651,4 +1651,59 @@ describe('WebStandardStreamableHTTPServerTransport request body limits', () => {
         }
         expect(onmessage).not.toHaveBeenCalled();
     });
+
+    it.each([false, true])(
+        'returns -32603 instead of hanging when a tool returns an unserializable result (enableJsonResponse=%s)',
+        async enableJsonResponse => {
+            for (const [id, name] of [
+                [1, 'bigint'],
+                [2, 'circular']
+            ] as const) {
+                const mcpServer = new McpServer({ name: 'test-http', version: '1.0.0' }, { capabilities: { tools: {} } });
+                const errors: Error[] = [];
+                mcpServer.server.onerror = err => void errors.push(err);
+
+                mcpServer.registerTool('bigint', {}, async () => ({
+                    content: [{ type: 'text', text: 'ok' }],
+                    structuredContent: { count: 1n } as unknown as Record<string, unknown>
+                }));
+                mcpServer.registerTool('circular', {}, async () => {
+                    const obj: Record<string, unknown> = {};
+                    obj.self = obj;
+                    return {
+                        content: [{ type: 'text', text: 'ok' }],
+                        structuredContent: obj
+                    };
+                });
+
+                const localTransport = new WebStandardStreamableHTTPServerTransport({
+                    sessionIdGenerator: undefined,
+                    enableJsonResponse
+                });
+                await mcpServer.connect(localTransport);
+
+                const response = await localTransport.handleRequest(
+                    createRequest('POST', {
+                        jsonrpc: '2.0',
+                        id,
+                        method: 'tools/call',
+                        params: { name, arguments: {} }
+                    })
+                );
+                expect(response.status).toBe(200);
+                if (enableJsonResponse) {
+                    const body = (await response.json()) as JSONRPCErrorResponse;
+                    expect(body.id).toBe(id);
+                    expect(body.error.code).toBe(-32_603);
+                } else {
+                    const text = await readSSEEvent(response);
+                    expect(text).toContain('"code":-32603');
+                    expect(text).toContain(`"id":${id}`);
+                }
+
+                expect(errors).toHaveLength(1);
+                await mcpServer.close();
+            }
+        }
+    );
 });

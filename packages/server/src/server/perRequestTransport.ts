@@ -271,6 +271,9 @@ export class PerRequestHTTPServerTransport implements Transport {
             if (this._terminalDelivered) {
                 return;
             }
+            // Serialize before marking terminal delivery so a JSON.stringify
+            // failure rejects send() and allows a -32603 fallback response.
+            const serializedResponse = JSON.stringify(message);
             this._terminalDelivered = true;
 
             // The HTTP status is keyed on the error's origin, not on its bare
@@ -304,7 +307,9 @@ export class PerRequestHTTPServerTransport implements Transport {
                     ? LADDER_ERROR_HTTP_STATUS[errorCode]
                     : undefined;
             if (ladderStatus !== undefined && this._sse === undefined) {
-                this.settleResponse(Response.json(message, { status: ladderStatus, headers: { 'Content-Type': 'application/json' } }));
+                this.settleResponse(
+                    new Response(serializedResponse, { status: ladderStatus, headers: { 'Content-Type': 'application/json' } })
+                );
                 queueMicrotask(() => void this.close());
                 return;
             }
@@ -315,13 +320,13 @@ export class PerRequestHTTPServerTransport implements Transport {
                 if (this._sse === undefined) {
                     this.upgradeToSse();
                 }
-                this.writeMessageFrame(message);
+                this.writeFrame(`event: message\ndata: ${serializedResponse}\n\n`);
                 this.finalizeStream();
                 return;
             }
 
             // Single JSON body.
-            this.settleResponse(Response.json(message, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+            this.settleResponse(new Response(serializedResponse, { status: 200, headers: { 'Content-Type': 'application/json' } }));
             queueMicrotask(() => void this.close());
             return;
         }
