@@ -1251,4 +1251,53 @@ describe('inbound protocol-version mismatch (−32022): the error data lists eve
 
         await protocol.close();
     });
+
+    test('answers with -32603 when sending a response throws (e.g. unserializable BigInt or circular result)', async () => {
+        const [peerTx, protocolTx] = InMemoryTransport.createLinkedPair();
+        const originalSend = protocolTx.send.bind(protocolTx);
+        protocolTx.send = async (message, options) => {
+            JSON.stringify(message);
+            return originalSend(message, options);
+        };
+
+        const sent: JSONRPCMessage[] = [];
+        peerTx.onmessage = message => void sent.push(message);
+        await peerTx.start();
+
+        const protocol = new TestProtocolImpl();
+        const errors: Error[] = [];
+        protocol.onerror = error => void errors.push(error);
+        protocol.setRequestHandler('tools/call', { params: z.looseObject({ name: z.string() }) }, async params => {
+            if (params.name === 'bigint') {
+                return { content: [{ type: 'text', text: 'ok' }], structuredContent: { count: 1n } } as unknown as Result;
+            }
+            if (params.name === 'circular') {
+                const obj: Record<string, unknown> = {};
+                obj.self = obj;
+                return { content: [{ type: 'text', text: 'ok' }], structuredContent: obj } as unknown as Result;
+            }
+            return { content: [{ type: 'text', text: 'healthy' }] } as unknown as Result;
+        });
+        await protocol.connect(protocolTx);
+
+        for (const [id, name] of [
+            [1, 'bigint'],
+            [2, 'circular'],
+            [3, 'ok']
+        ] as const) {
+            protocolTx.onmessage?.({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: {} } } as JSONRPCMessage);
+            await flush();
+        }
+
+        expect(sent).toHaveLength(3);
+        expect((sent[0] as JSONRPCErrorResponse).id).toBe(1);
+        expect((sent[0] as JSONRPCErrorResponse).error.code).toBe(ProtocolErrorCode.InternalError);
+        expect((sent[1] as JSONRPCErrorResponse).id).toBe(2);
+        expect((sent[1] as JSONRPCErrorResponse).error.code).toBe(ProtocolErrorCode.InternalError);
+        expect((sent[2] as JSONRPCResultResponse).id).toBe(3);
+        expect(errors).toHaveLength(2);
+        expect(errors[0]?.message).toContain('Failed to send response');
+
+        await protocol.close();
+    });
 });

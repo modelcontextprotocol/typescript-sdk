@@ -429,4 +429,32 @@ describe('custom-method requests', () => {
         const body = (await response.json()) as { result: { echoed: string } };
         expect(body.result.echoed).toBe('hello');
     });
+
+    it.each(['json', 'sse'] as const)(
+        'delivers -32603 instead of dropping the response when a tool returns an unserializable result (%s mode)',
+        async responseMode => {
+            const { server } = modernServer({
+                toolsCallHandler: async () =>
+                    ({
+                        content: [{ type: 'text', text: 'ok' }],
+                        structuredContent: { count: 1n }
+                    }) as unknown as CallToolResult
+            });
+            const errors: Error[] = [];
+            server.onerror = err => void errors.push(err);
+            const transport = await connectedTransport(server, { classification: MODERN, responseMode });
+            const response = await transport.handleMessage(toolsCall(7));
+            expect(response.status).toBe(200);
+            if (responseMode === 'json') {
+                const body = (await response.json()) as { id: number; error: { code: number } };
+                expect(body.id).toBe(7);
+                expect(body.error.code).toBe(-32_603);
+            } else {
+                const text = await response.text();
+                expect(text).toContain('"code":-32603');
+                expect(text).toContain('"id":7');
+            }
+            expect(errors).toHaveLength(1);
+        }
+    );
 });

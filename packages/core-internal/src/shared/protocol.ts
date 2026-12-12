@@ -1247,7 +1247,12 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         jsonrpc: '2.0',
                         id: request.id
                     };
-                    await capturedTransport?.send(response);
+                    try {
+                        await capturedTransport?.send(response);
+                    } catch (error) {
+                        this._onerror(new Error(`Failed to send response: ${error}`));
+                        sendErrorResponse(ProtocolErrorCode.InternalError, 'Internal error');
+                    }
                 },
                 async error => {
                     if (abortController.signal.aborted) {
