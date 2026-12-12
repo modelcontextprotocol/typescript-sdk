@@ -30,6 +30,7 @@ describe('buildOAuthProtectedResourceMetadata', () => {
             resource: 'https://api.example.com/mcp',
             authorization_servers: ['https://auth.example.com/'],
             scopes_supported: ['mcp'],
+            bearer_methods_supported: ['header'],
             resource_name: 'Example Server',
             resource_documentation: 'https://docs.example.com/'
         });
