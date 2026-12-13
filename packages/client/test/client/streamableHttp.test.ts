@@ -1867,6 +1867,8 @@ describe('StreamableHTTPClientTransport', () => {
             });
             const fetchMock = globalThis.fetch as Mock;
             let getSignal: AbortSignal | null | undefined;
+            let getSignalAbortedByRequestAbort = false;
+            const requestAbort = new AbortController();
             fetchMock.mockResolvedValueOnce({
                 ok: true,
                 status: 200,
@@ -1875,10 +1877,16 @@ describe('StreamableHTTPClientTransport', () => {
             });
             fetchMock.mockImplementationOnce((_url, init: RequestInit) => {
                 getSignal = init.signal;
+                // Prove requestSignal is threaded into the resume while the
+                // GET is in flight: aborting it aborts the fetch signal.
+                // (After the terminal 405 the bridge is disposed so the
+                // long-lived transport signal does not retain per-request
+                // bookkeeping, so this cannot be checked after the fact.)
+                requestAbort.abort();
+                getSignalAbortedByRequestAbort = init.signal?.aborted === true;
                 return Promise.resolve({ ok: false, status: 405, headers: new Headers() });
             });
 
-            const requestAbort = new AbortController();
             const onStreamEnd = vi.fn();
             await transport.start();
             await transport.send(
@@ -1897,11 +1905,10 @@ describe('StreamableHTTPClientTransport', () => {
             expect(fetchMock).toHaveBeenCalledTimes(2);
             expect(fetchMock.mock.calls[1]![1]?.method).toBe('GET');
             // requestSignal threaded through the GET reconnect: aborting the
-            // per-request signal aborts the resume's fetch signal.
+            // per-request signal during the GET aborted the resume's fetch
+            // signal (checked in the fetch mock above).
             expect(getSignal).toBeDefined();
-            expect(getSignal?.aborted).toBe(false);
-            requestAbort.abort();
-            expect(getSignal?.aborted).toBe(true);
+            expect(getSignalAbortedByRequestAbort).toBe(true);
         });
 
         it('per-request requestSignal abort BEFORE response headers: no misleading onerror; send() still rejects', async () => {
