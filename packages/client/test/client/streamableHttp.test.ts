@@ -1975,6 +1975,36 @@ describe('StreamableHTTPClientTransport', () => {
             }
         });
 
+        it('completed sends remove their combined-signal listeners without AbortSignal.any (no per-request retention)', async () => {
+            // Regression: AbortSignal.any([transportSignal, requestSignal])
+            // retained two WeakRef bookkeeping objects on the long-lived
+            // transport signal per completed request on Node 22/24. The
+            // transport must use a disposable manual bridge instead, and
+            // dispose it when a send completes even if neither signal
+            // ever aborts.
+            const anySpy = vi.spyOn(AbortSignal, 'any');
+            transport = new StreamableHTTPClientTransport(new URL('http://localhost:1234/mcp'));
+            const fetchMock = globalThis.fetch as Mock;
+            fetchMock.mockResolvedValue({ ok: true, status: 202, headers: new Headers() });
+            await transport.start();
+
+            const transportSignal = (transport as unknown as { _abortController: AbortController })._abortController.signal;
+            const addSpy = vi.spyOn(transportSignal, 'addEventListener');
+            const removeSpy = vi.spyOn(transportSignal, 'removeEventListener');
+
+            for (let i = 0; i < 5; i++) {
+                await transport.send(
+                    { jsonrpc: '2.0', method: 'subscriptions/listen', id: `listen-${i}`, params: {} },
+                    { requestSignal: new AbortController().signal }
+                );
+            }
+
+            expect(anySpy).not.toHaveBeenCalled();
+            expect(addSpy.mock.calls.length).toBeGreaterThan(0);
+            expect(removeSpy.mock.calls.length).toBe(addSpy.mock.calls.length);
+            anySpy.mockRestore();
+        });
+
         it('should NOT reconnect a POST stream when error response was received', async () => {
             // ARRANGE
             transport = new StreamableHTTPClientTransport(new URL('http://localhost:1234/mcp'), {

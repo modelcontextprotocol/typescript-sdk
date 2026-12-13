@@ -299,40 +299,49 @@ const RESERVED_REQUEST_HEADER_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * `AbortSignal.any` with a manual fallback. `AbortSignal.any` landed in
- * Node 20.3; this package's `engines` floor is `>=20`, so 20.0–20.2 must be
- * served by the fallback combinator (a controller that aborts on the first
- * of `a` or `b`). The native path is preferred because it propagates the
- * originating signal's `reason` and participates in GC the way the spec
- * defines.
+ * Combine two abort signals into one, with an explicit `dispose` that
+ * removes the listeners registered on both inputs.
+ *
+ * This deliberately does not use `AbortSignal.any`: on Node 22/24 every
+ * `AbortSignal.any([transportSignal, requestSignal])` call retains two
+ * WeakRef bookkeeping objects on the long-lived transport signal per
+ * completed request, so a reused transport accrues them without bound
+ * (see the linked issue). A manual bridge whose listeners are removed
+ * when the request/stream finishes keeps the bookkeeping bounded by
+ * in-flight requests, and still propagates the originating signal's
+ * `reason`. It also covers Node 20.0-20.2, where `AbortSignal.any`
+ * does not exist.
+ *
+ * Callers must call `dispose` once the combined signal is no longer
+ * needed (request completed, or SSE stream ended); `dispose` is
+ * idempotent and also runs automatically when either input aborts.
  */
-function anySignal(a: AbortSignal, b: AbortSignal): AbortSignal {
-    if (typeof AbortSignal.any === 'function') {
-        return AbortSignal.any([a, b]);
-    }
+function combineSignals(a: AbortSignal, b: AbortSignal): { signal: AbortSignal; dispose: () => void } {
     const controller = new AbortController();
-    if (a.aborted) return (controller.abort(a.reason), controller.signal);
-    if (b.aborted) return (controller.abort(b.reason), controller.signal);
-    // Standard polyfill shape: when EITHER input fires, remove the listener
-    // registered on the OTHER input too. `{once:true}` alone leaks the
-    // sibling listener — for `_send()`, `a` is the transport-lifetime signal,
-    // so every request-scoped `b` that aborts would otherwise leave one
-    // listener + closure pinned on `a` for the life of the transport.
-    const cleanup = (): void => {
+    let disposed = false;
+    const dispose = (): void => {
+        if (disposed) return;
+        disposed = true;
         a.removeEventListener('abort', onA);
         b.removeEventListener('abort', onB);
     };
     function onA(): void {
-        cleanup();
+        dispose();
         controller.abort(a.reason);
     }
     function onB(): void {
-        cleanup();
+        dispose();
         controller.abort(b.reason);
     }
-    a.addEventListener('abort', onA, { once: true });
-    b.addEventListener('abort', onB, { once: true });
-    return controller.signal;
+    if (a.aborted) {
+        controller.abort(a.reason);
+    } else if (b.aborted) {
+        controller.abort(b.reason);
+    } else {
+        a.addEventListener('abort', onA, { once: true });
+        b.addEventListener('abort', onB, { once: true });
+    }
+    return { signal: controller.signal, dispose };
 }
 
 /**
@@ -581,6 +590,8 @@ export class StreamableHTTPClientTransport implements Transport {
         // onerror" gate.
         const isIntentionalAbort = (): boolean => this._abortController?.signal.aborted === true || requestSignal?.aborted === true;
 
+        let combined: { signal: AbortSignal; dispose: () => void } | undefined;
+        let handedOffToStream = false;
         try {
             // Try to open an initial SSE stream with GET to listen for server messages
             // This is optional according to the spec - server may not support it
@@ -595,10 +606,9 @@ export class StreamableHTTPClientTransport implements Transport {
             }
 
             const transportSignal = this._abortController?.signal;
-            const signal =
-                requestSignal !== undefined && transportSignal !== undefined
-                    ? anySignal(transportSignal, requestSignal)
-                    : (requestSignal ?? transportSignal);
+            combined =
+                requestSignal !== undefined && transportSignal !== undefined ? combineSignals(transportSignal, requestSignal) : undefined;
+            const signal = combined?.signal ?? requestSignal ?? transportSignal;
             const response = await this._redirects(this._fetch ?? fetch)(this._url, {
                 ...this._requestInit,
                 method: 'GET',
@@ -683,12 +693,19 @@ export class StreamableHTTPClientTransport implements Transport {
                 });
             }
 
-            this._handleSseStream(response.body, options, true);
+            // The combined signal must stay live for the SSE stream's
+            // lifetime; `_handleSseStream` disposes it when the stream ends.
+            handedOffToStream = true;
+            this._handleSseStream(response.body, options, true, combined?.dispose);
         } catch (error) {
             if (!isIntentionalAbort()) {
                 this.onerror?.(error as Error);
             }
             throw error;
+        } finally {
+            if (!handedOffToStream) {
+                combined?.dispose();
+            }
         }
     }
 
@@ -760,12 +777,18 @@ export class StreamableHTTPClientTransport implements Transport {
         }
     }
 
-    private _handleSseStream(stream: ReadableStream<Uint8Array> | null, options: StartSSEOptions, isReconnectable: boolean): void {
+    private _handleSseStream(
+        stream: ReadableStream<Uint8Array> | null,
+        options: StartSSEOptions,
+        isReconnectable: boolean,
+        disposeSignal?: () => void
+    ): void {
         if (!stream) {
             // A null body on a per-request stream (or its GET resume) is the
             // same terminal non-resumable outcome as a 405 — fire the
             // stream-end callback so the caller can settle. No-op for
             // standalone-GET callers (they never pass `onRequestStreamEnd`).
+            disposeSignal?.();
             options.onRequestStreamEnd?.();
             return;
         }
@@ -897,6 +920,11 @@ export class StreamableHTTPClientTransport implements Transport {
                     // per-request stream is gone — notify the caller.
                     onRequestStreamEnd?.();
                 }
+            } finally {
+                // The stream is over (a scheduled reconnection builds its
+                // own combined signal), so remove this bridge's listeners
+                // from the transport/request signals.
+                disposeSignal?.();
             }
         };
         processStream();
@@ -1001,6 +1029,8 @@ export class StreamableHTTPClientTransport implements Transport {
         isAuthRetry: boolean,
         stepUpRetries = 0
     ): Promise<void> {
+        let combined: { signal: AbortSignal; dispose: () => void } | undefined;
+        let handedOffToStream = false;
         try {
             const { resumptionToken, onresumptiontoken } = options || {};
 
@@ -1048,10 +1078,11 @@ export class StreamableHTTPClientTransport implements Transport {
             // this POST and its SSE response stream without closing the
             // transport.
             const transportSignal = this._abortController?.signal;
-            const signal =
+            combined =
                 options?.requestSignal !== undefined && transportSignal !== undefined
-                    ? anySignal(transportSignal, options.requestSignal)
-                    : (options?.requestSignal ?? transportSignal);
+                    ? combineSignals(transportSignal, options.requestSignal)
+                    : undefined;
+            const signal = combined?.signal ?? options?.requestSignal ?? transportSignal;
             const init = {
                 ...this._requestInit,
                 method: 'POST',
@@ -1188,6 +1219,10 @@ export class StreamableHTTPClientTransport implements Transport {
                     // Handle SSE stream responses for requests
                     // We use the same handler as standalone streams, which now supports
                     // reconnection with the last event ID
+                    // The combined signal must stay live for the SSE
+                    // stream's lifetime; `_handleSseStream` disposes it
+                    // when the stream ends.
+                    handedOffToStream = true;
                     this._handleSseStream(
                         response.body,
                         {
@@ -1195,7 +1230,8 @@ export class StreamableHTTPClientTransport implements Transport {
                             requestSignal: options?.requestSignal,
                             onRequestStreamEnd: options?.onRequestStreamEnd
                         },
-                        false
+                        false,
+                        combined?.dispose
                     );
                 } else if (responseMediaType === 'application/json') {
                     // For non-streaming servers, we might get direct JSON responses
@@ -1228,6 +1264,10 @@ export class StreamableHTTPClientTransport implements Transport {
                 this.onerror?.(error as Error);
             }
             throw error;
+        } finally {
+            if (!handedOffToStream) {
+                combined?.dispose();
+            }
         }
     }
 
