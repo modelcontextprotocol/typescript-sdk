@@ -626,7 +626,7 @@ export class McpServer {
                 });
             }
 
-            // First check for exact resource match
+            // First check static resources
             const resource = this.findStaticResource(uri);
             if (resource) {
                 if (!resource.enabled) {
