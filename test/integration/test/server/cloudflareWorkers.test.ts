@@ -3,20 +3,28 @@
  *
  * Verifies the MCP server package works in Cloudflare Workers
  * WITHOUT nodejs_compat, using runtime shims for cross-platform compatibility.
+ * It also checks that `ctx.waitUntil(events.settled())` keeps a webhook retry
+ * running after the response, which workerd cancels without it.
  */
 
 import type { ChildProcess } from 'node:child_process';
 import { execSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import type { Server as HttpServer } from 'node:http';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import path from 'node:path';
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import type { VerifiedWebhookRequest } from '@modelcontextprotocol/client/ext/events';
+import { generateWebhookSecret, verifyWebhookRequest } from '@modelcontextprotocol/client/ext/events';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { listenOnRandomPort } from '@modelcontextprotocol/test-helpers';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as z from 'zod/v4';
 
 const READINESS_TIMEOUT_MS = 60_000;
 const READINESS_POLL_INTERVAL_MS = 100;
@@ -253,8 +261,78 @@ async function waitForMcpReady(proc: ChildProcess, port: number): Promise<void> 
     );
 }
 
+/** One POST the webhook receiver answered: what it held, its `webhook-id`, the event's `n`, the status sent and when it arrived. */
+interface WebhookPost {
+    kind: VerifiedWebhookRequest['kind'];
+    webhookId: string | undefined;
+    n: number | undefined;
+    status: number;
+    at: number;
+}
+
+interface WebhookReceiver {
+    origin: string;
+    /** Secrets of subscribes still waiting for their id. */
+    pending: Set<string>;
+    posts: WebhookPost[];
+    close(): Promise<void>;
+}
+
+/**
+ * A webhook receiver on loopback, apart from the subscriber, built on `verifyWebhookRequest`. It binds a subscription
+ * id to the pending secret its verification is signed with, then answers 503 to attempt 1 of each `webhook-id` and 200 after.
+ */
+async function startWebhookReceiver(): Promise<WebhookReceiver> {
+    const pending = new Set<string>();
+    const secretsById = new Map<string, string[]>();
+    const attempts = new Map<string, number>();
+    const posts: WebhookPost[] = [];
+    const answer = async (request: Request, at: number): Promise<Response> => {
+        const result = await verifyWebhookRequest(request, { forSubscription: id => secretsById.get(id), pending: () => pending });
+        if (result.kind === 'verification') {
+            pending.delete(result.secret);
+            secretsById.set(result.subscriptionId, [result.secret]);
+        }
+        if (result.kind === 'verification' || result.kind === 'rejected') {
+            posts.push({ kind: result.kind, webhookId: undefined, n: undefined, status: result.response.status, at });
+            return result.response;
+        }
+        const attempt = (attempts.get(result.webhookId) ?? 0) + 1;
+        attempts.set(result.webhookId, attempt);
+        const status = attempt === 1 ? 503 : 200;
+        const n = result.kind === 'event' ? (result.event.data as { n: number }).n : undefined;
+        posts.push({ kind: result.kind, webhookId: result.webhookId, n, status, at });
+        return new Response(null, { status });
+    };
+    const server: HttpServer = createServer(async (req, res) => {
+        const at = Date.now();
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const headers = Object.entries(req.headers).flatMap(([key, value]) =>
+            typeof value === 'string' ? [[key, value] as [string, string]] : []
+        );
+        const response = await answer(
+            new Request(`http://127.0.0.1${req.url}`, { method: req.method, headers, body: Buffer.concat(chunks) }),
+            at
+        );
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        res.end(Buffer.from(await response.arrayBuffer()));
+    });
+    const url = await listenOnRandomPort(server);
+    return {
+        origin: url.origin,
+        pending,
+        posts,
+        close: async () => {
+            server.closeAllConnections();
+            await new Promise(resolve => server.close(resolve));
+        }
+    };
+}
+
 describe('Cloudflare Workers compatibility (no nodejs_compat)', () => {
     let port = 0;
+    let receiver: WebhookReceiver | null = null;
     let cleanup: (() => Promise<void>) | null = null;
 
     beforeAll(async () => {
@@ -263,7 +341,7 @@ describe('Cloudflare Workers compatibility (no nodejs_compat)', () => {
         let orphanGuard: (() => void) | null = null;
 
         // Registered before anything can fail (including a vitest hook timeout, which skips
-        // the catch below but still runs afterAll): kill the process tree, then the temp dir.
+        // the catch below but still runs afterAll): kill the process tree, the receiver, then the temp dir.
         cleanup = async () => {
             if (orphanGuard) {
                 process.removeListener('exit', orphanGuard);
@@ -272,6 +350,7 @@ describe('Cloudflare Workers compatibility (no nodejs_compat)', () => {
             if (proc) {
                 await killWranglerTree(proc);
             }
+            await receiver?.close();
             try {
                 fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
             } catch {
@@ -308,12 +387,17 @@ describe('Cloudflare Workers compatibility (no nodejs_compat)', () => {
             };
             fs.writeFileSync(path.join(tempDir, 'wrangler.jsonc'), JSON.stringify(wranglerConfig, null, 2));
 
+            // The webhook receiver runs before the worker source is written, which trusts its origin.
+            receiver = await startWebhookReceiver();
+
             // Write server source. `/skills` also serves a skills catalog, loaded once at module scope
             // and attached to each per-request server (the shape the server guide recommends for
             // Workers); `/runtime` reports the globals the skills extension feature-detects; `/events`
             // reports the id of an events extension built at module scope with webhook delivery on.
+            // `/events-mcp` serves a second events extension, `delivery`, whose webhooks go to the
+            // receiver; `/emit?n=<n>` emits a `note` to it, and `&wait=1` passes `settled()` to `waitUntil`.
             const serverSource = `
-import { McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { EventsExtension } from '@modelcontextprotocol/server/ext/events';
 import { memorySkillFiles, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 import { z } from 'zod';
@@ -325,6 +409,24 @@ const events = new EventsExtension({
     getPrincipal: () => null
 });
 events.registerEvent('release.published', { emitOnly: true, payloadSchema: z.object({ tag: z.string() }) });
+
+// Sends with fetch: nodeWebhookSender needs Node's DNS module, which Workers lack.
+const delivery = new EventsExtension({
+    webhookTtlMs: 60000,
+    getPrincipal: () => 'tenant',
+    trustedOrigins: [${JSON.stringify(receiver.origin)}],
+    webhookRetryDelaysMs: [100],
+    webhookSender: async ({ url, headers, body, signal }) => {
+        try {
+            const response = await fetch(url, { method: 'POST', headers, body, signal });
+            return { status: response.status, body: await response.text() };
+        } catch {
+            return { error: 'connection_refused' };
+        }
+    }
+});
+const note = delivery.registerEvent('note', { emitOnly: true, payloadSchema: z.object({ n: z.number() }) });
+const eventsHandler = createMcpHandler(() => new McpServer({ name: 'events-server', version: '1.0.0' }, { extensions: [delivery] }));
 
 // A stateless transport serves one request: connect a new pair for each.
 async function connectPair(withSkills) {
@@ -344,13 +446,21 @@ async function connectPair(withSkills) {
 }
 
 export default {
-    fetch: async (request) => {
-        const { pathname } = new URL(request.url);
+    fetch: async (request, env, ctx) => {
+        const { pathname, searchParams } = new URL(request.url);
         if (pathname === '/runtime') {
             return new Response(JSON.stringify({ weakRef: typeof WeakRef }), { headers: { 'content-type': 'application/json' } });
         }
         if (pathname === '/events') {
             return new Response(JSON.stringify({ id: events.id }), { headers: { 'content-type': 'application/json' } });
+        }
+        if (pathname === '/events-mcp') {
+            return eventsHandler.fetch(request);
+        }
+        if (pathname === '/emit') {
+            await note.emit({ data: { n: Number(searchParams.get('n')) } });
+            if (searchParams.get('wait') === '1') ctx.waitUntil(delivery.settled());
+            return new Response(null, { status: 202 });
         }
         const transport = await connectPair(pathname === '/skills');
         return transport.handleRequest(request);
@@ -435,4 +545,55 @@ export default {
         const response = await fetch(`http://127.0.0.1:${port}/events`);
         expect(await response.json()).toEqual({ id: 'io.modelcontextprotocol/events' });
     }, 30_000);
+
+    // workerd cancels a request's timers once its response is sent, unless `ctx.waitUntil` holds the request open.
+    describe('webhook retries after the response', () => {
+        const Loose = z.looseObject({});
+        const postsOf = (n: number) => receiver!.posts.filter(post => post.n === n);
+
+        // Sends one raw Events request to the worker from a new client, so each call is a separate request.
+        async function eventsRequest(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+            const client = new Client({ name: 'events-client', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
+            await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/events-mcp`)));
+            try {
+                return await client.request({ method, params }, Loose);
+            } finally {
+                await client.close();
+            }
+        }
+
+        // Subscribes `note` for webhook delivery to `url`, with a secret the receiver holds as pending.
+        async function subscribeNote(url: string): Promise<void> {
+            const secret = generateWebhookSecret();
+            receiver!.pending.add(secret);
+            await eventsRequest('events/subscribe', { name: 'note', delivery: { mode: 'webhook', url, secret } });
+        }
+
+        // Runs first: the next case leaves an attempt in flight, which the engine recovers only after 60 s.
+        it('with ctx.waitUntil(events.settled()), the retry runs after the response', async () => {
+            const url = `${receiver!.origin}/hooks/wait`;
+            await subscribeNote(url);
+            const response = await fetch(`http://127.0.0.1:${port}/emit?n=2&wait=1`);
+            const respondedAt = Date.now();
+            expect(response.status).toBe(202);
+            await vi.waitFor(() => expect(postsOf(2)).toHaveLength(2), { timeout: 5000 });
+            const [first, second] = postsOf(2) as [WebhookPost, WebhookPost];
+            expect(second.webhookId).toBe(first.webhookId);
+            expect([first.status, second.status]).toEqual([503, 200]);
+            expect(second.at - first.at).toBeGreaterThanOrEqual(100);
+            expect(second.at).toBeGreaterThanOrEqual(respondedAt);
+
+            // An unsubscribe in a later request than the subscribe.
+            await expect(eventsRequest('events/unsubscribe', { name: 'note', delivery: { url } })).resolves.toBeDefined();
+        }, 30_000);
+
+        it('without waitUntil, a webhook retry scheduled after the response never runs', async () => {
+            await subscribeNote(`${receiver!.origin}/hooks/no-wait`);
+            const response = await fetch(`http://127.0.0.1:${port}/emit?n=1`);
+            expect(response.status).toBe(202);
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            // workerd lets the first attempt out, as it starts before the response is sent; nothing after the response runs, so no retry follows.
+            expect(postsOf(1).map(post => post.status)).toEqual([503]);
+        }, 30_000);
+    });
 });
