@@ -516,6 +516,28 @@ describe('endpoint verification', () => {
         expect(engine.remembered).toEqual({ failed: 2, hosts: 2, hostFailures: 2, principalsHeld: 0, principalFailures: 2 });
     });
 
+    it('releases a host slot held by a verification that never answers', async () => {
+        let hang = true;
+        const { engine, requests, until } = setup(request => (hang ? new Promise<never>(() => {}) : echo(request)));
+        const first = engine.verify('u', HOOK_URL, SECRET, 'sub_1').catch((error: unknown) => error);
+        await until(1);
+        hang = false;
+        const second = engine.verify('v', HOOK_URL, SECRET, 'sub_2');
+        await settle();
+        expect(requests).toHaveLength(1);
+
+        // The request that sent it ended; past 60 s the next use fails it as a timeout and hands the host's slot on.
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(engine.busy).toBe(false);
+        expect(await first).toMatchObject({ code: -32_027, data: { reason: 'timeout' } });
+        expect(requests[0]!.signal.aborted).toBe(true);
+        await second;
+        expect(requests).toHaveLength(2);
+        expect(engine.remembered).toMatchObject({ failed: 1, hostFailures: 1, principalsHeld: 0, principalFailures: 1 });
+        await expect(engine.verify('u', HOOK_URL, SECRET, 'sub_3')).rejects.toMatchObject({ data: { reason: 'timeout' } });
+        expect(requests).toHaveLength(2);
+    });
+
     it('fails verification when a 404 echoes the challenge', async () => {
         const { engine } = setup(request => ({ status: 404, body: JSON.stringify({ challenge: bodyOf(request).challenge }) }));
         await expect(engine.verify('u', HOOK_URL, SECRET, ID)).rejects.toMatchObject({ data: { reason: 'challenge_failed' } });

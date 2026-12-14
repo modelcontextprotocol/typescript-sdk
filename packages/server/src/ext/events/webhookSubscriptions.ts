@@ -116,8 +116,8 @@ interface Pass {
     readonly entry: RegisteredEvent;
     readonly emits: Emitted[];
     dropped: boolean;
-    // When it started; recovery gives up on it once it has run longer than STRANDED_AFTER_MS (`stranded`, so its late steps deliver nothing) and `release` lets the type's next pass go.
-    startedAt?: number;
+    // When it started, last listed a record or last handed the engine a delivery; recovery gives up on it after STRANDED_AFTER_MS without either (`stranded`, so its late steps deliver nothing), and `release` lets the type's next pass go.
+    progressAt?: number;
     stranded: boolean;
     readonly release: () => void;
 }
@@ -298,7 +298,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
                 () => {
                     if (this.#pending.get(name) === started) this.#pending.delete(name);
                     if (this.#failedPasses.delete(name)) started.dropped = true;
-                    started.startedAt = Date.now();
+                    started.progressAt = Date.now();
                     this.#running.set(name, started);
                     return this.#deliverPass(started).finally(() => {
                         if (this.#running.get(name) === started) this.#running.delete(name);
@@ -732,17 +732,19 @@ export class WebhookSubscriptions implements SubscriptionSource {
         return makeContext({ name: record.name, subscriptionId: record.id, principal: record.principal, mode: 'webhook', signal });
     }
 
-    // Lets the type's next pass go past one that has run longer than STRANDED_AFTER_MS, as Cloudflare Workers drop a finished request's I/O and timers unsettled; that pass failed for good. At most once a second.
+    // Lets the type's next pass go past one that made no progress for more than STRANDED_AFTER_MS, as Cloudflare Workers drop a finished request's I/O and timers unsettled; that pass failed for good. At most once a second.
     #recover(): void {
         const now = Date.now();
         if (!recoveryDue(this.#recoveredAt, now)) return;
         this.#recoveredAt = now;
         for (const [name, pass] of this.#running) {
-            if (now - pass.startedAt! <= STRANDED_AFTER_MS) continue;
+            if (now - pass.progressAt! <= STRANDED_AFTER_MS) continue;
             this.#running.delete(name);
             pass.stranded = true;
             this.#failedPasses.add(name);
-            this.#deps.report(new Error(`webhook fan-out of '${name}': gave up on a pass that ran longer than ${STRANDED_AFTER_MS} ms`));
+            this.#deps.report(
+                new Error(`webhook fan-out of '${name}': gave up on a pass that made no progress for ${STRANDED_AFTER_MS} ms`)
+            );
             pass.release();
         }
     }
@@ -754,6 +756,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
             try {
                 for await (const record of this.#deps.store.listByName(pass.entry.name)) {
                     if (pass.stranded) return;
+                    pass.progressAt = Date.now();
                     if (reached.has(record.id)) continue;
                     reached.add(record.id);
                     if (isExpired(record)) {
@@ -791,6 +794,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
             // A skipped event moves the watermark past it once nothing before it is pending, so the refresh cursor follows the buffer; it starts no state for an id this process does not track.
             if (occurrence === undefined) this.#engine.advance(record.id, cursor);
             else this.#engine.deliver(record, occurrence, cursor, previous);
+            pass.progressAt = Date.now();
         }
     }
 

@@ -234,6 +234,18 @@ class FailingStore extends InMemoryWebhookSubscriptionStore {
     }
 }
 
+// A store whose listings wait `pace` ms before each record they yield, as a slow remote store does.
+class SlowStore extends InMemoryWebhookSubscriptionStore {
+    pace = 0;
+
+    override async *listByName(name: string): AsyncIterable<WebhookSubscriptionRecord> {
+        for await (const record of super.listByName(name)) {
+            if (this.pace > 0) await new Promise(resolve => setTimeout(resolve, this.pace));
+            yield record;
+        }
+    }
+}
+
 // A store that keeps each record as JSON, as a store on a shared database does.
 class JsonStore implements WebhookSubscriptionStore {
     readonly #records = new Map<string, string>();
@@ -3511,6 +3523,119 @@ describe('work that outlives its request', () => {
         await vi.advanceTimersByTimeAsync(2000);
         await events.settled();
         expect(post.deliveries().map(request => bodyOf(request).eventId)).toEqual(['slow', 'retried', 'retried']);
+    });
+
+    it('keeps a slow pass that is still making progress', async () => {
+        const store = new SlowStore();
+        const onerror = vi.fn();
+        const { events, post } = replica({ webhookStore: store, onerror });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        const alice = client(events);
+        for (const url of [HOOK, OTHER_HOOK, 'https://third.example.com/hook']) subscribed(await alice.subscribe({ url }));
+        // The listing yields one record every 30 s.
+        store.pace = 30_000;
+        await handle.emit({ eventId: 'evt', data: { n: 1 } });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await post.until(5);
+
+        // 75 s after the pass started, but 15 s after its last record, a use leaves it alone.
+        await vi.advanceTimersByTimeAsync(15_000);
+        const done = events.settled();
+        await settle();
+        await vi.advanceTimersByTimeAsync(15_000);
+        await done;
+        expect(post.deliveries().map(request => bodyOf(request).eventId)).toEqual(['evt', 'evt', 'evt']);
+        expect(onerror).not.toHaveBeenCalled();
+    });
+
+    it('recovers a hand-off whose queue call never settles', async () => {
+        const onerror = vi.fn();
+        const { events, post } = replica({
+            webhookRetryDelaysMs: [100],
+            // The request that called the queue ended before the call settled.
+            webhookRetryQueue: () => new Promise<never>(() => {}),
+            onerror,
+            respond: refusing(1)
+        });
+        const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ eventId: 'evt_1', data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        await vi.advanceTimersByTimeAsync(61_000);
+
+        // The next use treats the call as rejected: reported, then redelivered from this process after its 100 ms wait.
+        const done = events.settled();
+        await settle();
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ message: expect.stringMatching(/: the webhookRetryQueue call for event evt_1 did not settle/) })
+        );
+        await vi.advanceTimersByTimeAsync(100);
+        await post.until(3);
+        await done;
+        const [first, second] = post.deliveries();
+        expect([second!.headers['webhook-id'], second!.body]).toEqual([first!.headers['webhook-id'], first!.body]);
+    });
+
+    it('re-runs a fallback redelivery whose timer was dropped', async () => {
+        const onerror = vi.fn();
+        const refusal = new Error('queue unavailable');
+        const { events, post } = replica({
+            webhookRetryDelaysMs: [100],
+            webhookRetryQueue: () => Promise.reject(refusal),
+            onerror,
+            respond: refusing(1)
+        });
+        const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(refusal);
+        // The runtime dropped the fallback's timer with the request that set it; the next use comes 2 s after it was due.
+        dropTimers();
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(post.deliveries()).toHaveLength(1);
+
+        const done = events.settled();
+        await post.until(3);
+        await done;
+        const [first, second] = post.deliveries();
+        expect([second!.headers['webhook-id'], second!.body]).toEqual([first!.headers['webhook-id'], first!.body]);
+        expect(onerror).toHaveBeenCalledOnce();
+    });
+
+    it('gives up on a fallback redelivery whose POST never answers', async () => {
+        const onerror = vi.fn();
+        let attempts = 0;
+        const respond: Respond = request => {
+            if (isVerification(request)) return echo()(request);
+            attempts += 1;
+            // The first attempt is refused; the redelivery this process makes is dropped with the request that sent it.
+            return attempts === 1 ? { status: 503, body: '' } : new Promise<never>(() => {});
+        };
+        const { events, post } = replica({
+            webhookRetryDelaysMs: [100],
+            webhookRetryQueue: () => Promise.reject(new Error('queue unavailable')),
+            onerror,
+            respond
+        });
+        const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ eventId: 'evt_1', data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        await vi.advanceTimersByTimeAsync(100);
+        await post.until(3);
+        await vi.advanceTimersByTimeAsync(61_000);
+
+        // The next use counts it as a timed-out attempt; no wait is left, so the event is abandoned and settled() resolves.
+        await events.settled();
+        expect(post.requests[2]!.signal.aborted).toBe(true);
+        expect(onerror.mock.calls.map(([error]) => (error as Error).message)).toEqual([
+            'queue unavailable',
+            expect.stringMatching(/: abandoned event evt_1 after 2 failed attempts$/)
+        ]);
     });
 });
 

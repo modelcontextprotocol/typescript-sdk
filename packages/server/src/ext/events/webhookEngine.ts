@@ -119,10 +119,17 @@ interface Control {
     readonly resolve: (outcome: WebhookSendOutcome | undefined) => void;
 }
 
-// A hand-off under way: a call to the host's queue, or a `redelivery` this process makes itself after the timer of its wait.
+// A hand-off of `redelivery` under way: a call to the host's queue, or an attempt this process makes itself after the timer of its wait.
 interface HandOff {
-    readonly redelivery?: WebhookRedelivery;
+    readonly redelivery: WebhookRedelivery;
+    // The queue call: when it was made, and how recovery stops waiting for it.
+    call?: { readonly startedAt: number; readonly giveUp: () => void };
+    // The wait: its timer and when that is due.
     timer?: ReturnType<typeof setTimeout>;
+    dueAt?: number;
+    // The attempt: when it started, and the controller of its POST.
+    startedAt?: number;
+    controller?: AbortController;
 }
 
 // One subscription's events abandoned since the last report and the latest of them, when that report went out, and the timer of the next.
@@ -194,11 +201,21 @@ interface Tracked {
     drained: Array<() => void>;
 }
 
-// One `principal\0url` handshake in flight: the subscribes waiting for it, and the abort that pulls it from the host's queue once all of them were cancelled.
+// One `principal\0url` handshake in flight: the subscribes waiting for it, and `fail`, which settles it at once. No signal is kept, as its callers may come in different Cloudflare Workers requests.
 interface Handshake {
     readonly done: Promise<void>;
-    readonly abandoned: AbortController;
+    readonly fail: (error: unknown) => void;
     callers: number;
+    // Set once every subscribe waiting for it was cancelled, with the last one's reason.
+    abandoned?: { readonly reason: unknown };
+    // While it waits for the host's slot: takes it out of the queue at once.
+    leave?: () => void;
+}
+
+// A verification POST in flight: when it started, and how recovery gives up on it.
+interface Verifying {
+    readonly startedAt: number;
+    readonly giveUp: () => void;
 }
 
 // One destination host's verification POSTs: the principal whose verification holds the slot, the verifications waiting for it (oldest first) with their principals, and the send times of the last window, oldest first.
@@ -371,6 +388,7 @@ export class WebhookEngine {
     readonly #principalFailures = new Map<string, number[]>();
     // The controllers of the verification and redelivery sends in flight; clear() aborts them and starts a new set, which tells a send that it outlived the clear.
     #lifetime = new Set<AbortController>();
+    readonly #verifying = new Set<Verifying>();
     // When this engine started, or clear() started it again as a restart would; a reading of 0 waits for the first use, as deployed Cloudflare Workers read 0 from the clock at module scope.
     #startedAt: number | undefined;
     // When stranded work was last looked for.
@@ -601,6 +619,7 @@ export class WebhookEngine {
         this.#hostFailures.clear();
         this.#principalHeld.clear();
         this.#principalFailures.clear();
+        this.#verifying.clear();
         for (const controller of this.#lifetime) abortQuietly(controller);
         this.#lifetime = new Set();
         this.#startedAt = this.#now() || undefined;
@@ -618,7 +637,7 @@ export class WebhookEngine {
         return (this.#startedAt ??= this.#now());
     }
 
-    // Gives up on work the runtime dropped unsettled, at most once per RECOVER_EVERY_MS: an attempt unanswered for more than STRANDED_AFTER_MS fails as a timeout, and a retry more than OVERDUE_MS late goes now.
+    // Gives up on work the runtime dropped unsettled, at most once per RECOVER_EVERY_MS: an attempt, verification or queue call unanswered for more than STRANDED_AFTER_MS fails as a timeout, and a wait more than OVERDUE_MS late ends now.
     #recover(): void {
         const now = this.#now();
         if (!recoveryDue(this.#recoveredAt, now)) return;
@@ -654,6 +673,36 @@ export class WebhookEngine {
                 this.#sendControl(control);
             }
         }
+        for (const fallbacks of this.#fallbacks.values()) {
+            // Redelivering one takes it out of the list, so this walks a copy.
+            const waiting = [...fallbacks.waiting];
+            for (const handOff of waiting) {
+                if (now - handOff.dueAt! <= OVERDUE_MS) continue;
+                clearTimeout(handOff.timer);
+                this.#redeliverNow(fallbacks, handOff);
+            }
+        }
+        for (const handOff of this.#handOffs) {
+            const { call, startedAt, redelivery } = handOff;
+            if (call !== undefined && now - call.startedAt > STRANDED_AFTER_MS) {
+                // As a rejected hand-off: reported, then redelivered from this process; the call's late settle is ignored.
+                this.#endHandOff(handOff);
+                this.#onerror(
+                    new Error(
+                        `webhook subscription ${redelivery.subscriptionId}: the webhookRetryQueue call for event ${eventIdOf(redelivery.body)} did not settle within ${STRANDED_AFTER_MS} ms`
+                    )
+                );
+                this.#redeliverLater(redelivery);
+                call.giveUp();
+            } else if (startedAt !== undefined && now - startedAt > STRANDED_AFTER_MS) {
+                // As an attempt that timed out: handed off again while a wait is left; its late answer is ignored.
+                abortQuietly(handOff.controller);
+                if (handOff.controller !== undefined) this.#lifetime.delete(handOff.controller);
+                this.#endHandOff(handOff);
+                void this.#redeliverAgain(redelivery);
+            }
+        }
+        for (const verifying of this.#verifying) if (now - verifying.startedAt > STRANDED_AFTER_MS) verifying.giveUp();
     }
 
     // The promise the next #notify() resolves.
@@ -684,41 +733,88 @@ export class WebhookEngine {
         subscriptionId: string,
         signal: AbortSignal | undefined
     ): Promise<void> {
-        let handshake = this.#handshakes.get(key);
-        if (handshake === undefined) {
-            const abandoned = new AbortController();
-            const done = this.#handshake(principal, key, url, secret, subscriptionId, abandoned.signal).finally(() => {
-                if (this.#handshakes.get(key)?.done === done) this.#handshakes.delete(key);
-            });
-            handshake = { done, abandoned, callers: 0 };
-            this.#handshakes.set(key, handshake);
-        }
+        const handshake = this.#handshakes.get(key) ?? this.#startHandshake(principal, key, url, secret, subscriptionId);
         handshake.callers += 1;
+        let cancelled: { readonly reason: unknown } | undefined;
         try {
-            await untilAborted(handshake.done, signal);
+            await new Promise<void>((resolve, reject) => {
+                handshake.done.then(resolve, reject);
+                if (signal === undefined) return;
+                // The signal is touched here and by its abort event, in this request only: the handshake may settle in another Cloudflare Workers request, so the listener is never removed.
+                const leave = (): void => {
+                    cancelled = { reason: signal.reason };
+                    reject(signal.reason);
+                };
+                if (signal.aborted) leave();
+                else signal.addEventListener('abort', leave, { once: true });
+            });
         } finally {
             handshake.callers -= 1;
-            if (handshake.callers === 0 && signal?.aborted === true) abortQuietly(handshake.abandoned, signal.reason);
+            if (handshake.callers === 0 && cancelled !== undefined) {
+                handshake.abandoned = cancelled;
+                handshake.leave?.();
+            }
         }
     }
 
-    // One verification POST, unless a failure of the pair is still remembered, the host, the principal's places (at any hosts) or its failures (at the host or anywhere) are at their limit, or every subscribe waiting for it was cancelled while it queued.
+    // A new handshake for the pair, which forgets itself once it settles.
+    #startHandshake(principal: string, key: string, url: string, secret: string, subscriptionId: string): Handshake {
+        let settle!: { readonly resolve: () => void; readonly reject: (error: unknown) => void };
+        const done = new Promise<void>((resolve, reject) => (settle = { resolve, reject }));
+        const handshake: Handshake = { done, fail: settle.reject, callers: 0 };
+        const forget = (): void => {
+            if (this.#handshakes.get(key) === handshake) this.#handshakes.delete(key);
+        };
+        done.then(forget, forget);
+        this.#handshakes.set(key, handshake);
+        this.#handshake(principal, key, url, secret, subscriptionId, handshake).then(settle.resolve, settle.reject);
+        return handshake;
+    }
+
+    // One verification POST, unless a failure of the pair is still remembered, the host, the principal's places (at any hosts) or its failures (at the host or anywhere) are at their limit, or every subscribe waiting for it was cancelled while it queued. Recovery fails it as a timeout once it has had no answer for more than STRANDED_AFTER_MS.
     async #handshake(
         principal: string,
         key: string,
         url: string,
         secret: string,
         subscriptionId: string,
-        abandoned: AbortSignal
+        handshake: Handshake
     ): Promise<void> {
         const failed = this.#failed.get(key);
         if (failed !== undefined && this.#now() < failed.until) throw verificationError(failed.reason);
         this.#failed.delete(key);
         const hostKey = hostKeyOf(principal, url);
-        const host = await this.#claimHost(principal, hostKey, url, abandoned);
+        const host = await this.#claimHost(principal, hostKey, url, handshake);
         const lifetime = this.#lifetime;
         const controller = new AbortController();
         lifetime.add(controller);
+        let ended = false;
+        // Ends the POST once, answered or given up on: a failure is remembered and counted unless clear() cut the send, and the host's slot and the principal's place are freed.
+        const end = (reason: DeliveryErrorCategory | undefined): boolean => {
+            if (ended) return false;
+            ended = true;
+            this.#verifying.delete(verifying);
+            lifetime.delete(controller);
+            if (reason !== undefined && lifetime === this.#lifetime) {
+                const now = this.#now();
+                remember(this.#failed, key, { reason, until: now + FAILED_VERIFICATION_MS }, held => held.until <= this.#now());
+                noteFailure(this.#hostFailures, hostKey, now);
+                noteFailure(this.#principalFailures, principal, now);
+            }
+            this.#releaseHost(host);
+            this.#hold(principal, -1);
+            return true;
+        };
+        const verifying: Verifying = {
+            startedAt: this.#now(),
+            giveUp: () => {
+                abortQuietly(controller);
+                if (end('timeout')) handshake.fail(verificationError('timeout'));
+            }
+        };
+        this.#verifying.add(verifying);
+        let reason: DeliveryErrorCategory | undefined;
+        let answered = false;
         try {
             const challenge = challengeNonce();
             const body = JSON.stringify({ type: 'verification', challenge });
@@ -731,30 +827,20 @@ export class WebhookEngine {
                 controller.signal
             ).catch((error: unknown): WebhookSendOutcome => {
                 // A sender, or signing, that rejects is reported and fails the verification as a refused connection.
-                this.#onerror(toError(error));
+                if (!ended) this.#onerror(toError(error));
                 return { error: 'connection_refused' };
             });
-            let reason: DeliveryErrorCategory | undefined;
             if ('error' in outcome) reason = outcome.error;
             else if (!echoes(outcome, challenge)) reason = 'challenge_failed';
-            if (reason === undefined) return;
-            // A send that clear() cut leaves nothing behind.
-            if (lifetime === this.#lifetime) {
-                const now = this.#now();
-                remember(this.#failed, key, { reason, until: now + FAILED_VERIFICATION_MS }, held => held.until <= this.#now());
-                noteFailure(this.#hostFailures, hostKey, now);
-                noteFailure(this.#principalFailures, principal, now);
-            }
-            throw verificationError(reason);
         } finally {
-            lifetime.delete(controller);
-            this.#releaseHost(host);
-            this.#hold(principal, -1);
+            answered = end(reason);
         }
+        // An answer after recovery gave up on the POST changes nothing: the handshake already failed as a timeout.
+        if (answered && reason !== undefined) throw verificationError(reason);
     }
 
-    // Waits for the host's one verification slot, leaving the queue when `abandoned` aborts, then counts the POST; throws `resourceExhausted` with a retry hint when the wait or the window is full, the principal already holds its places (at any hosts), or its verifications failed too often at the host or anywhere. The place it takes is held until the slot is released.
-    async #claimHost(principal: string, hostKey: string, url: string, abandoned: AbortSignal): Promise<HostVerifications> {
+    // Waits for the host's one verification slot, leaving the queue once every subscribe waiting for the handshake was cancelled, then counts the POST; throws `resourceExhausted` with a retry hint when the wait or the window is full, the principal already holds its places (at any hosts), or its verifications failed too often at the host or anywhere. The place it takes is held until the slot is released.
+    async #claimHost(principal: string, hostKey: string, url: string, handshake: Handshake): Promise<HostVerifications> {
         const name = new URL(url).hostname.toLowerCase();
         const host = this.#hosts.get(name) ?? { holder: undefined, waiting: [], sent: [] };
         const windowStart = this.#now() - VERIFICATION_WINDOW_MS;
@@ -769,11 +855,11 @@ export class WebhookEngine {
             if (host.holder === undefined) {
                 host.holder = principal;
             } else {
-                await this.#waitTurn(host, principal, abandoned);
+                await this.#waitTurn(host, principal, handshake);
                 // Handed the slot just as it was abandoned: pass it on without a POST.
-                if (abandoned.aborted) {
+                if (handshake.abandoned !== undefined) {
                     this.#releaseHost(host);
-                    throw abandoned.reason;
+                    throw handshake.abandoned.reason;
                 }
             }
             const now = this.#now();
@@ -809,27 +895,26 @@ export class WebhookEngine {
         else this.#principalHeld.delete(principal);
     }
 
-    // Resolves holding the slot, which #releaseHost hands over; rejects at once, out of the queue, when `abandoned` aborts.
-    #waitTurn(host: HostVerifications, principal: string, abandoned: AbortSignal): Promise<void> {
+    // Resolves holding the slot, which #releaseHost hands over; rejects at once, out of the queue, once every subscribe waiting for the handshake was cancelled.
+    #waitTurn(host: HostVerifications, principal: string, handshake: Handshake): Promise<void> {
         return new Promise<void>((resolve, reject) => {
-            const leave = (): void => {
-                const index = host.waiting.indexOf(waiter);
-                if (index !== -1) host.waiting.splice(index, 1);
-                reject(abandoned.reason);
-            };
             const waiter = {
                 principal,
                 resolve: () => {
-                    abandoned.removeEventListener('abort', leave);
+                    handshake.leave = undefined;
                     resolve();
                 },
                 reject: (error: unknown) => {
-                    abandoned.removeEventListener('abort', leave);
+                    handshake.leave = undefined;
                     reject(error);
                 }
             };
+            handshake.leave = () => {
+                const index = host.waiting.indexOf(waiter);
+                if (index !== -1) host.waiting.splice(index, 1);
+                waiter.reject(handshake.abandoned!.reason);
+            };
             host.waiting.push(waiter);
-            abandoned.addEventListener('abort', leave, { once: true });
         });
     }
 
@@ -997,7 +1082,7 @@ export class WebhookEngine {
         if (fallbacks !== undefined && fallback !== undefined) {
             clearTimeout(fallback.timer);
             this.#endHandOff(fallback);
-            this.#report(fallbacks, eventIdOf(fallback.redelivery!.body), PAST_THE_CAP);
+            this.#report(fallbacks, eventIdOf(fallback.redelivery.body), PAST_THE_CAP);
             return;
         }
         // No redelivery waits here, so the messages alone are past the cap.
@@ -1166,19 +1251,21 @@ export class WebhookEngine {
         this.#queue(tracked, message);
     }
 
-    // Hands `redelivery` to the host's queue, resolving once the call settles; without a queue, or once it rejects or throws (reported), this process redelivers it after its delay. Each counts as busy until it ends.
+    // Hands `redelivery` to the host's queue, resolving once the call settles; without a queue, or once it rejects or throws (reported), this process redelivers it after its delay. Each counts as busy until it ends; recovery stops waiting for a call unsettled for more than STRANDED_AFTER_MS.
     async #handOff(redelivery: WebhookRedelivery): Promise<void> {
         const queue = this.#retryQueue;
         if (queue === undefined) {
             this.#redeliverLater(redelivery);
             return;
         }
-        const handOff: HandOff = {};
+        let giveUp!: () => void;
+        const gaveUp = new Promise<void>(resolve => (giveUp = resolve));
+        const handOff: HandOff = { redelivery, call: { startedAt: this.#now(), giveUp } };
         this.#handOffs.add(handOff);
         try {
-            await queue(redelivery);
+            await Promise.race([queue(redelivery), gaveUp]);
         } catch (error) {
-            // A queue call that clear() outlived leaves nothing behind.
+            // A queue call that clear() or recovery stopped waiting for leaves nothing behind.
             if (!this.#handOffs.has(handOff)) return;
             this.#onerror(toError(error));
             this.#redeliverLater(redelivery);
@@ -1187,23 +1274,28 @@ export class WebhookEngine {
         }
     }
 
-    // Redelivers from this process once `delayMs` has passed, held under the subscription's cap while it waits; a failure there is reported.
+    // Redelivers from this process once `delayMs` has passed, held under the subscription's cap while it waits.
     #redeliverLater(redelivery: WebhookRedelivery): void {
         const id = redelivery.subscriptionId;
         const fallbacks = this.#fallbacks.get(id) ?? { id, abandoned: 0, waiting: [] };
         this.#fallbacks.set(id, fallbacks);
-        const handOff: HandOff = { redelivery };
+        const handOff: HandOff = { redelivery, dueAt: this.#now() + redelivery.delayMs };
         this.#handOffs.add(handOff);
         fallbacks.waiting.push(handOff);
-        const attempt = (): void => {
-            fallbacks.waiting.splice(fallbacks.waiting.indexOf(handOff), 1);
-            this.#forgetFallbacks(id);
-            void this.#redeliver(redelivery)
-                .catch((error: unknown) => this.#onerror(toError(error)))
-                .finally(() => this.#endHandOff(handOff));
-        };
-        handOff.timer = unref(setTimeout(attempt, redelivery.delayMs));
+        handOff.timer = unref(setTimeout(() => this.#redeliverNow(fallbacks, handOff), redelivery.delayMs));
         this.#cap(id);
+    }
+
+    // Makes the attempt of a redelivery whose wait is over, busy until it ends; a failure there is reported, unless recovery gave up on it first.
+    #redeliverNow(fallbacks: Fallbacks, handOff: HandOff): void {
+        fallbacks.waiting.splice(fallbacks.waiting.indexOf(handOff), 1);
+        this.#forgetFallbacks(fallbacks.id);
+        handOff.startedAt = this.#now();
+        void this.#redeliver(handOff.redelivery, handOff)
+            .catch((error: unknown) => {
+                if (this.#handOffs.has(handOff)) this.#onerror(toError(error));
+            })
+            .finally(() => this.#endHandOff(handOff));
     }
 
     #endHandOff(handOff: HandOff): void {
@@ -1216,20 +1308,22 @@ export class WebhookEngine {
         if (fallbacks?.waiting.length === 0 && fallbacks.report === undefined) this.#fallbacks.delete(id);
     }
 
-    // A record gone, expired or created again since the hand-off drops the redelivery; a retryable outcome hands it off again while a delay is left, and is abandoned after the last.
-    async #redeliver(redelivery: WebhookRedelivery): Promise<void> {
-        const { subscriptionId, createdAt, webhookId, body, attempts } = redelivery;
+    // A record gone, expired or created again since the hand-off drops the redelivery; a retryable outcome hands it off again while a delay is left, and is abandoned after the last. `handOff` is the attempt's own when this process makes it after its wait.
+    async #redeliver(redelivery: WebhookRedelivery, handOff?: HandOff): Promise<void> {
+        const { subscriptionId, createdAt, webhookId, body } = redelivery;
         const lifetime = this.#lifetime;
+        // Neither clear() nor recovery gave up on it.
+        const wanted = (): boolean => lifetime === this.#lifetime && (handOff === undefined || this.#handOffs.has(handOff));
         const record = await this.#store.get(subscriptionId);
-        if (lifetime !== this.#lifetime || record === undefined || record.expiresAt <= this.#now() || record.createdAt !== createdAt)
-            return;
+        if (!wanted() || record === undefined || record.expiresAt <= this.#now() || record.createdAt !== createdAt) return;
         const controller = new AbortController();
         lifetime.add(controller);
+        if (handOff !== undefined) handOff.controller = controller;
         const outcome = await this.#post(record.url, record.id, this.#secretsOf(record), webhookId, body, controller.signal).finally(() =>
             lifetime.delete(controller)
         );
-        // A send that clear() cut leaves nothing behind.
-        if (lifetime !== this.#lifetime) return;
+        // A send that clear() cut, or that recovery gave up on, leaves nothing behind.
+        if (!wanted()) return;
         if (!isRetryable(outcome)) {
             if ('status' in outcome && outcome.status === 413) {
                 this.#onerror(
@@ -1240,6 +1334,12 @@ export class WebhookEngine {
             }
             return;
         }
+        await this.#redeliverAgain(redelivery);
+    }
+
+    // After a failed attempt, hands the redelivery off again while a delay is left; after the last it is abandoned and reported.
+    async #redeliverAgain(redelivery: WebhookRedelivery): Promise<void> {
+        const { subscriptionId, createdAt, webhookId, body, attempts } = redelivery;
         const delayMs = this.#retryDelaysMs[attempts];
         if (delayMs === undefined) {
             this.#onerror(

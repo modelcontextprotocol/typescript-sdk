@@ -275,9 +275,9 @@ export type WebhookSendOutcome = { status: number; body: string } | { error: 'co
 /**
  * Sends webhook POSTs. Webhook delivery is on only when one is configured.
  * It sends the request as given, follows no redirects, and gives up after its
- * own timeout with `{ error: 'timeout' }`. An event POST or `gap` or
- * `terminated` body with no answer more than 60 seconds after its attempt
- * started counts as a `timeout` the next time webhook delivery is used: its
+ * own timeout with `{ error: 'timeout' }`. A POST with no answer more than 60
+ * seconds after its attempt started, other than the one a `redeliver()` call
+ * waits for, counts as a `timeout` the next time webhook delivery is used: its
  * `signal` aborts and a late answer is ignored. It should resolve rather than
  * reject; an event delivery whose sender rejects is reported to `onerror` and
  * retried, and an endpoint verification whose sender rejects is reported to
@@ -388,8 +388,9 @@ export interface EventsOptions {
      * waiting in this process, so a host whose processes do not live through the wait (serverless functions) keeps long
      * retry windows: send the redelivery to an SQS queue with a delay, or to a scheduler, and pass it to `redeliver()`,
      * on any server that shares the webhook store, once `delayMs` has passed. The redelivery carries the event body but
-     * no secret. A call that rejects or throws is reported to `onerror`, and this process makes the attempt itself after
-     * `delayMs`; `settled()` waits for the call, and for that attempt. Event types with replay keep their retries in
+     * no secret. A call that rejects or throws, or that has not settled 60 seconds after it was made (by the next time
+     * webhook delivery is used), is reported to `onerror`, and this process makes the attempt itself after `delayMs`;
+     * `settled()` waits for the call, and for that attempt. Event types with replay keep their retries in
      * this process, as do `gap` and `terminated` bodies.
      *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
