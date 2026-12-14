@@ -259,7 +259,7 @@ export interface WebhookSendRequest {
     body: string;
     /** The URL's origin is in `trustedOrigins`, so the `https` and private-address rules do not apply. */
     trusted: boolean;
-    /** Aborts when the SDK stops delivering to the subscription. */
+    /** Made for this POST alone; aborts when the SDK stops delivering to the subscription or stops waiting for this answer. */
     signal: AbortSignal;
 }
 
@@ -275,10 +275,13 @@ export type WebhookSendOutcome = { status: number; body: string } | { error: 'co
 /**
  * Sends webhook POSTs. Webhook delivery is on only when one is configured.
  * It sends the request as given, follows no redirects, and gives up after its
- * own timeout with `{ error: 'timeout' }`: the SDK waits as long as it takes.
- * It should resolve rather than reject; an event delivery whose sender rejects
- * is reported to `onerror` and retried, and an endpoint verification whose
- * sender rejects is reported to `onerror` and fails as `connection_refused`.
+ * own timeout with `{ error: 'timeout' }`. An event POST or `gap` or
+ * `terminated` body with no answer more than 60 seconds after its attempt
+ * started counts as a `timeout` the next time webhook delivery is used: its
+ * `signal` aborts and a late answer is ignored. It should resolve rather than
+ * reject; an event delivery whose sender rejects is reported to `onerror` and
+ * retried, and an endpoint verification whose sender rejects is reported to
+ * `onerror` and fails as `connection_refused`.
  *
  * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
  *

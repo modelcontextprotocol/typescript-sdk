@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { CLIENT_INFO_META_KEY } from '@modelcontextprotocol/core-internal';
 import { generateWebhookSecret, parseWebhookSecret, verifyWebhookSignature } from '@modelcontextprotocol/core-internal/ext/events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as z from 'zod/v4';
 
 import type {
@@ -134,6 +134,13 @@ function verifies(request: WebhookSendRequest, secret: string): Promise<boolean>
 
 // Lets queued work act on answers already received, without moving the clock.
 const settle = (): Promise<unknown> => vi.advanceTimersByTimeAsync(0);
+
+// Drops every timer without firing it, as Cloudflare Workers do once the request that set them ends; vi.clearAllTimers() also sets the clock back to its start, so the time is kept.
+function dropTimers(): void {
+    const now = Date.now();
+    vi.clearAllTimers();
+    vi.setSystemTime(now);
+}
 
 const REVOKED = { code: -32_024, message: 'Forbidden', data: { reason: 'Access revoked' } };
 
@@ -2432,20 +2439,20 @@ describe('check-kind webhook subscriptions', () => {
             .mockReturnValueOnce({ events: [{ eventId: 'evt_2', data: { n: 2 } }], cursor: 'c2' })
             .mockReturnValueOnce({ events: [], cursor: 'c3' })
             .mockReturnValue({ events: [], cursor: 'c4' });
-        const { events, post } = replica({ checkIntervalMs: 100_000, respond });
+        const { events, post } = replica({ checkIntervalMs: 30_000, respond });
         events.registerEvent('t', { payloadSchema: P, check });
         const alice = client(events);
         const refreshCursor = async () => subscribed(await alice.subscribe({ name: 't' })).cursor;
         expect(await refreshCursor()).toBe('c0');
 
         // A quiet batch whose upstream cursor moved.
-        await vi.advanceTimersByTimeAsync(100_000);
+        await vi.advanceTimersByTimeAsync(30_000);
         expect(await refreshCursor()).toBe('c1');
 
-        // evt_2 waits for its answer, so the next quiet batch leaves the watermark behind it.
-        await vi.advanceTimersByTimeAsync(100_000);
+        // evt_2 waits for its answer, under the 60 s after which a POST counts as timed out, so the next quiet batch leaves the watermark behind it.
+        await vi.advanceTimersByTimeAsync(30_000);
         await post.until(2);
-        await vi.advanceTimersByTimeAsync(100_000);
+        await vi.advanceTimersByTimeAsync(30_000);
         expect(check).toHaveBeenCalledTimes(4);
         expect(await refreshCursor()).toBe('c1');
 
@@ -2453,7 +2460,7 @@ describe('check-kind webhook subscriptions', () => {
         acknowledge({ status: 200, body: '' });
         await settle();
         expect(await refreshCursor()).toBe('c3');
-        await vi.advanceTimersByTimeAsync(100_000);
+        await vi.advanceTimersByTimeAsync(30_000);
         expect(await refreshCursor()).toBe('c4');
     });
 
@@ -3306,6 +3313,204 @@ describe('webhookRetryQueue and redeliver()', () => {
             await expect(events.redeliver(wrong as unknown as WebhookRedelivery)).rejects.toThrow(TypeError);
         }
         expect(post.requests).toEqual([]);
+    });
+});
+
+// Cloudflare Workers bind an AbortController to the request that made it, and drop a finished request's pending I/O and timers without settling them.
+describe('work that outlives its request', () => {
+    // Echoes a verification challenge, answers the first `refusals` event POSTs with 503 and the rest with 200.
+    function refusing(refusals: number): Respond {
+        let refused = 0;
+        return echo(() => (refused++ < refusals ? { status: 503, body: '' } : { status: 200, body: '' }));
+    }
+
+    it('hands each send a signal made when the attempt starts', async () => {
+        const sent: Array<{ readonly signal: AbortSignal; readonly aborted: boolean }> = [];
+        const { events, post } = replica({
+            respond: request => {
+                sent.push({ signal: request.signal, aborted: request.signal.aborted });
+                return echo()(request);
+            }
+        });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await handle.emit({ data: { n: 2 } });
+        await post.until(3);
+        await settle();
+
+        expect(sent.map(({ aborted }) => aborted)).toEqual([false, false, false]);
+        expect(new Set(sent.map(({ signal }) => signal)).size).toBe(3);
+    });
+
+    it("ending a subscription does not throw when an attempt's controller cannot be aborted", async () => {
+        const answers: Array<(outcome: WebhookSendOutcome) => void> = [];
+        const onerror = vi.fn();
+        const { events, post } = replica({
+            onerror,
+            respond: request => (isVerification(request) ? echo()(request) : new Promise(resolve => answers.push(resolve)))
+        });
+        let hookSignal: AbortSignal | undefined;
+        const handle = events.registerEvent('e', {
+            emitOnly: true,
+            payloadSchema: P,
+            onSubscribe: ctx => {
+                hookSignal = ctx.signal;
+            }
+        });
+        const alice = client(events);
+        subscribed(await alice.subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        // The unsubscribe comes in a later request, where the POST's controller and the hooks' one throw as Cloudflare Workers make them.
+        const foreign = new Set([post.requests[1]!.signal, hookSignal]);
+        const abort = AbortController.prototype.abort;
+        let thrown = 0;
+        const spy = vi.spyOn(AbortController.prototype, 'abort').mockImplementation(function (this: AbortController, reason?: unknown) {
+            if (!foreign.has(this.signal)) return abort.call(this, reason);
+            thrown += 1;
+            throw new Error('Cannot perform I/O on behalf of a different request');
+        });
+        onTestFinished(() => spy.mockRestore());
+
+        resultOf(await alice.unsubscribe());
+        expect(thrown).toBe(2);
+        answers[0]!({ status: 503, body: '' });
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(post.deliveries()).toHaveLength(1);
+        expect(onerror).not.toHaveBeenCalled();
+    });
+
+    it('recovers a POST whose answer never comes', async () => {
+        let attempts = 0;
+        const respond: Respond = request => {
+            if (isVerification(request)) return echo()(request);
+            attempts += 1;
+            return attempts === 1 ? new Promise<never>(() => {}) : { status: 200, body: '' };
+        };
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        const alice = client(events);
+        subscribed(await alice.subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        // The request that sent the POST ended: the runtime dropped the POST and the request's timers.
+        dropTimers();
+        await vi.advanceTimersByTimeAsync(61_000);
+
+        // The next use counts the first attempt as timed out, which frees its slot for the retry 100 ms later.
+        let resolved = false;
+        const done = events.settled().then(() => {
+            resolved = true;
+        });
+        await settle();
+        expect(resolved).toBe(false);
+        expect(post.requests[1]!.signal.aborted).toBe(true);
+        expect(subscribed(await alice.subscribe()).deliveryStatus).toMatchObject({ lastError: 'timeout' });
+        await vi.advanceTimersByTimeAsync(100);
+        await post.until(3);
+        await done;
+        const [first, second] = post.deliveries();
+        expect(second!.headers['webhook-id']).toBe(first!.headers['webhook-id']);
+        expect(subscribed(await alice.subscribe()).deliveryStatus).toMatchObject({ lastError: null });
+    });
+
+    it('re-queues a retry whose timer never fired', async () => {
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], respond: refusing(1) });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        // The runtime dropped the retry timer with the request that set it; the next use comes 2 s after it was due.
+        dropTimers();
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(post.deliveries()).toHaveLength(1);
+
+        const done = events.settled();
+        await post.until(3);
+        await done;
+        const [first, second] = post.deliveries();
+        expect(second!.headers['webhook-id']).toBe(first!.headers['webhook-id']);
+    });
+
+    it('re-queues a retry more than 1 s late once, and its own timer does not send it again', async () => {
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], respond: refusing(1) });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        // The clock moves 2.1 s while the retry timer does not fire, as in a blocked event loop.
+        vi.setSystemTime(Date.now() + 2100);
+
+        await events.settled();
+        expect(post.deliveries()).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(post.deliveries()).toHaveLength(2);
+    });
+
+    it('drops a fan-out pass stranded on a store read, and the next pass reports a gap', async () => {
+        const store = new GatedStore();
+        const onerror = vi.fn();
+        const { events, post } = replica({ webhookStore: store, onerror });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        const alice = client(events);
+        const { cursor: start } = subscribed(await alice.subscribe());
+        // The runtime dropped the first pass's store read with the request that made it.
+        const listing = store.hold('listByName');
+        await handle.emit({ eventId: 'lost', data: { n: 1 } });
+        await listing.reached;
+        await vi.advanceTimersByTimeAsync(61_000);
+
+        await handle.emit({ eventId: 'next', data: { n: 2 } });
+        await post.until(3);
+        await events.settled();
+        const sent = post.deliveries().map(request => bodyOf(request));
+        expect(sent.map(body => body.eventId ?? body.type)).toEqual(['next', 'gap']);
+        const after = subscribed(await alice.subscribe({ cursor: start }));
+        expect(after.truncated).toBe(false);
+        expect(sent[1]).toEqual({ type: 'gap', cursor: after.cursor });
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ message: expect.stringMatching(/^webhook fan-out of 'e': /) })
+        );
+
+        // Its late completion delivers nothing.
+        listing.release();
+        await events.settled();
+        expect(post.deliveries()).toHaveLength(2);
+    });
+
+    it('does not touch work that is merely slow', async () => {
+        const held: Array<(outcome: WebhookSendOutcome) => void> = [];
+        const refused = refusing(1);
+        const respond: Respond = request =>
+            bodyOf(request).eventId === 'slow' ? new Promise(resolve => held.push(resolve)) : refused(request);
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        const alice = client(events);
+        subscribed(await alice.subscribe());
+
+        // A POST answered at 59 s, after a use just before, is not retried.
+        await handle.emit({ eventId: 'slow', data: { n: 1 } });
+        await post.until(2);
+        await vi.advanceTimersByTimeAsync(59_000);
+        expect(subscribed(await alice.subscribe()).deliveryStatus).toMatchObject({ lastError: null });
+        held[0]!({ status: 200, body: '' });
+        await events.settled();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await events.settled();
+        expect(post.deliveries()).toHaveLength(1);
+
+        // A retry whose timer fires on time goes once, whatever use comes after.
+        await handle.emit({ eventId: 'retried', data: { n: 2 } });
+        await post.until(3);
+        await settle();
+        await vi.advanceTimersByTimeAsync(100);
+        await post.until(4);
+        await vi.advanceTimersByTimeAsync(2000);
+        await events.settled();
+        expect(post.deliveries().map(request => bodyOf(request).eventId)).toEqual(['slow', 'retried', 'retried']);
     });
 });
 

@@ -45,6 +45,12 @@ const MAX_REMEMBERED = 10_000;
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 // After a failed store read, the record of an unwatched subscription is read again this much later.
 const SWEEP_RETRY_MS = 60_000;
+// Work with no answer for longer than this since it started was dropped unsettled, as Cloudflare Workers drop a finished request's I/O and timers; nodeWebhookSender gives up after 5 s.
+export const STRANDED_AFTER_MS = 60_000;
+// A retry whose timer is later than this was dropped with it.
+const OVERDUE_MS = 1000;
+// Stranded work is looked for at the next use, at most this often: on Cloudflare Workers no timer outlives the request that set it.
+const RECOVER_EVERY_MS = 1000;
 
 const encoder = new TextEncoder();
 
@@ -66,6 +72,19 @@ export interface WebhookEngineOptions {
 // Where a message is: waiting for a slot, holding one while an attempt is in flight, waiting for its retry, parked while delivery is suspended, or acknowledged, abandoned or handed off.
 type Place = 'waiting' | 'running' | 'retrying' | 'parked' | 'done';
 
+// The record an event POST was signed with and the body it carried.
+interface Sent {
+    readonly record: WebhookSubscriptionRecord;
+    readonly body: string;
+}
+
+// One attempt of a message, from when it took its slot: then the controller of its POST, made in the request that sends it, and what it sent.
+interface Attempt {
+    readonly startedAt: number;
+    controller?: AbortController;
+    sent?: Sent;
+}
+
 // One event POST to one subscription, under one webhook-id until it is acknowledged, abandoned or handed off.
 interface Message {
     readonly webhookId: string;
@@ -74,7 +93,11 @@ interface Message {
     readonly position: string | null;
     attempts: number;
     place: Place;
+    // The attempt that holds its slot.
+    attempt?: Attempt;
     retry?: ReturnType<typeof setTimeout>;
+    // When that retry is due.
+    dueAt?: number;
 }
 
 // One control body to one subscription, under one webhook-id until it is answered or abandoned; it never touches the watermark.
@@ -85,11 +108,14 @@ interface Control {
     body: () => WebhookControlBody;
     // A gap body: no attempt starts while one of the subscription's event POSTs is in flight.
     readonly idleOnly: boolean;
-    // Aborts its send in flight once it is stopped.
-    readonly ended: AbortController;
+    // The controller of its latest send, made in the request that sends it, which stopping the body aborts; and when that send started, while it awaits an answer.
+    controller?: AbortController;
+    sentAt?: number;
     attempts: number;
     last?: WebhookSendOutcome;
     retry?: ReturnType<typeof setTimeout>;
+    // When that retry is due.
+    dueAt?: number;
     readonly resolve: (outcome: WebhookSendOutcome | undefined) => void;
 }
 
@@ -123,8 +149,6 @@ interface MinuteCount {
 // What this process holds for one subscription it delivers to.
 interface Tracked {
     readonly id: string;
-    // Aborts the subscription's sends in flight once it is forgotten.
-    readonly ended: AbortController;
     // Every event at or before this position is acknowledged or abandoned.
     watermark: string | null;
     // Messages not yet acknowledged, abandoned or handed off, in position order.
@@ -294,6 +318,20 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undef
     });
 }
 
+// Aborts `controller`; Cloudflare Workers throw for one made in another request, and what it served has ended either way.
+export function abortQuietly(controller: AbortController | undefined, reason?: unknown): void {
+    try {
+        controller?.abort(reason);
+    } catch {
+        // Its send's late answer, or its hook's work, is ignored once it ends.
+    }
+}
+
+// Whether stranded work is looked for again at `now`: at most once per RECOVER_EVERY_MS, and at once after the clock went back.
+export function recoveryDue(last: number | undefined, now: number): boolean {
+    return last === undefined || now < last || now - last >= RECOVER_EVERY_MS;
+}
+
 function verificationLimit(retryAfterMs: number): EventsError {
     return new EventsError('resourceExhausted', 'Too many webhook endpoint verifications', {
         limit: 'verification',
@@ -331,10 +369,12 @@ export class WebhookEngine {
     // By principal, across hosts: how many of its verifications wait for a host or are being sent (none is no entry), and when its verifications failed in the last window, oldest first.
     readonly #principalHeld = new Map<string, number>();
     readonly #principalFailures = new Map<string, number[]>();
-    // Aborts verification and redelivery sends in flight on clear(); made at first use, as Cloudflare Workers refuse it at module scope.
-    #lifetime: AbortController | undefined;
+    // The controllers of the verification and redelivery sends in flight; clear() aborts them and starts a new set, which tells a send that it outlived the clear.
+    #lifetime = new Set<AbortController>();
     // When this engine started, or clear() started it again as a restart would; a reading of 0 waits for the first use, as deployed Cloudflare Workers read 0 from the clock at module scope.
     #startedAt: number | undefined;
+    // When stranded work was last looked for.
+    #recoveredAt: number | undefined;
     // What settled() waits on: resolved by #notify() at each change, and made again by the next wait.
     #changed: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
 
@@ -379,8 +419,9 @@ export class WebhookEngine {
         return minutes;
     }
 
-    // Whether a message waits for a slot, holds one or waits out a retry, a control body is queued, or a hand-off is under way; parked messages do not count.
+    // Whether a message waits for a slot, holds one or waits out a retry, a control body is queued, or a hand-off is under way; parked messages do not count. Recovers stranded work first, so none keeps it true for good.
     get busy(): boolean {
+        this.#recover();
         if (this.#controls.size > 0 || this.#handOffs.size > 0) return true;
         for (const tracked of this.#tracked.values()) if (tracked.running + tracked.waiting.length + tracked.retrying > 0) return true;
         return false;
@@ -512,7 +553,10 @@ export class WebhookEngine {
     resume(id: string): void {
         this.#use();
         const tracked = this.#tracked.get(id);
-        if (tracked === undefined || tracked.active) return;
+        if (tracked !== undefined && !tracked.active) this.#resume(tracked);
+    }
+
+    #resume(tracked: Tracked): void {
         tracked.active = true;
         tracked.suspendedExpiresAt = undefined;
         tracked.window = [];
@@ -557,14 +601,59 @@ export class WebhookEngine {
         this.#hostFailures.clear();
         this.#principalHeld.clear();
         this.#principalFailures.clear();
-        this.#lifetime?.abort();
-        this.#lifetime = undefined;
+        for (const controller of this.#lifetime) abortQuietly(controller);
+        this.#lifetime = new Set();
         this.#startedAt = this.#now() || undefined;
+        this.#recoveredAt = undefined;
     }
 
-    // The start time, taken at the first use when the clock read 0 at construction or clear(); every public method calls it first, except clear() and the getters.
-    #use(): number {
+    // Every public method calls it first, except clear() and the getters: it takes the start time and recovers stranded work.
+    #use(): void {
+        this.#startTime();
+        this.#recover();
+    }
+
+    // The start time, taken at the first use when the clock read 0 at construction or clear().
+    #startTime(): number {
         return (this.#startedAt ??= this.#now());
+    }
+
+    // Gives up on work the runtime dropped unsettled, at most once per RECOVER_EVERY_MS: an attempt unanswered for more than STRANDED_AFTER_MS fails as a timeout, and a retry more than OVERDUE_MS late goes now.
+    #recover(): void {
+        const now = this.#now();
+        if (!recoveryDue(this.#recoveredAt, now)) return;
+        this.#recoveredAt = now;
+        for (const tracked of this.#tracked.values()) {
+            // Settling a message shifts the list, so this walks a copy.
+            const messages = [...tracked.pending];
+            for (const message of messages) {
+                // A report it made may have dropped the subscription.
+                if (!this.#isCurrent(tracked)) break;
+                const { attempt } = message;
+                if (message.place === 'running' && attempt !== undefined && now - attempt.startedAt > STRANDED_AFTER_MS) {
+                    // As a sender's timeout; the attempt stops being the message's, so its late answer is ignored.
+                    abortQuietly(attempt.controller);
+                    this.#observe(tracked, { error: 'timeout' });
+                    if (!tracked.active) tracked.suspendedExpiresAt ??= attempt.sent?.record.expiresAt;
+                    this.#retry(tracked, message, attempt.sent);
+                } else if (message.place === 'retrying' && now - message.dueAt! > OVERDUE_MS) {
+                    clearTimeout(message.retry);
+                    this.#retryDue(tracked, message);
+                }
+            }
+        }
+        for (const control of this.#controls) {
+            if (control.sentAt !== undefined && now - control.sentAt > STRANDED_AFTER_MS) {
+                // Its late answer is ignored, as the send is no longer the body's latest.
+                abortQuietly(control.controller);
+                control.controller = undefined;
+                control.last = { error: 'timeout' };
+                this.#retryControl(control);
+            } else if (control.dueAt !== undefined && now - control.dueAt > OVERDUE_MS) {
+                clearTimeout(control.retry);
+                this.#sendControl(control);
+            }
+        }
     }
 
     // The promise the next #notify() resolves.
@@ -609,7 +698,7 @@ export class WebhookEngine {
             await untilAborted(handshake.done, signal);
         } finally {
             handshake.callers -= 1;
-            if (handshake.callers === 0 && signal?.aborted === true) handshake.abandoned.abort(signal.reason);
+            if (handshake.callers === 0 && signal?.aborted === true) abortQuietly(handshake.abandoned, signal.reason);
         }
     }
 
@@ -627,24 +716,30 @@ export class WebhookEngine {
         this.#failed.delete(key);
         const hostKey = hostKeyOf(principal, url);
         const host = await this.#claimHost(principal, hostKey, url, abandoned);
-        this.#lifetime ??= new AbortController();
-        const { signal } = this.#lifetime;
+        const lifetime = this.#lifetime;
+        const controller = new AbortController();
+        lifetime.add(controller);
         try {
             const challenge = challengeNonce();
             const body = JSON.stringify({ type: 'verification', challenge });
-            const outcome = await this.#post(url, subscriptionId, [secret], generateWebhookId('verification'), body, signal).catch(
-                (error: unknown): WebhookSendOutcome => {
-                    // A sender, or signing, that rejects is reported and fails the verification as a refused connection.
-                    this.#onerror(toError(error));
-                    return { error: 'connection_refused' };
-                }
-            );
+            const outcome = await this.#post(
+                url,
+                subscriptionId,
+                [secret],
+                generateWebhookId('verification'),
+                body,
+                controller.signal
+            ).catch((error: unknown): WebhookSendOutcome => {
+                // A sender, or signing, that rejects is reported and fails the verification as a refused connection.
+                this.#onerror(toError(error));
+                return { error: 'connection_refused' };
+            });
             let reason: DeliveryErrorCategory | undefined;
             if ('error' in outcome) reason = outcome.error;
             else if (!echoes(outcome, challenge)) reason = 'challenge_failed';
             if (reason === undefined) return;
-            // A send that clear() aborted leaves nothing behind.
-            if (!signal.aborted) {
+            // A send that clear() cut leaves nothing behind.
+            if (lifetime === this.#lifetime) {
                 const now = this.#now();
                 remember(this.#failed, key, { reason, until: now + FAILED_VERIFICATION_MS }, held => held.until <= this.#now());
                 noteFailure(this.#hostFailures, hostKey, now);
@@ -652,6 +747,7 @@ export class WebhookEngine {
             }
             throw verificationError(reason);
         } finally {
+            lifetime.delete(controller);
             this.#releaseHost(host);
             this.#hold(principal, -1);
         }
@@ -747,7 +843,6 @@ export class WebhookEngine {
     #start(id: string, watermark: string | null): Tracked {
         const tracked: Tracked = {
             id,
-            ended: new AbortController(),
             watermark,
             pending: [],
             running: 0,
@@ -783,7 +878,7 @@ export class WebhookEngine {
             tracked.createdAt = record.createdAt;
             this.#sweepAt(tracked, record);
             // The process this one replaced, or the one beside it, may have held undelivered events.
-            if (record.createdAt < this.#use()) {
+            if (record.createdAt < this.#startTime()) {
                 this.#mark(tracked);
                 tracked.restart = tracked.marked;
             }
@@ -807,8 +902,10 @@ export class WebhookEngine {
         const tracked = this.#tracked.get(id);
         if (tracked === undefined) return;
         this.#tracked.delete(id);
-        tracked.ended.abort();
-        for (const message of tracked.pending) clearTimeout(message.retry);
+        for (const message of tracked.pending) {
+            clearTimeout(message.retry);
+            abortQuietly(message.attempt?.controller);
+        }
         clearTimeout(tracked.report);
         clearTimeout(tracked.sweep);
         // Gap attempts that waited on this state try again once the caller is done, unless forget() or clear() stopped them.
@@ -844,6 +941,11 @@ export class WebhookEngine {
         return this.#tracked.get(tracked.id) === tracked;
     }
 
+    // Whether `attempt` is still the message's: recovery, a drop or clear() may have given up on it, and its late answer is then ignored.
+    #owns(tracked: Tracked, message: Message, attempt: Attempt): boolean {
+        return this.#isCurrent(tracked) && message.attempt === attempt;
+    }
+
     // Runs the message's next attempt in a free slot, or queues it behind the messages waiting; a message that waits reads the record when it starts.
     #queue(tracked: Tracked, message: Message, record?: WebhookSubscriptionRecord): void {
         if (tracked.running < MAX_IN_FLIGHT_PER_SUBSCRIPTION) {
@@ -858,8 +960,10 @@ export class WebhookEngine {
     // Gives `message` a slot for one attempt.
     #begin(tracked: Tracked, message: Message, record?: WebhookSubscriptionRecord): void {
         message.place = 'running';
+        const attempt: Attempt = { startedAt: this.#now() };
+        message.attempt = attempt;
         tracked.running += 1;
-        this.#attempt(tracked, message, record);
+        this.#attempt(tracked, message, attempt, record);
     }
 
     // Starts the messages that waited longest while a slot is free.
@@ -875,6 +979,7 @@ export class WebhookEngine {
     #release(tracked: Tracked, message: Message, place: 'retrying' | 'parked' | 'done'): void {
         const held = message.place === 'running';
         message.place = place;
+        message.attempt = undefined;
         this.#notify();
         if (!held) return;
         tracked.running -= 1;
@@ -945,27 +1050,27 @@ export class WebhookEngine {
     }
 
     // Runs one attempt off the caller's path; an unexpected failure is reported and retried like a failed send.
-    #attempt(tracked: Tracked, message: Message, record?: WebhookSubscriptionRecord): void {
-        this.#try(tracked, message, record).catch((error: unknown) => {
-            if (!this.#isCurrent(tracked)) return;
+    #attempt(tracked: Tracked, message: Message, attempt: Attempt, record?: WebhookSubscriptionRecord): void {
+        this.#try(tracked, message, attempt, record).catch((error: unknown) => {
+            if (!this.#owns(tracked, message, attempt)) return;
             this.#onerror(toError(error));
             this.#retry(tracked, message);
         });
     }
 
-    async #try(tracked: Tracked, message: Message, supplied: WebhookSubscriptionRecord | undefined): Promise<void> {
+    async #try(tracked: Tracked, message: Message, attempt: Attempt, supplied: WebhookSubscriptionRecord | undefined): Promise<void> {
         message.attempts += 1;
         // A copy that looks expired may predate a refresh, so the store's record decides.
         const fresh = supplied !== undefined && supplied.expiresAt > this.#now() ? supplied : undefined;
         const record = fresh ?? (await this.#store.get(tracked.id));
-        if (!this.#isCurrent(tracked)) return;
+        if (!this.#owns(tracked, message, attempt)) return;
         // A record gone from the store, or expired, ends what this process holds for the subscription.
         if (record === undefined || record.expiresAt <= this.#now()) {
             this.forget(tracked.id);
             return;
         }
-        // A refresh served by another replica ends the suspension here too.
-        if (!tracked.active && record.expiresAt > tracked.suspendedExpiresAt!) this.resume(tracked.id);
+        // A refresh served by another replica ends the suspension here too; one that recovery began during a store read counts from this record.
+        if (!tracked.active && record.expiresAt > (tracked.suspendedExpiresAt ??= record.expiresAt)) this.#resume(tracked);
         if (!tracked.active) {
             // A parked message keeps this attempt for the resume.
             message.attempts -= 1;
@@ -985,12 +1090,22 @@ export class WebhookEngine {
             this.#mark(tracked);
             return;
         }
-        const outcome = await this.#post(record.url, record.id, this.#secretsOf(record), message.webhookId, body, tracked.ended.signal);
-        if (!this.#isCurrent(tracked)) return;
+        const sent: Sent = { record, body };
+        attempt.sent = sent;
+        attempt.controller = new AbortController();
+        const outcome = await this.#post(
+            record.url,
+            record.id,
+            this.#secretsOf(record),
+            message.webhookId,
+            body,
+            attempt.controller.signal
+        );
+        if (!this.#owns(tracked, message, attempt)) return;
         const retry = this.#observe(tracked, outcome);
         if (!tracked.active) tracked.suspendedExpiresAt ??= record.expiresAt;
         if (retry) {
-            this.#retry(tracked, message, { record, body });
+            this.#retry(tracked, message, sent);
             return;
         }
         this.#settle(tracked, message);
@@ -1012,7 +1127,7 @@ export class WebhookEngine {
         let covered = tracked.marked;
         const body = (): WebhookControlBody => {
             covered = tracked.marked;
-            return { type: 'gap', cursor: this.watermark(record.id) ?? fallback };
+            return { type: 'gap', cursor: this.#tracked.get(record.id)?.watermark ?? fallback };
         };
         tracked.signalling = true;
         void this.#queueControl(record, 'gap', body, true).then(outcome => {
@@ -1023,7 +1138,7 @@ export class WebhookEngine {
     }
 
     // Waits out the retry delay out of its slot, held under the cap, then queues the next attempt, or hands a POST `sent` without a position to the host's queue; after the last it abandons the message.
-    #retry(tracked: Tracked, message: Message, sent?: { readonly record: WebhookSubscriptionRecord; readonly body: string }): void {
+    #retry(tracked: Tracked, message: Message, sent?: Sent): void {
         const delay = this.#retryDelaysMs[message.attempts - 1];
         if (delay === undefined) {
             this.#abandon(tracked, message, `after ${message.attempts} failed attempts`);
@@ -1037,15 +1152,18 @@ export class WebhookEngine {
             void this.#handOff({ subscriptionId: record.id, createdAt: record.createdAt, webhookId, body, attempts, delayMs: delay });
             return;
         }
-        this.#release(tracked, message, 'retrying');
+        // The retry is set up before the slot is handed on, so recovery run from a callback meanwhile finds it whole.
         tracked.retrying += 1;
-        message.retry = unref(
-            setTimeout(() => {
-                tracked.retrying -= 1;
-                this.#queue(tracked, message);
-            }, delay)
-        );
+        message.dueAt = this.#now() + delay;
+        message.retry = unref(setTimeout(() => this.#retryDue(tracked, message), delay));
+        this.#release(tracked, message, 'retrying');
         this.#cap(tracked.id);
+    }
+
+    // Queues the next attempt of a message whose retry delay is over.
+    #retryDue(tracked: Tracked, message: Message): void {
+        tracked.retrying -= 1;
+        this.#queue(tracked, message);
     }
 
     // Hands `redelivery` to the host's queue, resolving once the call settles; without a queue, or once it rejects or throws (reported), this process redelivers it after its delay. Each counts as busy until it ends.
@@ -1101,13 +1219,17 @@ export class WebhookEngine {
     // A record gone, expired or created again since the hand-off drops the redelivery; a retryable outcome hands it off again while a delay is left, and is abandoned after the last.
     async #redeliver(redelivery: WebhookRedelivery): Promise<void> {
         const { subscriptionId, createdAt, webhookId, body, attempts } = redelivery;
-        this.#lifetime ??= new AbortController();
-        const { signal } = this.#lifetime;
+        const lifetime = this.#lifetime;
         const record = await this.#store.get(subscriptionId);
-        if (signal.aborted || record === undefined || record.expiresAt <= this.#now() || record.createdAt !== createdAt) return;
-        const outcome = await this.#post(record.url, record.id, this.#secretsOf(record), webhookId, body, signal);
-        // A send that clear() aborted leaves nothing behind.
-        if (signal.aborted) return;
+        if (lifetime !== this.#lifetime || record === undefined || record.expiresAt <= this.#now() || record.createdAt !== createdAt)
+            return;
+        const controller = new AbortController();
+        lifetime.add(controller);
+        const outcome = await this.#post(record.url, record.id, this.#secretsOf(record), webhookId, body, controller.signal).finally(() =>
+            lifetime.delete(controller)
+        );
+        // A send that clear() cut leaves nothing behind.
+        if (lifetime !== this.#lifetime) return;
         if (!isRetryable(outcome)) {
             if ('status' in outcome && outcome.status === 413) {
                 this.#onerror(
@@ -1207,7 +1329,6 @@ export class WebhookEngine {
                 webhookId: generateWebhookId(type),
                 body,
                 idleOnly,
-                ended: new AbortController(),
                 attempts: 0,
                 resolve
             };
@@ -1218,6 +1339,7 @@ export class WebhookEngine {
 
     // One attempt of a control body, once it may go; it is signed with the record it was queued with, and a body over the limit, or one JSON cannot carry, is not sent.
     #sendControl(control: Control): void {
+        control.dueAt = undefined;
         const { record } = control;
         const tracked = control.idleOnly ? this.#tracked.get(record.id) : undefined;
         if (tracked !== undefined && tracked.running > 0) {
@@ -1238,15 +1360,20 @@ export class WebhookEngine {
             return;
         }
         control.attempts += 1;
-        this.#post(record.url, record.id, this.#secretsOf(record), control.webhookId, text, control.ended.signal).then(
+        const controller = new AbortController();
+        control.controller = controller;
+        control.sentAt = this.#now();
+        // The answer for a body stopped meanwhile, or for a send recovery gave up on, is ignored.
+        const ignored = (): boolean => !this.#controls.has(control) || control.controller !== controller;
+        this.#post(record.url, record.id, this.#secretsOf(record), control.webhookId, text, controller.signal).then(
             outcome => {
-                if (!this.#controls.has(control)) return;
+                if (ignored()) return;
                 control.last = outcome;
                 if (isRetryable(outcome)) this.#retryControl(control);
                 else this.#endControl(control);
             },
             (error: unknown) => {
-                if (!this.#controls.has(control)) return;
+                if (ignored()) return;
                 this.#onerror(toError(error));
                 this.#retryControl(control);
             }
@@ -1278,14 +1405,20 @@ export class WebhookEngine {
         }
     }
 
+    // Its send is over, answered or given up on: the next attempt goes after the retry delay, or none is left.
     #retryControl(control: Control): void {
+        control.sentAt = undefined;
         const delay = this.#retryDelaysMs[control.attempts - 1];
-        if (delay === undefined) this.#endControl(control);
-        else control.retry = unref(setTimeout(() => this.#sendControl(control), delay));
+        if (delay === undefined) {
+            this.#endControl(control);
+            return;
+        }
+        control.dueAt = this.#now() + delay;
+        control.retry = unref(setTimeout(() => this.#sendControl(control), delay));
     }
 
     #stopControl(control: Control): void {
-        control.ended.abort();
+        abortQuietly(control.controller);
         this.#endControl(control);
     }
 

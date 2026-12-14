@@ -105,6 +105,13 @@ function setup(
 // Lets the engine act on answers already received, without moving the clock.
 const settle = (): Promise<unknown> => vi.advanceTimersByTimeAsync(0);
 
+// Drops every timer without firing it, as Cloudflare Workers do once the request that set them ends; vi.clearAllTimers() also sets the clock back to its start, so the time is kept.
+function dropTimers(): void {
+    const now = Date.now();
+    vi.clearAllTimers();
+    vi.setSystemTime(now);
+}
+
 function verifies(request: WebhookSendRequest, secret: string): Promise<boolean> {
     const headers = request.headers;
     return verifyWebhookSignature(
@@ -1631,6 +1638,32 @@ describe('control bodies', () => {
         expect(requests[0]!.signal.aborted).toBe(true);
         await vi.advanceTimersByTimeAsync(600_000);
         expect(requests).toHaveLength(1);
+    });
+
+    it('recovers a control body whose answer never comes, and one whose retry timer never fired', async () => {
+        let respond: Respond = () => new Promise<never>(() => {});
+        const { engine, record, requests, until } = setup(request => respond(request));
+        const outcome = engine.sendControl(record, { type: 'gap', cursor: 'p9' });
+        await until(1);
+        // The request that sent it ended: the runtime dropped the POST and the request's timers.
+        dropTimers();
+        await vi.advanceTimersByTimeAsync(61_000);
+        respond = () => ({ status: 503, body: '' });
+        expect(engine.busy).toBe(true);
+        expect(requests[0]!.signal.aborted).toBe(true);
+        await vi.advanceTimersByTimeAsync(5000);
+        await until(2);
+        await settle();
+
+        // The 503's retry timer is dropped too; the next use comes 2 s after it was due.
+        dropTimers();
+        await vi.advanceTimersByTimeAsync(32_000);
+        respond = () => ({ status: 200, body: '' });
+        expect(engine.busy).toBe(true);
+        await until(3);
+        expect(await outcome).toEqual({ status: 200, body: '' });
+        expect(new Set(requests.map(request => request.headers['webhook-id'])).size).toBe(1);
+        expect(engine.busy).toBe(false);
     });
 
     it('never sends a control body over 256 KiB', async () => {

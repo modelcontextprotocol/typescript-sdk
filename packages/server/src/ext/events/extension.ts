@@ -405,9 +405,11 @@ export class EventsExtension implements ServerExtension {
     /**
      * Waits for every webhook fan-out pass started so far to read the store, and for every event POST and `gap` or
      * `terminated` body to be acknowledged, refused (410 or 413) or abandoned after its last retry, or handed to
-     * `webhookRetryQueue` once that call settles, including work started while it waits. It does not wait for messages held while a subscription's delivery is suspended, `check`
-     * loops, expiry timers, push or poll. It rejects with the signal's reason once `signal` aborts, and resolves at once
-     * without webhook delivery.
+     * `webhookRetryQueue` once that call settles, including work started while it waits. A pass or POST still
+     * unfinished more than 60 seconds after it started, such as one the host dropped when the request that started it
+     * ended, counts as failed the next time webhook delivery is used. It does not wait for messages held while a
+     * subscription's delivery is suspended, `check` loops, expiry timers, push or poll. It rejects with the signal's
+     * reason once `signal` aborts, and resolves at once without webhook delivery.
      *
      * For hosts that freeze or end the process once a request is answered: `await` it after `emit()`, or pass it to
      * `waitUntil`.
