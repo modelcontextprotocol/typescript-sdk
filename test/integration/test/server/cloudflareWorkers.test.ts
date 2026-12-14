@@ -644,7 +644,7 @@ export default {
 
     const Loose = z.looseObject({});
 
-    // Sends one raw Events request to the worker's `route` from a new client, so each call is a separate request.
+    // Sends one raw Events request to the worker's `route`, from a new client.
     async function eventsRequest(route: string, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
         const client = new Client({ name: 'events-client', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
         await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}${route}`)));
@@ -662,7 +662,7 @@ export default {
         await eventsRequest(route, 'events/subscribe', { name, delivery: { mode: 'webhook', url, secret } });
     }
 
-    // workerd cancels a request's timers once its response is sent, unless `ctx.waitUntil` holds the request open.
+    // workerd drops a request's pending I/O and timers once its response is sent, unless `ctx.waitUntil` holds the request open.
     describe('webhook retries after the response', () => {
         const postsOf = (n: number) => receiver!.posts.filter(post => post.n === n);
         const subscribeNote = (url: string) => subscribeWebhook('/events-mcp', 'note', url);
@@ -688,8 +688,9 @@ export default {
             expect(second.at - first.at).toBeGreaterThanOrEqual(100);
             expect(second.at - respondedAt).toBeGreaterThanOrEqual(100);
 
-            // An unsubscribe in a later request than the subscribe.
-            await expect(eventsRequest('/events-mcp', 'events/unsubscribe', { name: 'note', delivery: { url } })).resolves.toBeDefined();
+            // An unsubscribe in a later request than the subscribe answers an empty result, apart from `_meta`.
+            const unsubscribed = await eventsRequest('/events-mcp', 'events/unsubscribe', { name: 'note', delivery: { url } });
+            expect(Object.keys(unsubscribed).filter(key => key !== '_meta')).toEqual([]);
         }, 30_000);
 
         it('without waitUntil, a webhook retry scheduled after the response never runs', async () => {
