@@ -277,11 +277,12 @@ export type WebhookSendOutcome = { status: number; body: string } | { error: 'co
  * It sends the request as given, follows no redirects, and gives up after its
  * own timeout with `{ error: 'timeout' }`. A POST with no answer more than 60
  * seconds after its attempt started, other than the one a `redeliver()` call
- * waits for, counts as a `timeout` the next time webhook delivery is used: its
- * `signal` aborts and a late answer is ignored. It should resolve rather than
- * reject; an event delivery whose sender rejects is reported to `onerror` and
- * retried, and an endpoint verification whose sender rejects is reported to
- * `onerror` and fails as `connection_refused`.
+ * waits for, counts as a `timeout` the next time webhook delivery is used (a
+ * waiting `settled()` looks once a second): its `signal` aborts and a late
+ * answer is ignored. It should resolve rather than reject; a sender that
+ * rejects is reported to `onerror` and its POST fails as `connection_refused`,
+ * so an event delivery is retried, or handed to `webhookRetryQueue`, as after
+ * any failed attempt, and an endpoint verification fails.
  *
  * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
  *
@@ -383,15 +384,22 @@ export interface EventsOptions {
     webhookRetryDelaysMs?: readonly number[];
     /**
      * Takes over the waits between the attempts of webhook event POSTs that have no position: those of an emit-only
-     * type with `replay: false`, or of a `check` type that returns `cursor: null`. When such a POST gets no answer or
-     * a status other than 2xx, 410 and 413, and a wait is left in `webhookRetryDelaysMs`, the SDK calls this instead of
-     * waiting in this process, so a host whose processes do not live through the wait (serverless functions) keeps long
-     * retry windows: send the redelivery to an SQS queue with a delay, or to a scheduler, and pass it to `redeliver()`,
-     * on any server that shares the webhook store, once `delayMs` has passed. The redelivery carries the event body but
-     * no secret. A call that rejects or throws, or that has not settled 60 seconds after it was made (by the next time
-     * webhook delivery is used), is reported to `onerror`, and this process makes the attempt itself after `delayMs`;
-     * `settled()` waits for the call, and for that attempt. Event types with replay keep their retries in
-     * this process, as do `gap` and `terminated` bodies.
+     * type with `replay: false`, or of a `check` type that returns `cursor: null`. When such a POST fails (no answer, a
+     * sender that rejects, or a status other than 2xx, 410 and 413), and a wait is left in `webhookRetryDelaysMs`, the
+     * SDK calls this instead of waiting in this process, so a host whose processes do not live through the wait
+     * (serverless functions) keeps long retry windows: send the redelivery to an SQS queue with a delay, or to a
+     * scheduler, and pass it to `redeliver()`, on any server that shares the webhook store, once `delayMs` has passed.
+     * While the subscription's delivery is suspended the POST stays in this process and waits for a refresh; the
+     * redeliveries already queued are not paused, as suspension is per process.
+     *
+     * The redelivery carries the event body but no secret: whoever can write to the queue can have the server sign and
+     * send a body to the subscriber, so protect the queue as you protect the webhook store.
+     *
+     * A call that rejects or throws, or that has not settled 60 seconds after it was made (by the next time webhook
+     * delivery is used), is reported to `onerror`, and this process makes the attempt itself after `delayMs`;
+     * `settled()` waits for the call, and for that attempt. A call given up on may still have reached the queue, so
+     * the POST can then be attempted twice under one `webhook-id`. Event types with replay keep their retries in this
+     * process, as do `gap` and `terminated` bodies.
      *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
      *

@@ -42,7 +42,7 @@ import type {
 } from './types';
 import type { SubscriptionRequest } from './validation';
 import { assertRequestLength, SubscriptionValidator } from './validation';
-import { DEFAULT_RETRY_DELAYS_MS, untilAborted } from './webhookEngine';
+import { DEFAULT_RETRY_DELAYS_MS, MAX_BODY_BYTES, untilAborted } from './webhookEngine';
 import { WebhookSubscriptions } from './webhookSubscriptions';
 
 // The live subscriptions of one delivery mode, which `remove()`, a schema change and `terminate()` end.
@@ -100,6 +100,23 @@ function assertRetryDelays(value: unknown): void {
     if (!valid) throw new TypeError(`webhookRetryDelaysMs must be an array of whole numbers from 1 to ${MAX_RETRY_DELAY_MS}`);
 }
 
+// Whether `body` is an event body the engine could have sent: at most MAX_BODY_BYTES, and a JSON object with a string eventId.
+function isEventBody(body: string): boolean {
+    if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) return false;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(body);
+    } catch {
+        return false;
+    }
+    return (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        typeof (parsed as { eventId?: unknown }).eventId === 'string'
+    );
+}
+
 // A redelivery as webhookRetryQueue was given it, which a host's queue may have kept as JSON.
 function assertRedelivery(value: unknown): asserts value is WebhookRedelivery {
     const redelivery = value as Partial<Record<keyof WebhookRedelivery, unknown>> | null;
@@ -117,6 +134,9 @@ function assertRedelivery(value: unknown): asserts value is WebhookRedelivery {
         throw new TypeError(
             'a redelivery has a string subscriptionId, webhookId and body, a number createdAt and delayMs, and attempts a whole number from 1'
         );
+    }
+    if (!isEventBody(redelivery.body as string)) {
+        throw new TypeError(`a redelivery body is a JSON object with a string eventId, of at most ${MAX_BODY_BYTES} bytes`);
     }
 }
 
@@ -404,17 +424,17 @@ export class EventsExtension implements ServerExtension {
     }
 
     /**
-     * Waits for every webhook fan-out pass started so far to read the store, and for every event POST and `gap` or
-     * `terminated` body to be acknowledged, refused (410 or 413) or abandoned after its last retry, or handed to
-     * `webhookRetryQueue` once that call settles, including work started while it waits. A POST or `webhookRetryQueue`
-     * call unanswered more than 60 seconds after it started, or a pass that has listed no record and delivered nothing
-     * for more than 60 seconds, such as one the host dropped when the request that started it ended, counts as failed
-     * the next time webhook delivery is used. It does not wait for messages held while a
-     * subscription's delivery is suspended, `check` loops, expiry timers, push or poll. It rejects with the signal's
-     * reason once `signal` aborts, and resolves at once without webhook delivery.
+     * Waits for every webhook fan-out pass, and every replay of a new emit-only subscription, started so far to run,
+     * and for every event POST and `gap` or `terminated` body to be acknowledged, refused (410 or 413) or abandoned after
+     * its last retry, or handed to `webhookRetryQueue` once that call settles, including work started while it waits.
+     * A POST or `webhookRetryQueue` call unanswered more than 60 seconds after it started, or a pass or replay that has
+     * made no progress for more than 60 seconds, such as one the host dropped when the request that started it ended,
+     * counts as failed the next time webhook delivery is used; a waiting `settled()` looks once a second. It does not
+     * wait for messages held while a subscription's delivery is suspended, `check` loops, expiry timers, push or poll.
+     * It rejects with the signal's reason once `signal` aborts, and resolves at once without webhook delivery.
      *
      * For hosts that freeze or end the process once a request is answered: `await` it after `emit()`, or pass it to
-     * `waitUntil`.
+     * `waitUntil` with a `signal` that ends it within the host's time limit.
      *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
      *
@@ -434,11 +454,17 @@ export class EventsExtension implements ServerExtension {
      * grace window). A 2xx or 410 ends it; a 413 is reported to `onerror`. After any other failure it hands the
      * redelivery back with one more attempt and the next wait in `webhookRetryDelaysMs`, to this server's
      * `webhookRetryQueue` (resolving once that call settles), or, without one, attempts it again in this process
-     * after the wait; once no wait is left the event is abandoned and reported to `onerror`. It leaves the delivery
-     * status, suspension and refresh cursor to the process that delivers the subscription's events.
+     * after the wait; once no wait is left the event is abandoned and reported to `onerror`. A sender that rejects
+     * is reported to `onerror` and counts as such a failure. It leaves the delivery status, suspension and refresh
+     * cursor to the process that delivers the subscription's events.
      *
-     * It rejects when the store or the `webhookSender` does, and with `TypeError` without webhook delivery or for a
-     * redelivery whose fields have the wrong types.
+     * It signs and sends the body the redelivery carries, so protect the queue as you protect the webhook store.
+     *
+     * It rejects when the store does, and when its hand-back to `webhookRetryQueue` rejects, throws or has not
+     * settled 60 seconds after it was made (by the next time webhook delivery is used), with that error and no
+     * attempt in this process, so the host's queue delivers its message again. It rejects with `TypeError` without
+     * webhook delivery, for a redelivery whose fields have the wrong types, and for a body over 262 144 bytes or one
+     * that is not a JSON object with a string `eventId`.
      *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
      *

@@ -14,7 +14,7 @@ import type { WebhookRedelivery, WebhookSender, WebhookSendOutcome, WebhookSubsc
 export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [5000, 30_000, 120_000, 300_000];
 // Non-2xx answers that end a message without a retry.
 const FINAL_STATUSES: ReadonlySet<number> = new Set([410, 413]);
-const MAX_BODY_BYTES = 262_144;
+export const MAX_BODY_BYTES = 262_144;
 // The most messages of one subscription waiting for a slot, between retries (redeliveries waiting in this process included) or parked, together: as many as the emit buffer holds by default.
 export const MAX_HELD_MESSAGES = 10_000;
 // The reason an event abandoned past MAX_HELD_MESSAGES is reported with.
@@ -45,7 +45,7 @@ const MAX_REMEMBERED = 10_000;
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 // After a failed store read, the record of an unwatched subscription is read again this much later.
 const SWEEP_RETRY_MS = 60_000;
-// Work with no answer for longer than this since it started was dropped unsettled, as Cloudflare Workers drop a finished request's I/O and timers; nodeWebhookSender gives up after 5 s.
+// Work with no answer for longer than this since it started is treated as dropped, as Cloudflare Workers drop a finished request's I/O and timers; nodeWebhookSender gives up after 5 s.
 export const STRANDED_AFTER_MS = 60_000;
 // A retry whose timer is later than this was dropped with it.
 const OVERDUE_MS = 1000;
@@ -125,8 +125,8 @@ interface Control {
 // A hand-off of `redelivery` under way: a call to the host's queue, or an attempt this process makes itself after the timer of its wait.
 interface HandOff {
     readonly redelivery: WebhookRedelivery;
-    // The queue call: when it was made, and how recovery stops waiting for it.
-    call?: { readonly startedAt: number; readonly giveUp: () => void };
+    // The queue call: when it was made, whether redeliver() made it for its own attempt, and how recovery stops waiting for it.
+    call?: { readonly startedAt: number; readonly own: boolean; readonly giveUp: (error: Error) => void };
     // The wait: its timer and when that is due.
     timer?: ReturnType<typeof setTimeout>;
     dueAt?: number;
@@ -435,6 +435,11 @@ export class WebhookEngine {
         };
     }
 
+    // Subscriptions with redeliveries this process makes itself waiting, or a report of them due.
+    get fallbackSubscriptions(): number {
+        return this.#fallbacks.size;
+    }
+
     // The per-minute counts the suspension windows hold, across subscriptions: at most SUSPENSION_WINDOW_MINUTES each.
     get windowMinutes(): number {
         let minutes = 0;
@@ -501,7 +506,7 @@ export class WebhookEngine {
         this.#signalGap(tracked, record);
     }
 
-    // One attempt of a handed-off event POST, under its webhook-id with the record's current secrets; it never touches delivery state. Rejects when the store or the sender does.
+    // One attempt of a handed-off event POST, under its webhook-id with the record's current secrets; it never touches delivery state. Rejects when the store does, or when its hand-back to the queue rejects or is given up on.
     redeliver(redelivery: WebhookRedelivery): Promise<void> {
         this.#use();
         return this.#redeliver(redelivery);
@@ -643,12 +648,14 @@ export class WebhookEngine {
         return (this.#startedAt ??= this.#now());
     }
 
-    // Gives up on work the runtime dropped unsettled, at most once per RECOVER_EVERY_MS: an attempt, verification or queue call unanswered for more than STRANDED_AFTER_MS fails as a timeout, and a wait more than OVERDUE_MS late ends now.
+    // Gives up on work the runtime dropped unsettled, at most once per RECOVER_EVERY_MS: an attempt or verification unanswered for more than STRANDED_AFTER_MS fails as a timeout (an attempt stuck on its store read is retried in this process), a queue call unsettled that long is handled as a rejected hand-off, and a wait more than OVERDUE_MS late ends now.
     #recover(): void {
         const now = this.#now();
         if (!recoveryDue(this.#recoveredAt, now)) return;
         this.#recoveredAt = now;
         for (const tracked of this.#tracked.values()) {
+            // Only messages holding a slot or waiting out a retry can be stranded.
+            if (tracked.running + tracked.retrying === 0) continue;
             // Settling a message shifts the list, so this walks a copy.
             const messages = [...tracked.pending];
             for (const message of messages) {
@@ -656,11 +663,17 @@ export class WebhookEngine {
                 if (!this.#isCurrent(tracked)) break;
                 const { attempt } = message;
                 if (message.place === 'running' && attempt !== undefined && now - attempt.startedAt > this.#strandedAfterMs) {
-                    // As a sender's timeout; the attempt stops being the message's, so its late answer is ignored.
+                    const { sent } = attempt;
+                    // The attempt stops being the message's, so its late answer is ignored; one stuck on its store read is no failure of the receiver, and retries here.
                     abortQuietly(attempt.controller);
+                    if (sent === undefined) {
+                        this.#retry(tracked, message);
+                        continue;
+                    }
+                    // As a sender's timeout.
                     this.#observe(tracked, { error: 'timeout' });
-                    if (!tracked.active) tracked.suspendedExpiresAt ??= attempt.sent?.record.expiresAt;
-                    this.#retry(tracked, message, attempt.sent);
+                    if (!tracked.active) tracked.suspendedExpiresAt ??= sent.record.expiresAt;
+                    this.#retry(tracked, message, sent);
                 } else if (message.place === 'retrying' && now - message.dueAt! > OVERDUE_MS) {
                     clearTimeout(message.retry);
                     this.#retryDue(tracked, message);
@@ -691,15 +704,16 @@ export class WebhookEngine {
         for (const handOff of this.#handOffs) {
             const { call, startedAt, redelivery } = handOff;
             if (call !== undefined && now - call.startedAt > this.#strandedAfterMs) {
-                // As a rejected hand-off: reported, then redelivered from this process; the call's late settle is ignored.
+                // As a rejected hand-off; the call's late settle is ignored.
                 this.#endHandOff(handOff);
-                this.#onerror(
-                    new Error(
-                        `webhook subscription ${redelivery.subscriptionId}: the webhookRetryQueue call for event ${eventIdOf(redelivery.body)} did not settle within ${this.#strandedAfterMs} ms`
-                    )
+                const error = new Error(
+                    `webhook subscription ${redelivery.subscriptionId}: the webhookRetryQueue call for event ${eventIdOf(redelivery.body)} did not settle within ${this.#strandedAfterMs} ms`
                 );
-                this.#redeliverLater(redelivery);
-                call.giveUp();
+                if (!call.own) {
+                    this.#onerror(error);
+                    this.#redeliverLater(redelivery);
+                }
+                call.giveUp(error);
             } else if (startedAt !== undefined && now - startedAt > this.#strandedAfterMs) {
                 // As an attempt that timed out: handed off again while a wait is left; its late answer is ignored.
                 abortQuietly(handOff.controller);
@@ -1075,6 +1089,7 @@ export class WebhookEngine {
             clearTimeout(fallback.timer);
             this.#endHandOff(fallback);
             this.#report(fallbacks, eventIdOf(fallback.redelivery.body), PAST_THE_CAP);
+            this.#forgetFallbacks(id);
             return;
         }
         // No redelivery waits here, so the messages alone are past the cap.
@@ -1126,7 +1141,7 @@ export class WebhookEngine {
         this.#forgetFallbacks(reports.id);
     }
 
-    // Runs one attempt off the caller's path; an unexpected failure is reported and retried like a failed send.
+    // Runs one attempt off the caller's path; a failure before its POST, such as a store read that rejects, is reported and retried in this process.
     #attempt(tracked: Tracked, message: Message, attempt: Attempt, record?: WebhookSubscriptionRecord): void {
         this.#try(tracked, message, attempt, record).catch((error: unknown) => {
             if (!this.#owns(tracked, message, attempt)) return;
@@ -1177,7 +1192,11 @@ export class WebhookEngine {
             message.webhookId,
             body,
             attempt.controller.signal
-        );
+        ).catch((error: unknown): WebhookSendOutcome => {
+            // A sender, or signing, that rejects is reported, and the attempt fails as a refused connection.
+            if (this.#owns(tracked, message, attempt)) this.#onerror(toError(error));
+            return { error: 'connection_refused' };
+        });
         if (!this.#owns(tracked, message, attempt)) return;
         const retry = this.#observe(tracked, outcome);
         if (!tracked.active) tracked.suspendedExpiresAt ??= record.expiresAt;
@@ -1221,12 +1240,21 @@ export class WebhookEngine {
             this.#abandon(tracked, message, `after ${message.attempts} failed attempts`);
             return;
         }
-        // Only a message without a position may leave: with no cursor to hold back, later ones cannot pass it (SEP-3415: a cursor is a safe watermark).
-        if (sent !== undefined && this.#retryQueue !== undefined && message.position === null && tracked.watermark === null) {
+        // Only a message without a position may leave: with no cursor to hold back, later ones cannot pass it (SEP-3415: a cursor is a safe watermark). While delivery is suspended it stays, to park (SEP-3415: retries are suspended).
+        if (
+            sent !== undefined &&
+            this.#retryQueue !== undefined &&
+            message.position === null &&
+            tracked.watermark === null &&
+            tracked.active
+        ) {
             this.#settle(tracked, message);
             const { record, body } = sent;
             const { webhookId, attempts } = message;
-            void this.#handOff({ subscriptionId: record.id, createdAt: record.createdAt, webhookId, body, attempts, delayMs: delay });
+            void this.#handOff(
+                { subscriptionId: record.id, createdAt: record.createdAt, webhookId, body, attempts, delayMs: delay },
+                false
+            );
             return;
         }
         // The retry is set up before the slot is handed on, so recovery run from a callback meanwhile finds it whole.
@@ -1243,20 +1271,21 @@ export class WebhookEngine {
         this.#queue(tracked, message);
     }
 
-    // Hands `redelivery` to the host's queue, resolving once the call settles; without a queue, or once it rejects or throws (reported), this process redelivers it after its delay. Each counts as busy until it ends; recovery stops waiting for a call unsettled for more than STRANDED_AFTER_MS.
-    async #handOff(redelivery: WebhookRedelivery): Promise<void> {
+    // Hands `redelivery` to the host's queue, resolving once the call settles; without a queue this process redelivers it after its delay. A call that rejects or throws, or that recovery stops waiting for after STRANDED_AFTER_MS, is reported and redelivered from this process, or, for redeliver()'s own attempt (`own`), rejects with its error, so the host's queue delivers its message again. Each counts as busy until it ends.
+    async #handOff(redelivery: WebhookRedelivery, own: boolean): Promise<void> {
         const queue = this.#retryQueue;
         if (queue === undefined) {
             this.#redeliverLater(redelivery);
             return;
         }
-        let giveUp!: () => void;
-        const gaveUp = new Promise<void>(resolve => (giveUp = resolve));
-        const handOff: HandOff = { redelivery, call: { startedAt: this.#now(), giveUp } };
+        let giveUp!: (error: Error) => void;
+        const gaveUp = new Promise<never>((_resolve, reject) => (giveUp = reject));
+        const handOff: HandOff = { redelivery, call: { startedAt: this.#now(), own, giveUp } };
         this.#handOffs.add(handOff);
         try {
             await Promise.race([queue(redelivery), gaveUp]);
         } catch (error) {
+            if (own) throw error;
             // A queue call that clear() or recovery stopped waiting for leaves nothing behind.
             if (!this.#handOffs.has(handOff)) return;
             this.#onerror(toError(error));
@@ -1300,7 +1329,7 @@ export class WebhookEngine {
         if (fallbacks?.waiting.length === 0 && fallbacks.report === undefined) this.#fallbacks.delete(id);
     }
 
-    // A record gone, expired or created again since the hand-off drops the redelivery; a retryable outcome hands it off again while a delay is left, and is abandoned after the last. `handOff` is the attempt's own when this process makes it after its wait.
+    // A record gone, expired or created again since the hand-off drops the redelivery; a retryable outcome, or a sender that rejects (reported, as a refused connection), hands it off again while a delay is left, and is abandoned after the last. `handOff` is the attempt's own when this process makes it after its wait; without one it is redeliver()'s.
     async #redeliver(redelivery: WebhookRedelivery, handOff?: HandOff): Promise<void> {
         const { subscriptionId, createdAt, webhookId, body } = redelivery;
         const lifetime = this.#lifetime;
@@ -1311,9 +1340,12 @@ export class WebhookEngine {
         const controller = new AbortController();
         lifetime.add(controller);
         if (handOff !== undefined) handOff.controller = controller;
-        const outcome = await this.#post(record.url, record.id, this.#secretsOf(record), webhookId, body, controller.signal).finally(() =>
-            lifetime.delete(controller)
-        );
+        const outcome = await this.#post(record.url, record.id, this.#secretsOf(record), webhookId, body, controller.signal)
+            .catch((error: unknown): WebhookSendOutcome => {
+                if (wanted()) this.#onerror(toError(error));
+                return { error: 'connection_refused' };
+            })
+            .finally(() => lifetime.delete(controller));
         // A send that clear() cut, or that recovery gave up on, leaves nothing behind.
         if (!wanted()) return;
         // Answered: this attempt is over, and a hand-off that follows keeps the engine busy on its own.
@@ -1328,11 +1360,11 @@ export class WebhookEngine {
             }
             return;
         }
-        await this.#redeliverAgain(redelivery);
+        await this.#redeliverAgain(redelivery, handOff === undefined);
     }
 
-    // After a failed attempt, hands the redelivery off again while a delay is left; after the last it is abandoned and reported.
-    async #redeliverAgain(redelivery: WebhookRedelivery): Promise<void> {
+    // After a failed attempt, hands the redelivery off again while a delay is left (`own` for redeliver()'s attempt); after the last it is abandoned and reported.
+    async #redeliverAgain(redelivery: WebhookRedelivery, own = false): Promise<void> {
         const { subscriptionId, createdAt, webhookId, body, attempts } = redelivery;
         const delayMs = this.#retryDelaysMs[attempts];
         if (delayMs === undefined) {
@@ -1343,7 +1375,7 @@ export class WebhookEngine {
             );
             return;
         }
-        await this.#handOff({ subscriptionId, createdAt, webhookId, body, attempts: attempts + 1, delayMs });
+        await this.#handOff({ subscriptionId, createdAt, webhookId, body, attempts: attempts + 1, delayMs }, own);
     }
 
     // Holds a message until resume(), out of its slot.

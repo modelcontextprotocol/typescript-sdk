@@ -74,11 +74,11 @@ function recordFor(overrides: Partial<WebhookSubscriptionRecord> = {}): WebhookS
     };
 }
 
-// An engine over a store holding `recordFor()`, with a sender that records each request and answers with `respond`; `options` sets `watches` and `now`.
+// An engine over a store holding `recordFor()`, with a sender that records each request and answers with `respond`; `options` sets `watches`, `now`, `retryDelaysMs` and `retryQueue`.
 function setup(
     respond: Respond = ok,
     trustedOrigins: Set<string> = new Set(),
-    options: Pick<WebhookEngineOptions, 'watches' | 'now'> = {}
+    options: Pick<WebhookEngineOptions, 'watches' | 'now' | 'retryDelaysMs' | 'retryQueue'> = {}
 ) {
     const store = new MapStore();
     const record = recordFor();
@@ -1322,7 +1322,7 @@ describe('event delivery', () => {
         expect(engine.watermark(ID)).toBe('p2');
     });
 
-    it('reports a sender that throws and retries the message', async () => {
+    it('reports a sender that throws, counts it as a refused connection and retries the message', async () => {
         let fail = true;
         const { engine, record, until, onerror } = setup(() => {
             if (fail) throw new Error('sender broke');
@@ -1332,12 +1332,37 @@ describe('event delivery', () => {
         await until(1);
         await settle();
         expect(onerror).toHaveBeenCalledWith(expect.objectContaining({ message: 'sender broke' }));
-        expect(engine.status(ID)).toEqual({ active: true, lastDeliveryAt: null, lastError: null });
+        expect(engine.status(ID)).toEqual({
+            active: true,
+            lastDeliveryAt: null,
+            lastError: 'connection_refused',
+            failedSince: expect.any(String)
+        });
         fail = false;
         await vi.advanceTimersByTimeAsync(5000);
         await until(2);
         await settle();
         expect(engine.watermark(ID)).toBe('p1');
+    });
+
+    it('drops the fallback state of a subscription once the cap abandons the last redelivery waiting in process', async () => {
+        const answers = held(request => bodyOf(request).eventId === 'evt_a');
+        const { engine, record, until, onerror } = setup(answers.respond, new Set(), {
+            retryDelaysMs: [100],
+            retryQueue: () => Promise.reject(new Error('queue unavailable'))
+        });
+        // A POST without a position fails, and the queue refuses it, so it waits here.
+        engine.deliver(record, occurrence('evt_a'), null, null);
+        await until(1);
+        await settle();
+        expect(engine.fallbackSubscriptions).toBe(1);
+
+        // 10 in flight and 10 000 waiting for a slot: one more than the cap with that redelivery.
+        for (let n = 1; n <= 10_010; n++) engine.deliver(record, occurrence(`evt_${n}`), null, null);
+        expect(onerror).toHaveBeenLastCalledWith(
+            expect.objectContaining({ message: expect.stringMatching(/: abandoned event evt_a past the 10000 messages/) })
+        );
+        expect(engine.fallbackSubscriptions).toBe(0);
     });
 });
 
