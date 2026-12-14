@@ -45,6 +45,12 @@ describe('validateOriginHeader', () => {
         expect(validateOriginHeader(`safari-web-extension://${id}`, [id.toLowerCase()]).ok).toBe(true);
     });
 
+    it('treats a lone hostname as a one-entry allowlist', () => {
+        const allowed = 'myapp.local' as unknown as string[];
+        expect(validateOriginHeader('http://myapp.local', allowed).ok).toBe(true);
+        expect(validateOriginHeader('http://app.local', allowed).ok).toBe(false);
+    });
+
     it('skips allowlist entries that are not strings', () => {
         const allowed = [undefined, false, 'localhost'] as string[];
         expect(validateOriginHeader('http://localhost', allowed).ok).toBe(true);

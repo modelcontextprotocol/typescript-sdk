@@ -9,8 +9,8 @@ export type HostHeaderValidationResult =
       };
 
 export function includesHostname(allowedHostnames: string[], hostname: string): boolean {
-    // An entry may not be a string at runtime, such as an unset environment variable.
-    return allowedHostnames.some(allowed => typeof allowed === 'string' && allowed.toLowerCase() === hostname.toLowerCase());
+    // Untyped callers can pass a lone hostname, or an entry from an unset environment variable.
+    return [allowedHostnames].flat().some(allowed => typeof allowed === 'string' && allowed.toLowerCase() === hostname.toLowerCase());
 }
 
 /**
