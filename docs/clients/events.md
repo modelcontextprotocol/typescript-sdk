@@ -93,6 +93,54 @@ Webhook subscriptions with the same name and arguments share one server subscrip
 
 The receiver answers `2xx` once it has queued an event in memory, so events queued but not yet read by your loop are lost if the process exits. Subscribing again within the grant, while the server still delivers to the subscription, continues from the server's position rather than from your saved cursor.
 
+## Receive webhooks in another process
+
+The receiver can run apart from the subscribing client, such as in a serverless function or a forward proxy, with the secrets in storage both reach. Make each secret with `generateWebhookSecret()` before a raw `events/subscribe`, and check each POST with `verifyWebhookRequest()`.
+
+```ts source="../../examples/guides/clients/events.examples.ts#webhook_standalone"
+import type { VerifiedWebhookRequest } from '@modelcontextprotocol/client/ext/events';
+import { generateWebhookSecret, verifyWebhookRequest } from '@modelcontextprotocol/client/ext/events';
+import { SubscribeEventsResultSchema } from '@modelcontextprotocol/core/ext/events';
+
+// Storage the subscriber and the receiver share, such as a database; here, in memory.
+const pendingSecrets = new Set<string>();
+const secretsById = new Map<string, string[]>();
+const deliveries = new Map<string, VerifiedWebhookRequest>();
+
+// The subscriber: a new secret, pending until the server names the subscription.
+const secret = generateWebhookSecret();
+pendingSecrets.add(secret);
+const subscribed = await client.request(
+    {
+        method: 'events/subscribe',
+        params: {
+            name: 'ticket.updated',
+            arguments: { queue: 'billing' },
+            delivery: { mode: 'webhook', url: 'https://hooks.example.com/mcp/standalone', secret }
+        }
+    },
+    SubscribeEventsResultSchema
+);
+pendingSecrets.delete(secret);
+secretsById.set(subscribed.id, [secret]);
+
+// The receiver, served at the webhook URL in a process of its own.
+async function receiveWebhook(request: Request): Promise<Response> {
+    const verified = await verifyWebhookRequest(request, {
+        forSubscription: id => secretsById.get(id),
+        pending: () => pendingSecrets
+    });
+    if (verified.kind === 'rejected' || verified.kind === 'verification') return verified.response;
+    // Stored before the 2xx, under its webhookId, so a retry is stored once.
+    deliveries.set(verified.webhookId, verified);
+    return new Response(null, { status: 200 });
+}
+```
+
+Store the secret as pending before you subscribe: the server sends its verification challenge while it handles `events/subscribe`, before your process has the subscription id, and `verifyWebhookRequest()` answers it when a pending secret signed it (the `'verification'` result names that secret and the id). Once the subscribe returns, store the secret under the id. Deliveries are checked against the id's secrets only, so until then they get `503`, which the server retries; during a rotation, `forSubscription` returns the new secret and the old one. A challenge for an id you already store, from a server that lost its verification, is answered with that id's secrets.
+
+Answer a `'rejected'` or `'verification'` result with its `response`. For an `'event'`, `'gap'` or `'terminated'` result, skip a `webhookId` you have handled, and answer `2xx` only once you have persisted or forwarded it, since the server does not send it again. Forward `gap` and `terminated` to the subscriber as you forward events: a `terminated` error of an Events kind is an `EventsError`. These subscriptions are outside `EventsClientExtension`, so your subscribing process sends `events/subscribe` again before `refreshBefore`, with the newest `cursor` the receiver forwarded, and sends `events/unsubscribe` when it is done.
+
 ## Handle errors
 
 Catch `EventsError` around `subscribe()` and the loop; `kind` says what went wrong.
@@ -125,4 +173,5 @@ invalidParams
 - The loop is the same in every mode, and leaving it cancels the subscription.
 - `subscription.cursor` is safe to save; pass it back as `cursor` to resume, and expect the last event again.
 - `webhook: { url }`, with `createWebhookHandler()` served at that URL, turns on webhook delivery.
+- `verifyWebhookRequest()` checks webhook POSTs in a receiver apart from the client, with secrets from `generateWebhookSecret()` in shared storage.
 - `subscribe()` and the loop fail with an `EventsError` whose `kind` says why.

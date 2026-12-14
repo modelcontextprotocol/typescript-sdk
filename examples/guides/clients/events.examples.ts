@@ -150,6 +150,70 @@ claim(
     'the receiver must deliver the webhook POSTs into the subscription'
 );
 
+// From here on the server's webhook POSTs go to the standalone receiver below.
+receive = request => receiveWebhook(request);
+
+//#region webhook_standalone
+import type { VerifiedWebhookRequest } from '@modelcontextprotocol/client/ext/events';
+import { generateWebhookSecret, verifyWebhookRequest } from '@modelcontextprotocol/client/ext/events';
+import { SubscribeEventsResultSchema } from '@modelcontextprotocol/core/ext/events';
+
+// Storage the subscriber and the receiver share, such as a database; here, in memory.
+const pendingSecrets = new Set<string>();
+const secretsById = new Map<string, string[]>();
+const deliveries = new Map<string, VerifiedWebhookRequest>();
+
+// The subscriber: a new secret, pending until the server names the subscription.
+const secret = generateWebhookSecret();
+pendingSecrets.add(secret);
+const subscribed = await client.request(
+    {
+        method: 'events/subscribe',
+        params: {
+            name: 'ticket.updated',
+            arguments: { queue: 'billing' },
+            delivery: { mode: 'webhook', url: 'https://hooks.example.com/mcp/standalone', secret }
+        }
+    },
+    SubscribeEventsResultSchema
+);
+pendingSecrets.delete(secret);
+secretsById.set(subscribed.id, [secret]);
+
+// The receiver, served at the webhook URL in a process of its own.
+async function receiveWebhook(request: Request): Promise<Response> {
+    const verified = await verifyWebhookRequest(request, {
+        forSubscription: id => secretsById.get(id),
+        pending: () => pendingSecrets
+    });
+    if (verified.kind === 'rejected' || verified.kind === 'verification') return verified.response;
+    // Stored before the 2xx, under its webhookId, so a retry is stored once.
+    deliveries.set(verified.webhookId, verified);
+    return new Response(null, { status: 200 });
+}
+//#endregion webhook_standalone
+
+// A change after the subscribe reaches the standalone receiver as a verified event.
+changes.push({ changeId: 'c3', queue: 'billing', ticketId: 'T-8', status: 'open' });
+let standalone: VerifiedWebhookRequest | undefined;
+for (let tries = 0; standalone === undefined && tries < 100; tries++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    standalone = [...deliveries.values()].find(delivery => delivery.kind === 'event');
+}
+claim(
+    standalone?.kind === 'event' &&
+        standalone.subscriptionId === subscribed.id &&
+        JSON.stringify(standalone.event.data) === '{"ticketId":"T-8","status":"open"}',
+    'verifyWebhookRequest must answer the challenge with the pending secret and verify the event that follows'
+);
+await client.request(
+    {
+        method: 'events/unsubscribe',
+        params: { name: 'ticket.updated', arguments: { queue: 'billing' }, delivery: { url: 'https://hooks.example.com/mcp/standalone' } }
+    },
+    z.object({})
+);
+
 // A server that ends the subscription ends the loop with an EventsError saying why.
 const watched = await events.subscribe({ name: 'ticket.updated', arguments: { queue: 'billing' } });
 await tickets.terminate(new ServerEventsError('forbidden', 'Access revoked'));

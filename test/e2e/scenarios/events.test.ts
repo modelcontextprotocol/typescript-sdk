@@ -12,12 +12,14 @@
 
 import type { JSONRPCMessage } from '@modelcontextprotocol/client';
 import { Client, SdkError, SdkErrorCode, SUBSCRIPTION_ID_META_KEY } from '@modelcontextprotocol/client';
-import type { EventsClientOptions, EventSubscription } from '@modelcontextprotocol/client/ext/events';
+import type { EventsClientOptions, EventSubscription, VerifiedWebhookRequest } from '@modelcontextprotocol/client/ext/events';
 import {
     EVENTS_EXTENSION_ID,
     EventsClientExtension,
     EventsError,
-    NoCompatibleDeliveryModeError
+    generateWebhookSecret,
+    NoCompatibleDeliveryModeError,
+    verifyWebhookRequest
 } from '@modelcontextprotocol/client/ext/events';
 import { McpServer } from '@modelcontextprotocol/server';
 import type { EventsOptions, WebhookSender } from '@modelcontextprotocol/server/ext/events';
@@ -1408,4 +1410,38 @@ verifies('typescript:events:experimental:subpaths', async () => {
     const eventsApi = new Set([...Object.keys(serverEvents), ...Object.keys(clientEvents), ...Object.keys(node)]);
     expect(Object.keys(server).filter(name => eventsApi.has(name))).toEqual([]);
     expect(Object.keys(client).filter(name => eventsApi.has(name))).toEqual([]);
+});
+
+verifies('typescript:events:webhook:verify-request', async ({ transport }: TestArgs) => {
+    // A receiver apart from the subscriber, reading the secrets from storage they share.
+    const pending = new Set<string>();
+    const secretsById = new Map<string, string[]>();
+    const verified: VerifiedWebhookRequest[] = [];
+    const receiver: Endpoint = async request => {
+        const result = await verifyWebhookRequest(request, { forSubscription: id => secretsById.get(id), pending: () => pending });
+        verified.push(result);
+        return result.kind === 'rejected' || result.kind === 'verification' ? result.response : new Response(null, { status: 200 });
+    };
+    const posts: Post[] = [];
+    const { events, note } = noteEvents(webhookOptions(senderTo(receiver, posts)));
+    const client = newClient();
+    await using _ = await wire(transport, serving(events), client, EVENTS_WIRE);
+    const secret = generateWebhookSecret();
+    pending.add(secret);
+
+    const { id } = await raw(client, 'events/subscribe', { name: NOTE, delivery: hook(secret) });
+    pending.delete(secret);
+    secretsById.set(id as string, [secret]);
+    await note.emit({ eventId: 'evt-1', data: { text: 'verified' } });
+
+    await vi.waitFor(() => expect(verified.map(result => result.kind)).toEqual(['verification', 'event']));
+    expect(verified[0]).toMatchObject({ kind: 'verification', subscriptionId: id, secret });
+    expect(verified[1]).toMatchObject({
+        kind: 'event',
+        subscriptionId: id,
+        webhookId: posts[1]?.headers.get('webhook-id'),
+        event: { eventId: 'evt-1', name: NOTE, data: { text: 'verified' } }
+    });
+    expect(posts.map(post => post.status)).toEqual([200, 200]);
+    await raw(client, 'events/unsubscribe', { name: NOTE, delivery: { url: HOOK_URL } });
 });

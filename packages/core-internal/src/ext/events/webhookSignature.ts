@@ -41,7 +41,14 @@ export function parseWebhookSecret(secret: string): Uint8Array | undefined {
     return bytes.length >= 24 && bytes.length <= 64 ? bytes : undefined;
 }
 
-// A new Standard Webhooks secret: `whsec_` and base64 of 32 random bytes.
+/**
+ * A new Standard Webhooks secret for a webhook `events/subscribe`: `whsec_`
+ * and base64 of 32 random bytes from `crypto.getRandomValues()`.
+ *
+ * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+ *
+ * @experimental
+ */
 export function generateWebhookSecret(): string {
     return `${SECRET_PREFIX}${toBase64(randomBytes(32))}`;
 }

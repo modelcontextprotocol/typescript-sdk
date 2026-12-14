@@ -6,6 +6,8 @@ export { NoCompatibleDeliveryModeError } from './errors';
 export type { EventsClientOptions } from './extension';
 export { EventsClientExtension } from './extension';
 export type { EventSubscription, SubscribeOptions } from './subscription';
+export type { VerifiedWebhookRequest, WebhookSecrets } from './webhookRequest';
+export { verifyWebhookRequest } from './webhookRequest';
 export type {
     DeliveryErrorCategory,
     DeliveryMode,
@@ -53,4 +55,4 @@ export {
     WEBHOOK_SUBSCRIPTION_ID_HEADER
 } from '@modelcontextprotocol/core/ext/events';
 export type { EventsErrorKind } from '@modelcontextprotocol/core-internal/ext/events';
-export { EventsError } from '@modelcontextprotocol/core-internal/ext/events';
+export { EventsError, generateWebhookSecret } from '@modelcontextprotocol/core-internal/ext/events';

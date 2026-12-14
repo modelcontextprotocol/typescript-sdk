@@ -3918,6 +3918,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior:
             'The experimental Events API is exported only from the ext/events subpaths (and server/ext/events/node); the @modelcontextprotocol/server and @modelcontextprotocol/client roots export none of it.'
+    },
+    'typescript:events:webhook:verify-request': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-security`,
+        behavior:
+            "verifyWebhookRequest() answers a server's verification challenge with a pending secret and verifies the signed event that follows."
     }
 } satisfies Record<string, Requirement>;
 
