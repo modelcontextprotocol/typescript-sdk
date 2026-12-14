@@ -395,11 +395,12 @@ export interface EventsOptions {
      * The redelivery carries the event body but no secret: whoever can write to the queue can have the server sign and
      * send a body to the subscriber, so protect the queue as you protect the webhook store.
      *
-     * A call that rejects or throws, or that has not settled 60 seconds after it was made (by the next time webhook
-     * delivery is used), is reported to `onerror`, and this process makes the attempt itself after `delayMs`;
-     * `settled()` waits for the call, and for that attempt. A call given up on may still have reached the queue, so
-     * the POST can then be attempted twice under one `webhook-id`. Event types with replay keep their retries in this
-     * process, as do `gap` and `terminated` bodies.
+     * When delivery's own call rejects or throws, or has not settled 60 seconds after it was made (by the next time
+     * webhook delivery is used), it is reported to `onerror`, and this process makes the attempt itself after
+     * `delayMs`; `settled()` waits for the call, and for that attempt. When `redeliver()`'s hand-back call does so,
+     * `redeliver()` rejects with that error instead: nothing is reported, and this process makes no attempt. A call
+     * given up on may still have reached the queue, so the POST can then be attempted twice under one `webhook-id`.
+     * Event types with replay keep their retries in this process, as do `gap` and `terminated` bodies.
      *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
      *
