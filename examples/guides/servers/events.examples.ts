@@ -301,6 +301,65 @@ claim(
 );
 claim(database.size === 0, 'cancel must delete the record from the shared store');
 
-for (const extension of [webhookEvents, replicated]) new McpServer({ name: 'docs-check', version: '1.0.0' }, { extensions: [extension] });
+// A stand-in for a queue that delivers each message after its delay.
+const queued: WebhookRedelivery[] = [];
+const queue: DelayQueue = {
+    send: async redelivery => {
+        queued.push(redelivery);
+    }
+};
+
+//#region serverless
+import type { WebhookRedelivery } from '@modelcontextprotocol/server/ext/events';
+
+// What the functions below use of the host: the context AWS Lambda passes each invocation, and a queue that delivers a message after a delay.
+interface InvocationContext {
+    getRemainingTimeInMillis(): number;
+}
+interface DelayQueue {
+    send(redelivery: WebhookRedelivery, delayMs: number): Promise<void>;
+}
+
+// `queue` is your DelayQueue client, such as one for Amazon SQS.
+const serverless = new EventsExtension({
+    webhookTtlMs: 30 * 60_000,
+    webhookSender: nodeWebhookSender(),
+    webhookStore: sharedWebhookStore(kv),
+    getPrincipal: principalOf,
+    // Short enough for one invocation, where a `terminated` body waits them out; events without a cursor wait them out in the queue.
+    webhookRetryDelaysMs: [1000, 3000],
+    // Each failed POST of an event without a cursor goes to the queue, to be redelivered after its wait.
+    webhookRetryQueue: redelivery => queue.send(redelivery, redelivery.delayMs)
+});
+
+const quakes = serverless.registerEvent('quake.detected', {
+    emitOnly: true,
+    description: 'An earthquake was detected',
+    // No cursors: failed POSTs can go to the queue, and a new instance reports no gap.
+    replay: false,
+    payloadSchema: z.object({ region: z.string(), magnitude: z.number() })
+});
+
+// The function that reports a quake: it emits, then waits for the webhook POSTs before it returns.
+async function reportQuake(quake: { region: string; magnitude: number }, context: InvocationContext): Promise<void> {
+    await quakes.emit({ data: quake });
+    // Stop waiting 5 seconds before the invocation's time limit, when settled() rejects with a TimeoutError.
+    const signal = AbortSignal.timeout(Math.max(0, context.getRemainingTimeInMillis() - 5000));
+    await serverless.settled({ signal }).catch(() => {});
+}
+
+// The function the queue invokes with each redelivery once its delay has passed.
+async function redeliverWebhook(redelivery: WebhookRedelivery): Promise<void> {
+    await serverless.redeliver(redelivery);
+}
+//#endregion serverless
+
+// With no webhook subscription to the type, settled() resolves; a redelivery whose subscription is gone is dropped.
+await reportQuake({ region: 'Kanto', magnitude: 6.1 }, { getRemainingTimeInMillis: () => 30_000 });
+await redeliverWebhook({ subscriptionId: 'gone', createdAt: 0, webhookId: 'msg_gone', body: '{}', attempts: 1, delayMs: 1000 });
+claim(queued.length === 0, 'nothing failed, so nothing may reach the queue');
+
+for (const extension of [webhookEvents, replicated, serverless])
+    new McpServer({ name: 'docs-check', version: '1.0.0' }, { extensions: [extension] });
 for (const { client } of [helpdesk, plain, hooked]) await client.close();
 for (const target of [handler, jsonOnly, firstHandler]) await target.close();

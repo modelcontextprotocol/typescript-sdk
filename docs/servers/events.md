@@ -77,7 +77,7 @@ await incidents.emit({ eventId: 'INC-7', data: { incidentId: 'INC-7', title: 'Ch
 
 Poll clients read emit-only events from an in-memory buffer (`emitBuffer`, by default the last 10 minutes and at most 10 000 events), so events emitted before a restart are lost, and a poll from a cursor the buffer has since evicted gets `truncated: true` with the oldest events it still holds. Push and webhook subscriptions that pass a cursor replay that buffer first. `onSubscribe` and `onUnsubscribe` run as a subscription starts and ends, in every mode, and `ctx.subscriptionId` names it.
 
-Set `replay: false` on an emit-only type whose subscribers never resume from a cursor, or whose webhooks are delivered by processes that share a webhook store but not the buffer (serverless functions, several replicas): every mode then sends `cursor: null` and `truncated: false` and ignores a client's cursor and `maxAgeMs`, so nothing is replayed and a process that delivers to a subscription created before it started reports no gap. Poll then keeps each lease's place in the buffer, so clients that share a lease (the same principal, event name and arguments) split its events between them.
+Set `replay: false` on an emit-only type whose subscribers never resume from a cursor, or whose webhooks are delivered by processes that share a webhook store but not the buffer (serverless functions, several replicas): every mode then sends `cursor: null` and `truncated: false` and ignores a client's cursor and `maxAgeMs`, so nothing is replayed and no `gap` POST is sent, not even by a process that delivers to a subscription created before it started. Poll then keeps each lease's place in the buffer, so clients that share a lease (the same principal, event name and arguments) split its events between them.
 
 ## Serve the event types from every server
 
@@ -103,7 +103,7 @@ One `EventsExtension` serves at most `maxSubscriptions` subscriptions at once, 1
 
 ## Deliver events to webhooks
 
-Set `webhookTtlMs`, `webhookSender` and `getPrincipal` together to offer webhook delivery. On Cloudflare Workers, timers stop when the request that set them ends, so use poll or push there; webhook retries, `check` loops and expiry need a long-lived process.
+Set `webhookTtlMs`, `webhookSender` and `getPrincipal` together to offer webhook delivery. On hosts that freeze or end the process once it has answered a request, such as AWS Lambda and Cloudflare Workers, also follow [Run on serverless hosts](#run-on-serverless-hosts).
 
 ```ts source="../../examples/guides/servers/events.examples.ts#webhook_setup"
 import type { ServerContext } from '@modelcontextprotocol/server';
@@ -124,7 +124,7 @@ const webhookEvents = new EventsExtension({
 
 Setting `webhookTtlMs` or `webhookSender` without the other two throws `TypeError`. `getPrincipal` has no default, since `AuthInfo` has no subject field: return the user from wherever your token verifier puts it. A webhook subscription for which `getPrincipal` returns `null` is refused with `forbidden`, on stdio too, and `events/list` leaves `webhook` out of what it offers such a caller (and leaves out a type that then offers no mode), so the list can differ per caller; poll and push use the principal when there is one. A `delivery.url` must be at most 2 048 characters long, and an absolute `https` URL unless its origin is in `trustedOrigins`; the SDK refuses any other with `invalidParams`.
 
-`webhookTtlMs` is the longest a webhook subscription lives without a refresh, and clients refresh before it lapses. The SDK verifies each endpoint with a challenge before the first delivery, signs every POST (Standard Webhooks), and retries a failed delivery up to five attempts in all. It sends at most ten event POSTs per subscription at a time, so a replayed backlog goes out ten at a time. Besides those in flight, it holds at most 10 000 of a subscription's events waiting for their turn, between retries, or for a suspended delivery to resume, so a replay, or a `check` result that ignores `ctx.maxEvents`, larger than that, or a receiver that fails often enough to keep that many between retries, loses its oldest held events. It abandons an event past that cap or after its fifth failed attempt, and reports these to `onerror` at most once a minute per subscription, with how many. A `check` type pages through a backlog in every mode: its webhook loop also passes `ctx.maxEvents` (100), and after a page with more waiting that moved on it reads the next page as soon as every event of the last one has been acknowledged or abandoned. The subscriber learns of an abandoned event, or of one the receiver answered `413` or whose body is over 256 KiB, as a gap: a `gap` POST after the next delivery its receiver acknowledges, and `truncated: true` on every refresh this process answers meanwhile. Each attempt of that POST goes out once none of the subscription's event POSTs is in flight, carrying the watermark then. The gap stays marked until the receiver acknowledges that POST, which is sent again after the next acknowledged delivery if it fails, or until a refresh carries the cursor the last `truncated: true` answer returned, when the refresh that got that answer carried another cursor. It sends each destination host one challenge at a time, so a subscribe waits while another challenge to that host is in flight, and at most ten in any 60 seconds; past that, when ten subscribes already wait for the host, when three of a principal's challenges, to any hosts, are already waiting or being sent, or once three of a principal's challenges to the host, or ten to any hosts, failed within 60 seconds (those last two for that principal only, while others keep their places and the host's remaining room), it refuses with `resourceExhausted` (`data.limit: 'verification'`; `data.retryAfterMs` says when to try again, and the SDK's client does). It answers a principal's subscribes to a URL whose challenge failed with that failure for 60 seconds, without another challenge. `nodeWebhookSender()` requires `https`, resolves the host at every send by querying DNS directly (so `/etc/hosts` does not apply; origins in `trustedOrigins` skip resolution), refuses IANA special-purpose addresses (loopback, private, link-local and the like) and connects only to the addresses it checked, IPv4 and IPv6 (only those of a family the host has an address of that is neither loopback nor link-local, unless that leaves none or the host's interfaces cannot be read); it follows no redirects and gives up after 5 seconds.
+`webhookTtlMs` is the longest a webhook subscription lives without a refresh, and clients refresh before it lapses. The SDK verifies each endpoint with a challenge before the first delivery, signs every POST (Standard Webhooks), and sends a failed POST, an event or a `gap` or `terminated` body, again under the same `webhook-id` after each wait in `webhookRetryDelaysMs` (a POST fails when it gets no answer, or a status other than `2xx`, `410` and `413`): by default after 5 seconds, 30 seconds, 2 minutes and 5 minutes, five attempts in all; `[]` makes one attempt. It sends at most ten event POSTs per subscription at a time, so a replayed backlog goes out ten at a time. Besides those in flight, it holds at most 10 000 of a subscription's events waiting for their turn, between retries, or for a suspended delivery to resume, so a replay, or a `check` result that ignores `ctx.maxEvents`, larger than that, or a receiver that fails often enough to keep that many between retries, loses its oldest held events. It abandons an event past that cap or after its last failed attempt, and reports these to `onerror` at most once a minute per subscription, with how many. A `check` type pages through a backlog in every mode: its webhook loop also passes `ctx.maxEvents` (100), and after a page with more waiting that moved on it reads the next page as soon as every event of the last one has been acknowledged or abandoned. The subscriber learns of an abandoned event, or of one the receiver answered `413` or whose body is over 256 KiB, as a gap: a `gap` POST after the next delivery its receiver acknowledges, and `truncated: true` on every refresh this process answers meanwhile. Each attempt of that POST goes out once none of the subscription's event POSTs is in flight, carrying the watermark then. The gap stays marked until the receiver acknowledges that POST, which is sent again after the next acknowledged delivery if it fails, or until a refresh carries the cursor the last `truncated: true` answer returned, when the refresh that got that answer carried another cursor. It sends each destination host one challenge at a time, so a subscribe waits while another challenge to that host is in flight, and at most ten in any 60 seconds; past that, when ten subscribes already wait for the host, when three of a principal's challenges, to any hosts, are already waiting or being sent, or once three of a principal's challenges to the host, or ten to any hosts, failed within 60 seconds (those last two for that principal only, while others keep their places and the host's remaining room), it refuses with `resourceExhausted` (`data.limit: 'verification'`; `data.retryAfterMs` says when to try again, and the SDK's client does). It answers a principal's subscribes to a URL whose challenge failed with that failure for 60 seconds, without another challenge. `nodeWebhookSender()` requires `https`, resolves the host at every send by querying DNS directly (so `/etc/hosts` does not apply; origins in `trustedOrigins` skip resolution), refuses IANA special-purpose addresses (loopback, private, link-local and the like) and connects only to the addresses it checked, IPv4 and IPv6 (only those of a family the host has an address of that is neither loopback nor link-local, unless that leaves none or the host's interfaces cannot be read); it follows no redirects and gives up after 5 seconds.
 
 ::: warning
 `trustedOrigins` is for development only. Its exact origins, such as `http://127.0.0.1:9000`, are exempt from the `https` rule and the private-address check, so a receiver on your machine can take deliveries; endpoint verification, signing and the no-redirect rule still apply.
@@ -197,9 +197,69 @@ With a shared store, webhook subscribe, refresh, secret rotation and unsubscribe
 - A webhook subscription to a `check` type runs its `check` loop on every replica that handled its subscribe or a refresh, so its receiver may get an event more than once (same `eventId`, different `webhook-id`); the SDK's client drops the repeats by `eventId`. Prefer emit-only types for webhook subscribers, or run one replica.
 - `onSubscribe` runs only on the replica that creates a webhook subscription, while any replica delivers to it, refreshes it and may end it (running `onUnsubscribe`), so keep what its delivery needs, such as an upstream watcher that calls `emit()`, outside any one replica.
 - A replica counts toward `maxSubscriptions` only the webhook subscriptions it created, while a principal's share for new webhook subscriptions also counts the ones the replica serves for it, those refreshed here since it started, so after a restart the share holds once the principal's subscriptions have been refreshed; until then the principal may create more. A replica keeps serving a subscription once it has refreshed it, so across a fleet a principal's webhook share tends toward one share in all, and a subscription ended on another replica counts here until its grant ends. The SDK keeps no store-wide total, so after a restart the process-wide limit covers only what the new process created.
+- Like `maxSubscriptions`, the verification limits and the suspension of a failing subscription's delivery are counted by each process, so the effective limits grow with the number of processes. A process suspends delivery to a subscription, until its next refresh, once more than 95 % of at least 100 of its attempts in the last 60 minutes failed. On serverless hosts, where instances come and go with traffic, an instance may not live long enough to fill those 60 minutes, or the 60 seconds the verification limits count.
 - `remove()` on one replica may skip `onUnsubscribe` for subscriptions another replica handled.
-- Retries, the delivery watermark and `deliveryStatus` stay with the replica that delivers.
+- Retries, the delivery watermark and `deliveryStatus` stay with the replica that delivers, so the `deliveryStatus` a refresh returns covers only the deliveries of the replica that answers it.
 - Events a replica abandoned are a gap it reports itself: it keeps answering `truncated: true` to the refreshes that reach it until its `gap` POST is acknowledged or a refresh carries the cursor its last `truncated: true` answer returned (when the refresh that got that answer carried another cursor), so `onGap` may run more than once for one gap.
+
+## Run on serverless hosts
+
+Hosts such as AWS Lambda and Cloudflare Workers freeze or end the process once it has answered a request. `emit()` resolves once the event is buffered and queued for delivery: listing its webhook subscriptions in the store, the POSTs and their retries all run after it. Work still pending when the host freezes the process waits until the host runs it again, and is lost if the host ends it. So give every instance one shared `WebhookSubscriptionStore`, as for replicas, and wait for `settled()` before the handler returns.
+
+```ts source="../../examples/guides/servers/events.examples.ts#serverless"
+import type { WebhookRedelivery } from '@modelcontextprotocol/server/ext/events';
+
+// What the functions below use of the host: the context AWS Lambda passes each invocation, and a queue that delivers a message after a delay.
+interface InvocationContext {
+    getRemainingTimeInMillis(): number;
+}
+interface DelayQueue {
+    send(redelivery: WebhookRedelivery, delayMs: number): Promise<void>;
+}
+
+// `queue` is your DelayQueue client, such as one for Amazon SQS.
+const serverless = new EventsExtension({
+    webhookTtlMs: 30 * 60_000,
+    webhookSender: nodeWebhookSender(),
+    webhookStore: sharedWebhookStore(kv),
+    getPrincipal: principalOf,
+    // Short enough for one invocation, where a `terminated` body waits them out; events without a cursor wait them out in the queue.
+    webhookRetryDelaysMs: [1000, 3000],
+    // Each failed POST of an event without a cursor goes to the queue, to be redelivered after its wait.
+    webhookRetryQueue: redelivery => queue.send(redelivery, redelivery.delayMs)
+});
+
+const quakes = serverless.registerEvent('quake.detected', {
+    emitOnly: true,
+    description: 'An earthquake was detected',
+    // No cursors: failed POSTs can go to the queue, and a new instance reports no gap.
+    replay: false,
+    payloadSchema: z.object({ region: z.string(), magnitude: z.number() })
+});
+
+// The function that reports a quake: it emits, then waits for the webhook POSTs before it returns.
+async function reportQuake(quake: { region: string; magnitude: number }, context: InvocationContext): Promise<void> {
+    await quakes.emit({ data: quake });
+    // Stop waiting 5 seconds before the invocation's time limit, when settled() rejects with a TimeoutError.
+    const signal = AbortSignal.timeout(Math.max(0, context.getRemainingTimeInMillis() - 5000));
+    await serverless.settled({ signal }).catch(() => {});
+}
+
+// The function the queue invokes with each redelivery once its delay has passed.
+async function redeliverWebhook(redelivery: WebhookRedelivery): Promise<void> {
+    await serverless.redeliver(redelivery);
+}
+```
+
+`settled()` resolves once every fan-out pass started so far has read the store, and every event POST and `gap` or `terminated` body has been acknowledged, refused (`410` or `413`) or abandoned, or handed to `webhookRetryQueue` and that call has finished; it also waits for such work that starts while it waits. It does not wait for events held while a subscription's delivery is suspended, nor for `check` loops, expiry, push or poll. It rejects with the signal's reason once `signal` aborts, resolves at once without webhook delivery, and can be awaited inside `onSubscribe` and `onUnsubscribe`.
+
+Fit `webhookRetryDelaysMs` to the time the handler has left after `emit()`: the default waits add up to about seven and a half minutes, before the time each attempt takes. For a longer window, set `webhookRetryQueue`. When an event POST whose body carries `cursor: null` fails and a wait is left, the SDK passes a `WebhookRedelivery` to `webhookRetryQueue` instead of waiting in the process. Send it to a queue or scheduler that delivers it after `delayMs`, and pass it to `redeliver()` on any server that shares the webhook store. `redeliver()` reads the subscription's record and POSTs the same body under the same `webhook-id`, with a new timestamp and a signature from the record's current secret. After another failure it hands the redelivery back to `webhookRetryQueue` with the next wait, and after the last it reports the event to `onerror` as abandoned. It drops a redelivery whose subscription is gone, expired or was created again. A redelivery carries the event body but no secret. When delivery's call to `webhookRetryQueue` rejects, the SDK reports the error to `onerror` and makes that attempt itself after the wait, counting it among the 10 000 events it holds for the subscription; `settled()` waits for it.
+
+Only emit-only types with `replay: false`, and `check` types that return `cursor: null`, send events with `cursor: null`. Types with replay keep their retries in the process, as `gap` and `terminated` bodies do: the cursor in an event body never passes an earlier event still being delivered, and an event waiting in a queue would let later cursors pass it. So set `replay: false` on the emit-only types you deliver this way; as [Emit events as they happen](#emit-events-as-they-happen) explains, it also keeps each new instance from reporting a gap.
+
+`check` loops and expiry timers need a long-lived process too: serve `check` types to webhook subscribers from one, or set `delivery: { webhook: false }` on them. A lapsed subscription's `onUnsubscribe` may wait until a process next reads its record.
+
+On Cloudflare Workers, pass `settled()` to `waitUntil` after `emit()`, with a signal that aborts within the runtime's `waitUntil` budget of about 30 seconds and retry waits that fit in it: `ctx.waitUntil(events.settled({ signal: AbortSignal.timeout(25_000) }))`. Write the `WebhookSender` on `fetch` (`nodeWebhookSender()` uses Node.js's `dns` and `https` modules), following no redirects (`redirect: 'manual'`) and giving up after a timeout of its own, as `WebhookSender` asks. The SDK gives each attempt an `AbortSignal` made when that attempt starts, which the sender may pass to `fetch`. Work that a finished request left behind, such as a POST whose answer never came, a retry timer the runtime dropped or a fan-out pass stuck on a store read, is taken up the next time the extension is used: a POST or a pass about 60 seconds after it started, a retry once it is overdue. Such a POST counts as a failed attempt and is retried on the schedule. Such a pass counts as one whose store read failed, so the type's next pass gives the subscriptions it reaches a gap.
 
 ## End a subscription
 
@@ -229,4 +289,5 @@ An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reache
 - One `EventsExtension` serves every server constructed with it in `extensions` by poll and push, and by webhook once configured, on 2026-07-28 only; push streams under every `responseMode`.
 - Webhook delivery needs `webhookTtlMs`, `webhookSender` and `getPrincipal`; `trustedOrigins` is for development only.
 - A shared `WebhookSubscriptionStore` holds webhook secrets and lets replicas share webhook subscriptions, while push streams and the poll buffer stay on one process.
+- On serverless hosts, wait for `settled()` after `emit()`, fit `webhookRetryDelaysMs` to the time limit, and hand longer retries of types without replay to `webhookRetryQueue` and `redeliver()`.
 - `terminate` ends subscriptions with an `EventsError`, such as `forbidden` when access is revoked.
