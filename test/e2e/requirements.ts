@@ -786,7 +786,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'typescript:resources:read:template-encoded-literal': {
         source: 'sdk',
         behavior:
-            'A resource template with spaces or non-ASCII characters in its literal text serves URIs that spell them as written or percent-encoded.'
+            'A resource template with spaces or non-ASCII characters in a fixed URI segment serves URIs that spell them as written or percent-encoded.'
     },
     'resources:read:text': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/server/resources#reading-resources',
