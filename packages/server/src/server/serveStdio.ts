@@ -54,11 +54,13 @@ import type {
     MessageClassification,
     MessageExtraInfo,
     RequestId,
+    ServerContext,
     Transport,
     TransportSendOptions
 } from '@modelcontextprotocol/core-internal';
 import {
     carriesValidModernEnvelopeClaim,
+    dispatchInternalsOf,
     envelopeClaimVersion,
     extensionsSettled,
     hasEnvelopeClaim,
@@ -67,6 +69,7 @@ import {
     isJSONRPCRequest,
     isJSONRPCResultResponse,
     modernOnlyStrictRejection,
+    ProtocolError,
     ProtocolErrorCode,
     requestMetaOf,
     setNegotiatedProtocolVersion,
@@ -76,7 +79,13 @@ import {
 } from '@modelcontextprotocol/core-internal';
 
 import type { McpServerFactory } from './createMcpHandler';
-import { DEFAULT_MAX_SUBSCRIPTIONS, StdioListenRouter } from './listenRouter';
+import {
+    DEFAULT_MAX_SUBSCRIPTIONS,
+    hasListenMiddleware,
+    LISTEN_CLOSE_TIMEOUT_MS,
+    setListenHandler,
+    StdioListenRouter
+} from './listenRouter';
 import { McpServer } from './mcp';
 import type { Server } from './server';
 import { installModernOnlyHandlers, serverIdentityOf } from './server';
@@ -414,6 +423,27 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
      */
     const listenRouter = new StdioListenRouter(options.maxSubscriptions ?? DEFAULT_MAX_SUBSCRIPTIONS);
 
+    /** Ends each subscription that the instance serves, because its middleware has to see it. */
+    const instanceListens = new Map<RequestId, () => void>();
+
+    const handleListen = async (message: JSONRPCRequest, ctx: ServerContext): Promise<void> => {
+        const reply = listenRouter.serve(message);
+        if ('error' in reply) throw new ProtocolError(reply.error.code, reply.error.message);
+        await new Promise<void>((resolve, reject) => {
+            const end = () => {
+                listenRouter.cancel(message.id);
+                instanceListens.delete(message.id);
+                resolve();
+            };
+            instanceListens.set(message.id, end);
+            ctx.mcpReq.signal.addEventListener('abort', end, { once: true });
+            ctx.mcpReq.notify(reply).catch(error => {
+                reject(error);
+                end();
+            });
+        });
+    };
+
     /** Outbound intercept installed on a modern instance's channel. */
     const modernOutboundIntercept = (message: JSONRPCMessage): 'handled' | undefined => {
         if (!isJSONRPCNotification(message)) return undefined;
@@ -463,6 +493,15 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                 });
                 reply = { jsonrpc: '2.0' as const, id: message.id, error: { code: error.code, message: error.message, data: error.data } };
             } else {
+                const product = state.phase === 'pinned' ? state.instance.product : undefined;
+                const server = product instanceof McpServer ? product.server : product;
+                if (
+                    server !== undefined &&
+                    (hasListenMiddleware(server) || dispatchInternalsOf(server).middleware.wrapsNotification('notifications/cancelled'))
+                ) {
+                    setListenHandler(server, handleListen);
+                    return false;
+                }
                 reply = listenRouter.serve(message);
             }
             await wire
@@ -476,7 +515,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
             // and DO NOT deliver to the instance (it never saw the listen
             // request). After this point nothing further is delivered for
             // that subscription id (post-cancel hardening).
-            if (cancelledId !== undefined && listenRouter.cancel(cancelledId)) {
+            if (cancelledId !== undefined && !instanceListens.has(cancelledId) && listenRouter.cancel(cancelledId)) {
                 return true;
             }
         }
@@ -793,6 +832,10 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
         // (the spec's graceful-close signal — `SubscriptionsListenResult`)
         // before the wire is closed, so the client distinguishes graceful end
         // from a transport drop.
+        if (current.phase === 'pinned' && instanceListens.size > 0) {
+            for (const end of instanceListens.values()) end();
+            await current.instance.channel.whenRequestsAnswered(LISTEN_CLOSE_TIMEOUT_MS);
+        }
         for (const result of listenRouter.teardownAll()) {
             await wire.send(result).catch(error => reportError(toError(error)));
         }

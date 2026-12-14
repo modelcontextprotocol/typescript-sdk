@@ -4,11 +4,11 @@
  * the wire, and an async `setup` failing `connect`.
  */
 
-import type { ClientExtension } from '@modelcontextprotocol/client';
+import type { ClientExtension, OutgoingRequestMiddleware } from '@modelcontextprotocol/client';
 import { Client } from '@modelcontextprotocol/client';
 import type { ServerExtension } from '@modelcontextprotocol/server';
 import { McpServer } from '@modelcontextprotocol/server';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { wire } from '../helpers/index';
@@ -41,7 +41,6 @@ verifies('extensions:registration:refused-method-names', async () => {
     expect(() => new McpServer(info, { extensions: [claims('notifications/cancelled')] })).toThrow('it is a core notification');
 
     const server = new McpServer(info);
-    expect(() => server.server.use('subscriptions/listen', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
     expect(() => server.server.use('notifications/cancelled', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
     const client = new Client(info);
     expect(() => client.use('tools/call', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
@@ -82,4 +81,58 @@ verifies('extensions:setup:async-failure-fails-connect', async ({ transport }: T
     };
     const client = new Client(info, { extensions: [failing] });
     await expect(wire(transport, () => new McpServer(info), client)).rejects.toThrow('setup failed');
+});
+
+verifies('extensions:middleware:outgoing', async ({ transport }: TestArgs) => {
+    const makeServer = () => {
+        const server = new McpServer(info);
+        server.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, ({ text }) => ({ content: [{ type: 'text', text }] }));
+        return server;
+    };
+    const layer =
+        (name: string): OutgoingRequestMiddleware =>
+        async (request, _ctx, next) => {
+            const { text } = request.params?.arguments as { text: string };
+            const result = await next({ ...request, params: { ...request.params, arguments: { text: `${text} > ${name}` } } });
+            return { ...result, content: [...(result.content as unknown[]), { type: 'text', text: name }] };
+        };
+    const client = new Client(info, {
+        extensions: [{ id: 'com.example/a', setup: ctx => ctx.useOutgoing('tools/call', layer('extension')) }]
+    });
+    client.useOutgoing('tools/call', layer('app'));
+    await using _ = await wire(transport, makeServer, client);
+
+    const { content } = await client.callTool({ name: 'echo', arguments: { text: 'caller' } });
+    expect(content).toEqual(['caller > extension > app', 'app', 'extension'].map(text => ({ type: 'text', text })));
+});
+
+verifies('extensions:middleware:notifications', async ({ transport }: TestArgs) => {
+    const method = 'com.example/event';
+    const makeServer = () => {
+        const server = new McpServer(info);
+        server.server.useNotification(method, (event, { direction }, next) =>
+            event.params?.n === 2 ? undefined : next({ method, params: { ...event.params, server: direction } })
+        );
+        server.registerTool('count', {}, async ctx => {
+            for (const n of [1, 2, 3, 4]) await ctx.mcpReq.notify({ method, params: { n } });
+            return { content: [] };
+        });
+        return server;
+    };
+    const events: unknown[] = [];
+    const client = new Client(info, {
+        extensions: [
+            {
+                id: 'com.example/a',
+                setup: ctx => ctx.setNotificationHandler(method, { params: z.looseObject({}) }, params => void events.push(params))
+            }
+        ]
+    });
+    client.useNotification(method, (event, { direction }, next) =>
+        event.params?.n === 3 ? undefined : next({ method, params: { ...event.params, client: direction } })
+    );
+    await using _ = await wire(transport, makeServer, client, { allowCustomMethods: true });
+
+    await client.callTool({ name: 'count' });
+    await vi.waitFor(() => expect(events).toEqual([1, 4].map(n => ({ n, server: 'outgoing', client: 'incoming' }))));
 });

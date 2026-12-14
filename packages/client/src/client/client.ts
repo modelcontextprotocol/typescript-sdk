@@ -34,11 +34,13 @@ import type {
     LoggingLevel,
     MessageExtraInfo,
     NonCompleteResultFlow,
+    Notification,
     NotificationMethod,
     ProtocolEra,
     ProtocolOptions,
     ReadResourceRequest,
     ReadResourceResult,
+    Request,
     RequestMethod,
     RequestOptions,
     ResolvedInputRequiredDriverConfig,
@@ -55,11 +57,14 @@ import type {
 } from '@modelcontextprotocol/core-internal';
 import {
     assertExtensionCapabilitiesUnowned,
+    assertRequiredCapabilities,
     assertWrappable,
     buildMcpParamHeaders,
     codecForVersion,
     DEFAULT_REQUEST_TIMEOUT_MSEC,
     DiscoverResultSchema,
+    dispatchInternalsOf,
+    extensionStateOf,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
     isJSONRPCErrorResponse,
@@ -68,6 +73,7 @@ import {
     isSpecType,
     legacyProtocolVersions,
     ListChangedOptionsBaseSchema,
+    MCP_PARAM_HEADER_PREFIX,
     mergeCapabilities,
     modernProtocolVersions,
     parseSchema,
@@ -528,7 +534,9 @@ interface ListenStateEntry {
      * failure, ack timeout, caller-signal abort, `_resetConnectionState` —
      * routes through it.
      */
-    settle: (outcome: { ack: SubscriptionFilter } | { cause: 'local' | 'graceful' | 'remote'; error?: Error }) => void;
+    settle: (outcome: { ack: SubscriptionFilter } | { cause: 'local' | 'graceful' | 'remote'; error?: Error; result?: Result }) => void;
+    /** Ends the subscription because its middleware threw. */
+    fail: (error: unknown) => void;
 }
 
 /**
@@ -674,6 +682,8 @@ export class Client extends Protocol<ClientContext> {
             // rejects, so a stale negotiated era / live listen state cannot
             // survive a failed close.
             this._resetConnectionState();
+            // The version probe's middleware runs before a transport is attached.
+            dispatchInternalsOf(this).middleware.abortOutgoing(new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed'));
         }
     }
 
@@ -712,7 +722,7 @@ export class Client extends Protocol<ClientContext> {
             this._listChangedConfig = options.listChanged;
         }
 
-        installClientExtensions(this, options?.extensions ?? [], options?.capabilities);
+        installClientExtensions(this, options?.extensions ?? [], () => this._capabilities);
     }
 
     protected override buildContext(ctx: BaseContext, _transportInfo?: MessageExtraInfo): ClientContext {
@@ -1036,6 +1046,10 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     override async connect(transport: Transport, options?: ConnectOptions): Promise<void> {
+        // The version probe goes out before `super.connect`, and carries the extensions' capabilities.
+        const extensionsReady = extensionStateOf(this)?.ready;
+        if (extensionsReady !== undefined) await extensionsReady;
+        assertRequiredCapabilities(this);
         // `!= null`: a persisted prior slot naturally revives as JSON `null`
         // — treat it like an absent option, not a shape error.
         if (options?.prior != null) {
@@ -1187,6 +1201,7 @@ export class Client extends Protocol<ClientContext> {
             const baseDeps = {
                 clientInfo: this._clientInfo,
                 capabilities: this._capabilities,
+                middleware: dispatchInternalsOf(this).middleware,
                 environment: detectProbeEnvironment(),
                 defaultTimeoutMs: options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC
             };
@@ -2077,6 +2092,7 @@ export class Client extends Protocol<ClientContext> {
         let state: 'opening' | 'open' | 'closed' = 'opening';
         let ackTimer: ReturnType<typeof setTimeout> | undefined;
         let onCallerAbort: (() => void) | undefined;
+        let pendingNext: { resolve(result: Result): void; reject(error: Error): void } | undefined;
         let resolveOpening!: (honored: SubscriptionFilter) => void;
         let rejectOpening!: (error: Error) => void;
         const opening = new Promise<SubscriptionFilter>((resolve, reject) => {
@@ -2092,7 +2108,7 @@ export class Client extends Protocol<ClientContext> {
             resolveClosed = resolve;
         });
 
-        const settle = (outcome: { ack: SubscriptionFilter } | { cause: 'local' | 'graceful' | 'remote'; error?: Error }): void => {
+        const settle: ListenStateEntry['settle'] = outcome => {
             if (state === 'closed') return;
             const wasOpening = state === 'opening';
             if (ackTimer !== undefined) {
@@ -2111,6 +2127,9 @@ export class Client extends Protocol<ClientContext> {
                 options?.signal?.removeEventListener('abort', onCallerAbort);
             }
             this._listenState.delete(listenId);
+            if (outcome.result === undefined)
+                pendingNext?.reject(outcome.error ?? new SdkError(SdkErrorCode.ConnectionClosed, 'subscriptions/listen was closed'));
+            else pendingNext?.resolve(outcome.result);
             // Abort the per-request signal so an HTTP SSE reader stops on a
             // remote-initiated close too (server-cancel / stream-end /
             // transport-drop). Idempotent; a no-op on transports that ignore
@@ -2141,6 +2160,16 @@ export class Client extends Protocol<ClientContext> {
             await this.notification({ method: 'notifications/cancelled', params: { requestId: listenId } }).catch(() => {});
         };
 
+        let sent = false;
+        const fail = (thrown: unknown): void => {
+            if (state === 'closed') return;
+            const wasOpen = state === 'open';
+            const error = thrown instanceof Error ? thrown : new Error(String(thrown));
+            settle({ cause: 'local', error });
+            if (sent) void wireTeardown();
+            if (wasOpen) this.onerror?.(error);
+        };
+
         const close = async (): Promise<void> => {
             if (state === 'closed') return;
             settle({ cause: 'local' });
@@ -2150,7 +2179,7 @@ export class Client extends Protocol<ClientContext> {
         // The per-subscription state is registered BEFORE the request is sent
         // so a synchronously-delivered ack (an in-process transport) cannot
         // race the registration.
-        this._listenState.set(listenId, { settle });
+        this._listenState.set(listenId, { settle, fail });
 
         const ackTimeout = options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC;
         ackTimer = setTimeout(() => {
@@ -2205,16 +2234,41 @@ export class Client extends Protocol<ClientContext> {
             // hitting this path after `close()` is a no-op.
             settle({ cause: 'remote', error: error instanceof Error ? error : new Error(String(error)) });
         };
-        try {
-            this.transport
-                .send(jsonrpcRequest, {
-                    requestSignal: requestAbort.signal,
-                    onRequestStreamEnd: () => settle({ cause: 'remote', error: new Error('subscriptions/listen: stream ended') })
-                })
-                .catch(routeSendFailure);
-        } catch (error) {
-            // A synchronous throw from send() (before it returns a promise).
-            routeSendFailure(error);
+        const transport = this.transport;
+        const send = (message: JSONRPCRequest): void => {
+            sent = true;
+            try {
+                transport
+                    .send(message, {
+                        requestSignal: requestAbort.signal,
+                        onRequestStreamEnd: () => settle({ cause: 'remote', error: new Error('subscriptions/listen: stream ended') })
+                    })
+                    .catch(routeSendFailure);
+            } catch (error) {
+                // A synchronous throw from send() (before it returns a promise).
+                routeSendFailure(error);
+            }
+        };
+        const { middleware } = dispatchInternalsOf(this);
+        if (middleware.wrapsOutgoing('subscriptions/listen')) {
+            // `settle` settles `next` before it aborts, so layers unwind with the subscription's own outcome.
+            middleware
+                .outgoing(
+                    { method: 'subscriptions/listen', params: { notifications: filter } },
+                    requestAbort.signal,
+                    ({ params }) =>
+                        new Promise((resolve, reject) => {
+                            if (pendingNext !== undefined) throw new Error('Middleware on subscriptions/listen can call next() only once');
+                            pendingNext = { resolve, reject };
+                            send({
+                                ...jsonrpcRequest,
+                                params: { ...params, _meta: { ...this._outboundMetaEnvelope(), ...params?._meta } }
+                            });
+                        })
+                )
+                .then(() => (sent ? close() : settle({ cause: 'local' })), fail);
+        } else {
+            send(jsonrpcRequest);
         }
 
         const honored = await opening;
@@ -2287,8 +2341,10 @@ export class Client extends Protocol<ClientContext> {
                 // Route through the era codec (the ack is 2026-only
                 // vocabulary): a malformed honored filter still settles the
                 // listen — `{}` means "nothing honored".
-                const honored = this._wireCodec().validateNotification('notifications/subscriptions/acknowledged', raw);
-                entry.settle({ ack: honored.ok ? honored.value.params.notifications : {} });
+                this._consumeNotification(raw, entry, ack => {
+                    const honored = this._wireCodec().validateNotification('notifications/subscriptions/acknowledged', ack);
+                    entry.settle({ ack: honored.ok ? honored.value.params.notifications : {} });
+                });
                 return;
             }
         }
@@ -2301,11 +2357,38 @@ export class Client extends Protocol<ClientContext> {
                 // once open, settle transitions to closed and `closed` resolves
                 // 'remote' so the consumer can observe the server-initiated
                 // close.
-                entry.settle({ cause: 'remote', error: new Error('subscriptions/listen: server cancelled the subscription') });
+                this._consumeNotification(raw, entry, () =>
+                    entry.settle({ cause: 'remote', error: new Error('subscriptions/listen: server cancelled the subscription') })
+                );
                 return;
             }
         }
         super._onnotification(raw, extra);
+    }
+
+    private _consumeNotification(raw: JSONRPCNotification, entry: ListenStateEntry, consume: (notification: Notification) => void): void {
+        dispatchInternalsOf(this)
+            .middleware.notification(raw, { direction: 'incoming', sessionId: this.transport?.sessionId }, consume)
+            .catch(entry.fail);
+    }
+
+    protected override _headersAfterMiddleware(
+        request: Request,
+        options: CallToolRequestOptions | undefined
+    ): Promise<RequestOptions['headers']> | undefined {
+        // A shared channel such as stdio has no headers, and waiting here would let later messages overtake this one.
+        if (request.method !== 'tools/call' || this.transport?.hasPerRequestStream !== true) return undefined;
+        if (this.getProtocolEra() !== 'modern' || detectProbeEnvironment() === 'browser') return undefined;
+        const { name, arguments: args } = (request.params ?? {}) as CallToolRequest['params'];
+        const definition = options?.toolDefinition?.name === name ? options?.toolDefinition : undefined;
+        return this._resolveXMcpHeaderScan(name, definition)
+            .catch(error => void this._reportStoreError(error))
+            .then(scan => {
+                if (!scan?.valid) return options?.headers;
+                const headers = { ...options?.headers };
+                for (const { headerName } of scan.declarations) delete headers[`${MCP_PARAM_HEADER_PREFIX}${headerName}`];
+                return { ...headers, ...buildMcpParamHeaders(scan.declarations, args) };
+            });
     }
 
     /**
@@ -2339,6 +2422,7 @@ export class Client extends Protocol<ClientContext> {
                 // may omit `_meta`).
                 entry.settle({
                     cause: 'graceful',
+                    result: response.result,
                     error: new SdkError(
                         SdkErrorCode.ConnectionClosed,
                         'subscriptions/listen: server closed the subscription gracefully before acknowledging'

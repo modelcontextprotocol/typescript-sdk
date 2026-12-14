@@ -27,11 +27,22 @@ import type {
     Implementation,
     JSONRPCRequest,
     RequestId,
+    Result,
     ServerCapabilities,
+    ServerContext,
     SubscriptionFilter
 } from '@modelcontextprotocol/core-internal';
-import { codecForVersion, MODERN_WIRE_REVISION, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY } from '@modelcontextprotocol/core-internal';
+import {
+    codecForVersion,
+    dispatchInternalsOf,
+    MODERN_WIRE_REVISION,
+    ProtocolError,
+    SERVER_INFO_META_KEY,
+    SUBSCRIPTION_ID_META_KEY
+} from '@modelcontextprotocol/core-internal';
+import * as z from 'zod/v4';
 
+import type { Server } from './server';
 import type { ServerEventBus } from './serverEventBus';
 import { honoredSubset, listenFilterAccepts, serverEventToNotification } from './serverEventBus';
 import { armSseKeepAlive, DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
@@ -109,6 +120,8 @@ export interface ListenRouter {
      * extends `ResultMetaObject`, so the serverInfo SHOULD applies there too).
      */
     serve(message: JSONRPCRequest, signal: AbortSignal | undefined, capabilities: ServerCapabilities, serverInfo: Implementation): Response;
+    /** Like `serve`, as the request handler of an instance whose middleware has to see the subscription. */
+    handle(message: JSONRPCRequest, ctx: ServerContext, capabilities: ServerCapabilities): Promise<void>;
     /**
      * Gracefully close every open subscription stream: emits the empty
      * `subscriptions/listen` JSON-RPC result (the spec's graceful-close
@@ -259,8 +272,49 @@ export function createListenRouter(options: ListenRouterOptions): ListenRouter {
         });
     }
 
+    const report = (error: unknown) => onerror?.(error instanceof Error ? error : new Error(String(error)));
+
+    async function handle(message: JSONRPCRequest, ctx: ServerContext, capabilities: ServerCapabilities): Promise<void> {
+        if (open.size >= maxSubscriptions) {
+            onerror?.(new Error(`subscriptions/listen refused: subscription limit reached (${maxSubscriptions})`));
+            throw new ProtocolError(-32_603, 'Subscription limit reached');
+        }
+        const filter = parseListenFilter(message);
+        if (filter === undefined) {
+            throw new ProtocolError(-32_602, "Invalid params: 'notifications' is required and must be a valid SubscriptionFilter");
+        }
+        const honored = honoredSubset(filter, capabilities);
+        const notify = (notification: Parameters<typeof stampSubscriptionId>[0]) =>
+            ctx.mcpReq.notify(stampSubscriptionId(notification, message.id));
+
+        const acknowledged = notify({ method: 'notifications/subscriptions/acknowledged', params: { notifications: honored } });
+        if (Object.keys(honored).length === 0) return acknowledged;
+
+        let unsubscribe: (() => void) | undefined;
+        let end!: () => void;
+        try {
+            await new Promise<void>((resolve, reject) => {
+                end = () => resolve();
+                acknowledged.catch(reject);
+                open.add(end);
+                ctx.mcpReq.signal.addEventListener('abort', end, { once: true });
+                unsubscribe = bus.subscribe(event => {
+                    if (listenFilterAccepts(honored, event)) notify(serverEventToNotification(event)).catch(report);
+                });
+            });
+        } finally {
+            open.delete(end);
+            try {
+                unsubscribe?.();
+            } catch (error) {
+                report(error);
+            }
+        }
+    }
+
     return {
         serve,
+        handle,
         closeAll() {
             for (const teardown of open) teardown(true);
         },
@@ -450,4 +504,25 @@ function notificationToServerEvent(method: string, uri: string | undefined): imp
             return { kind: 'resource_updated', uri: uri ?? '' };
         }
     }
+}
+
+/** How long a closing entry waits for middleware to pass on a subscription's final result. */
+export const LISTEN_CLOSE_TIMEOUT_MS = 1000;
+
+/** Whether `server` has middleware on `subscriptions/listen` or on a notification its stream carries. */
+export function hasListenMiddleware(server: Server): boolean {
+    const { middleware, wrapsRequest } = dispatchInternalsOf(server);
+    return (
+        wrapsRequest('subscriptions/listen') ||
+        ['notifications/subscriptions/acknowledged', ...CHANGE_NOTIFICATION_METHODS].some(method => middleware.wrapsNotification(method))
+    );
+}
+
+/** Serves `subscriptions/listen` through `server`'s own dispatch; `run` settles when the subscription ends. */
+export function setListenHandler(server: Server, run: (message: JSONRPCRequest, ctx: ServerContext) => Promise<void>): void {
+    server.setRequestHandler('subscriptions/listen', { params: z.looseObject({}) }, async (params, ctx): Promise<Result> => {
+        const { id, method, signal } = ctx.mcpReq;
+        if (!signal.aborted) await run({ jsonrpc: '2.0', id, method, params }, ctx);
+        return { _meta: { [SUBSCRIPTION_ID_META_KEY]: id } };
+    });
 }

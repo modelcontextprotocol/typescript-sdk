@@ -48,6 +48,9 @@ export { getDisplayName } from '../../shared/metadataUtils';
 // Logging
 export type { SdkLogger } from '../../shared/logger';
 
+// Middleware on outgoing requests and on notifications
+export type { NotificationMiddleware, NotificationMiddlewareContext, OutgoingRequestMiddleware } from '../../shared/messageMiddleware';
+
 // Protocol types and the Protocol base class
 export type {
     BaseContext,

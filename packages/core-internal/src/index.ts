@@ -15,6 +15,7 @@ export * from './shared/instrumentation';
 export * from './shared/logger';
 export * from './shared/mcpParamHeaders';
 export * from './shared/mediaType';
+export * from './shared/messageMiddleware';
 export * from './shared/metadataUtils';
 export * from './shared/openTelemetry';
 export * from './shared/protocol';

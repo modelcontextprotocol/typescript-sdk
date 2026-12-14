@@ -43,6 +43,7 @@ import type { Request, Response } from 'express';
 import express from 'express';
 import * as z from 'zod/v4';
 
+import { attachExtensionPointsApp, conformanceExtensions } from './extensionPoints/server';
 import { conformanceSkills } from './skills';
 
 // Server state
@@ -165,9 +166,13 @@ function createMcpServer() {
             // request that carries requestState is verified before the handler
             // runs. A rejection answers a wire-level -32602 with
             // data.reason 'invalid_request_state'.
-            requestState: { verify: requestStateCodec.verify }
+            requestState: { verify: requestStateCodec.verify },
+            extensions: conformanceExtensions(() => requestStateCodec.mint({}))
         }
     );
+
+    // SEP-3371: the application's middleware layer and the test_extension_points tool.
+    attachExtensionPointsApp(mcpServer, () => requestStateCodec.mint({}));
 
     // SEP-2640: skills/list, skills/get, resources/directory/read and the skill:// resource template.
     conformanceSkills.attach(mcpServer);

@@ -11,7 +11,15 @@
  * after a modern resolution; while the probe window is open, inbound messages
  * that are not the probe response are dropped with zero bytes written back.
  */
-import type { ClientCapabilities, DiscoverResult, Implementation, JSONRPCRequest, Transport } from '@modelcontextprotocol/core-internal';
+import type {
+    ClientCapabilities,
+    DiscoverResult,
+    Implementation,
+    JSONRPCRequest,
+    MessageMiddleware,
+    Result,
+    Transport
+} from '@modelcontextprotocol/core-internal';
 import {
     codecForVersion,
     isJSONRPCErrorResponse,
@@ -19,6 +27,7 @@ import {
     isModernProtocolVersion,
     legacyProtocolVersions,
     modernProtocolVersions,
+    ProtocolError,
     SdkError,
     SdkErrorCode,
     SdkHttpError,
@@ -435,6 +444,7 @@ function normalizeReply(reply: RawProbeReply, timeoutMs: number): ProbeOutcome {
 }
 
 export interface NegotiationDeps {
+    middleware?: MessageMiddleware;
     transport: Transport;
     clientInfo: Implementation;
     capabilities: ClientCapabilities;
@@ -483,7 +493,9 @@ export async function negotiateEra(
         // never counted against) the corrective continuation.
         let timeoutRetriesRemaining = maxRetries;
         for (;;) {
-            const reply = await window.exchange(
+            const reply = await exchangeThroughMiddleware(
+                window,
+                deps.middleware,
                 id => buildProbeRequest(id, requestedVersion, deps.clientInfo, deps.capabilities),
                 timeoutMs
             );
@@ -678,5 +690,49 @@ async function disposeSibling(sibling: Transport): Promise<void> {
         await (typeof dispose === 'function' ? dispose.call(sibling) : sibling.close());
     } catch {
         // ignore
+    }
+}
+
+async function exchangeThroughMiddleware(
+    window: ProbeWindow,
+    middleware: MessageMiddleware | undefined,
+    buildRequest: (id: string) => JSONRPCRequest,
+    timeoutMs: number
+): Promise<RawProbeReply> {
+    if (!middleware?.wrapsOutgoing('server/discover')) return window.exchange(buildRequest, timeoutMs);
+    let failure: RawProbeReply | undefined;
+    let exchanging = false;
+    // The exchange has its own timeout; this one bounds the time that layers spend before and after it.
+    const stalled = new AbortController();
+    const timedOut = () => new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out', { timeout: timeoutMs });
+    const watch = () => setTimeout(() => stalled.abort(timedOut()), timeoutMs);
+    let timer = watch();
+    try {
+        const result = await middleware.outgoing({ method: 'server/discover' }, stalled.signal, async ({ params }, signal) => {
+            if (exchanging) throw new Error('Middleware on the version probe must wait for next() before calling it again');
+            exchanging = true;
+            clearTimeout(timer);
+            const reply = await window.exchange(id => {
+                const probe = buildRequest(id);
+                return { ...probe, params: { ...params, _meta: { ...probe.params?._meta, ...params?._meta } } };
+            }, timeoutMs);
+            exchanging = false;
+            if (!signal.aborted) timer = watch();
+            failure = reply;
+            if (reply.kind === 'send-error') throw reply.error;
+            if (reply.kind === 'timeout') throw timedOut();
+            if (reply.kind === 'closed') throw new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
+            if (reply.error !== undefined) throw ProtocolError.fromError(reply.error.code, reply.error.message, reply.error.data);
+            failure = undefined;
+            return reply.result as Result;
+        });
+        if (result === undefined) throw new TypeError('Middleware on server/discover returned no result');
+        return { kind: 'response', result };
+    } catch (error) {
+        // A failed probe is classified by what the server did, however the middleware rethrew it.
+        if (failure !== undefined) return failure;
+        throw error;
+    } finally {
+        clearTimeout(timer);
     }
 }

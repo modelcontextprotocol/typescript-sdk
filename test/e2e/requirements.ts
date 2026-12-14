@@ -34,7 +34,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'extensions:registration:refused-method-names': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
-            'ctx.setRequestHandler refuses core request and notification names; use() and ctx.use throw a TypeError for a method they could never wrap: a notification, subscriptions/listen on a server, or a core request this side is never sent.',
+            'ctx.setRequestHandler refuses core request and notification names; use() and ctx.use throw a TypeError for a method they could never wrap: a notification, or a core request this side is never sent.',
         transports: ['inMemory'],
         note: 'local API; the transport plays no part'
     },
@@ -42,6 +42,16 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
             'Middleware on a request runs extension middleware first, in extension order, then middleware the application adds with use(), then the handler.'
+    },
+    'extensions:middleware:outgoing': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior:
+            'useOutgoing middleware edits a request before it is sent and its result before the caller sees it, extensions outside the application.'
+    },
+    'extensions:middleware:notifications': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior:
+            'useNotification middleware edits or suppresses each notification of a request, on the sending and the receiving side, without ending the request.'
     },
     'extensions:setup:async-failure-fails-connect': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',

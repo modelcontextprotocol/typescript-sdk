@@ -23,6 +23,7 @@ import {
 import { SkillsClient, SkillVerificationError } from '@modelcontextprotocol/client/ext/skills';
 import * as z from 'zod/v4';
 
+import { runExtensionPointsClient } from './extensionPoints/client';
 import { ConformanceOAuthProvider } from './helpers/conformanceOAuthProvider';
 import { DpopOAuthProvider } from './helpers/dpopClient';
 import { logger } from './helpers/logger';
@@ -952,6 +953,8 @@ registerScenarios(
     runSkillsLoadClient
 );
 registerScenario('sep-2640-client-no-prefetch', runSkillsNoPrefetchClient);
+
+registerScenario('sep-3371-client-extension-points', runExtensionPointsClient);
 
 // ============================================================================
 // Main entry point

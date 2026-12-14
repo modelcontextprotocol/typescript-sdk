@@ -3,14 +3,20 @@ import type {
     ClientContext,
     InferHandlerResult,
     JSONObject,
+    Notification,
+    NotificationMethod,
+    NotificationMiddleware,
+    OutgoingRequestMiddleware,
     RequestMethod,
     RequestMiddleware,
     StandardSchemaV1
 } from '@modelcontextprotocol/core-internal';
 import {
+    assertExtensionMethodFree,
+    dispatchInternalsOf,
     installExtensions,
+    requireCapability,
     requireExtension,
-    setExtensionRequestHandler,
     useAsExtension,
     writeExtensionCapability
 } from '@modelcontextprotocol/core-internal';
@@ -78,6 +84,11 @@ export interface ClientExtensionContext {
      */
     require(extensionId: `${string}/${string}`): void;
     /**
+     * Declares that this extension needs one of this client's core capabilities.
+     * `connect` rejects, naming both, when it isn't enabled by then.
+     */
+    requireCapability(capability: keyof ClientCapabilities): void;
+    /**
      * Middleware around whatever handler serves a server-to-client request
      * `method`. Throws a `TypeError` for a method it could never wrap, such as
      * a notification or a request the client sends. Runs outside middleware
@@ -85,6 +96,16 @@ export interface ClientExtensionContext {
      * extensions earlier in `extensions`. See `Protocol.use`.
      */
     use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): void;
+    /** Middleware around `method` requests this client sends, ordered like `use`. See `Protocol.useOutgoing`. */
+    useOutgoing(method: RequestMethod | (string & {}), middleware: OutgoingRequestMiddleware): void;
+    /** Middleware around `method` notifications this client sends or receives, ordered like `use`. See `Protocol.useNotification`. */
+    useNotification(method: NotificationMethod | (string & {}), middleware: NotificationMiddleware): void;
+    /** Registers the handler for a custom notification, with the same name checks as `setRequestHandler`. */
+    setNotificationHandler<P extends StandardSchemaV1>(
+        name: string,
+        schemas: { params: P },
+        handler: (params: StandardSchemaV1.InferOutput<P>, notification: Notification) => void | Promise<void>
+    ): void;
     /**
      * Registers the handler for a custom server-to-client request, like
      * `Client.setRequestHandler` with schemas, but checked: throws when `name`
@@ -109,7 +130,7 @@ export interface ClientExtensionContext {
 export function installClientExtensions(
     client: Client,
     extensions: readonly ClientExtension[],
-    capabilities: ClientCapabilities | undefined
+    capabilities: () => ClientCapabilities
 ): void {
     installExtensions(
         client,
@@ -130,11 +151,25 @@ function contextFor(client: Client, id: string, installed: ReadonlySet<string>):
         require(extensionId) {
             requireExtension('client', installed, id, extensionId);
         },
+        requireCapability(capability) {
+            requireCapability(client, id, capability);
+        },
         use(method, middleware) {
             useAsExtension(client, method, middleware);
         },
+        useOutgoing(method, middleware) {
+            dispatchInternalsOf(client).middleware.useOutgoing('extension', method, middleware);
+        },
+        useNotification(method, middleware) {
+            dispatchInternalsOf(client).middleware.useNotification('extension', method, middleware);
+        },
+        setNotificationHandler(name, schemas, handler) {
+            assertExtensionMethodFree(id, 'notification', name, dispatchInternalsOf(client).hasHandler(name));
+            client.setNotificationHandler(name, schemas, handler);
+        },
         setRequestHandler(name, schemas, handler) {
-            setExtensionRequestHandler(client, id, name, schemas, handler);
+            assertExtensionMethodFree(id, 'request', name, dispatchInternalsOf(client).hasHandler(name));
+            client.setRequestHandler(name, schemas, handler);
         },
         acceptResultType(method, resultType) {
             client.acceptResultType(method, resultType);

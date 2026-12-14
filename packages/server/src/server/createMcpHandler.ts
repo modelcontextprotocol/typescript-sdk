@@ -63,7 +63,13 @@ import {
 } from '@modelcontextprotocol/core-internal';
 
 import { invoke } from './invoke';
-import { createListenRouter, DEFAULT_MAX_SUBSCRIPTIONS } from './listenRouter';
+import {
+    createListenRouter,
+    DEFAULT_MAX_SUBSCRIPTIONS,
+    hasListenMiddleware,
+    LISTEN_CLOSE_TIMEOUT_MS,
+    setListenHandler
+} from './listenRouter';
 import { McpServer } from './mcp';
 import type { PerRequestResponseMode } from './perRequestTransport';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, readRequestBody, requestBodyTooLargeMessage, resolveMaxRequestBodySize } from './requestBody';
@@ -701,6 +707,8 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
 
     /** Modern per-request instances with an exchange still in flight (close() tears these down). */
     const inflight = new Set<Server>();
+    /** One promise per open subscription that an instance serves, settled when its exchange closes. */
+    const listening = new Set<Promise<void>>();
     let closed = false;
 
     const reportError = (error: Error) => {
@@ -814,7 +822,13 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // Authorization the consumer performs inside the factory therefore DOES
         // see listen requests, although token verification still belongs at the
         // middleware layer mounted in front of this entry.
-        if (route.messageKind === 'request' && route.message.method === 'subscriptions/listen') {
+        const isListen = route.messageKind === 'request' && route.message.method === 'subscriptions/listen';
+        if (isListen && hasListenMiddleware(server)) {
+            // The exception: middleware has to see the stream, so this instance stays connected to serve it.
+            setListenHandler(server, async (message, ctx) => {
+                if (!closed) await listenRouter.handle(message, ctx, server.getCapabilities());
+            });
+        } else if (isListen) {
             const capabilities = server.getCapabilities();
             const serverInfo = serverIdentityOf(server);
             void product.close().catch(reportError);
@@ -887,8 +901,14 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // Track the instance until its exchange tears down so close() can abort it.
         const previousOnClose = server.onclose;
         inflight.add(server);
+        let onListenClose: (() => void) | undefined;
+        if (isListen) {
+            const done: Promise<void> = new Promise<void>(resolve => (onListenClose = resolve)).then(() => void listening.delete(done));
+            listening.add(done);
+        }
         const onExchangeClose = () => {
             inflight.delete(server);
+            onListenClose?.();
             // Restore by identity so a handler installed during the exchange is kept.
             if (server.onclose === onExchangeClose) {
                 server.onclose = previousOnClose;
@@ -902,7 +922,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
                 classification: route.classification,
                 request,
                 ...(authInfo !== undefined && { authInfo }),
-                ...(responseMode !== undefined && { responseMode }),
+                ...(responseMode !== undefined && !isListen && { responseMode }),
                 ...(options.keepAliveMs !== undefined && { keepAliveMs: options.keepAliveMs })
             });
             if (route.messageKind === 'notification') {
@@ -923,6 +943,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             // connected instances until handler.close().
             await server.close().catch(() => {});
             inflight.delete(server);
+            onListenClose?.();
             reportError(toError(error));
             return internalServerErrorResponse(echoableRequestId(route.message));
         }
@@ -1026,6 +1047,14 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         close: async () => {
             closed = true;
             listenRouter.closeAll();
+            if (listening.size > 0) {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                await Promise.race([
+                    Promise.all(listening),
+                    new Promise(resolve => (timer = setTimeout(resolve, LISTEN_CLOSE_TIMEOUT_MS)))
+                ]);
+                clearTimeout(timer);
+            }
             const closing = [...inflight].map(server => server.close().catch(() => {}));
             inflight.clear();
             await Promise.all(closing);

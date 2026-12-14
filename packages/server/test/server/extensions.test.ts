@@ -192,7 +192,6 @@ describe('methods middleware can never wrap', () => {
         setup: ctx => ctx.use(method, (req, reqCtx, next) => next(req, reqCtx))
     });
     const cases: [string, string][] = [
-        ['subscriptions/listen', 'use: subscriptions/listen is answered by the HTTP and stdio entries before middleware runs'],
         ['notifications/cancelled', 'use: "notifications/cancelled" is a notification; use() wraps requests this server receives'],
         ['sampling/createMessage', 'use: this server never receives "sampling/createMessage"; use() wraps requests this server receives']
     ];

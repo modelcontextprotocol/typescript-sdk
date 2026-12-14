@@ -1,15 +1,22 @@
 import type {
     InferHandlerResult,
     JSONObject,
+    Notification,
+    NotificationMethod,
+    NotificationMiddleware,
+    OutgoingRequestMiddleware,
     RequestMethod,
     RequestMiddleware,
+    ServerCapabilities,
     ServerContext,
     StandardSchemaV1
 } from '@modelcontextprotocol/core-internal';
 import {
+    assertExtensionMethodFree,
+    dispatchInternalsOf,
     installExtensions,
+    requireCapability,
     requireExtension,
-    setExtensionRequestHandler,
     useAsExtension,
     writeExtensionCapability
 } from '@modelcontextprotocol/core-internal';
@@ -75,6 +82,11 @@ export interface ServerExtensionContext {
      */
     require(extensionId: `${string}/${string}`): void;
     /**
+     * Declares that this extension needs one of this server's core capabilities.
+     * `connect` rejects, naming both, when it isn't enabled by then.
+     */
+    requireCapability(capability: keyof ServerCapabilities): void;
+    /**
      * Middleware around whatever handler serves `method`, a request this server
      * receives, including a core method or another extension's: it may answer,
      * transform or refuse. Throws a `TypeError` for a method it could never wrap. Runs
@@ -83,6 +95,16 @@ export interface ServerExtensionContext {
      * `Protocol.use` for how middleware composes.
      */
     use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ServerContext>): void;
+    /** Middleware around `method` requests this server sends, ordered like `use`. See `Protocol.useOutgoing`. */
+    useOutgoing(method: RequestMethod | (string & {}), middleware: OutgoingRequestMiddleware): void;
+    /** Middleware around `method` notifications this server sends or receives, ordered like `use`. See `Protocol.useNotification`. */
+    useNotification(method: NotificationMethod | (string & {}), middleware: NotificationMiddleware): void;
+    /** Registers the handler for a custom notification, with the same name checks as `setRequestHandler`. */
+    setNotificationHandler<P extends StandardSchemaV1>(
+        name: string,
+        schemas: { params: P },
+        handler: (params: StandardSchemaV1.InferOutput<P>, notification: Notification) => void | Promise<void>
+    ): void;
     /**
      * Registers the handler for a custom request method, like
      * `Server.setRequestHandler` with schemas, but checked: throws when `name`
@@ -102,7 +124,7 @@ export function installServerExtensions(mcp: McpServer, extensions: readonly Ser
     installExtensions(
         server,
         extensions,
-        server.getCapabilities(),
+        () => server.getCapabilities(),
         capabilities => server.registerCapabilities(capabilities),
         (id, installed) => contextFor(mcp, id, installed)
     );
@@ -119,11 +141,25 @@ function contextFor(mcp: McpServer, id: string, installed: ReadonlySet<string>):
         require(extensionId) {
             requireExtension('server', installed, id, extensionId);
         },
+        requireCapability(capability) {
+            requireCapability(server, id, capability);
+        },
         use(method, middleware) {
             useAsExtension(server, method, middleware);
         },
+        useOutgoing(method, middleware) {
+            dispatchInternalsOf(server).middleware.useOutgoing('extension', method, middleware);
+        },
+        useNotification(method, middleware) {
+            dispatchInternalsOf(server).middleware.useNotification('extension', method, middleware);
+        },
+        setNotificationHandler(name, schemas, handler) {
+            assertExtensionMethodFree(id, 'notification', name, dispatchInternalsOf(server).hasHandler(name));
+            server.setNotificationHandler(name, schemas, handler);
+        },
         setRequestHandler(name, schemas, handler) {
-            setExtensionRequestHandler(server, id, name, schemas, handler);
+            assertExtensionMethodFree(id, 'request', name, dispatchInternalsOf(server).hasHandler(name));
+            server.setRequestHandler(name, schemas, handler);
         }
     };
 }

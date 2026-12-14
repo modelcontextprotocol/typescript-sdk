@@ -44,6 +44,7 @@ import {
     PROTOCOL_VERSION_META_KEY,
     ProtocolError,
     ProtocolErrorCode,
+    SUBSCRIPTION_ID_META_KEY,
     SUPPORTED_PROTOCOL_VERSIONS
 } from '../types/index';
 import type { StandardSchemaV1 } from '../util/standardSchema';
@@ -58,10 +59,12 @@ import {
     isSpecRequestMethod,
     MODERN_WIRE_REVISION
 } from '../wire/codec';
-import { extensionStateOf } from './extensions';
+import { assertRequiredCapabilities, extensionStateOf } from './extensions';
 import { manualInputRequiredValue, partitionInputResponses } from './inputRequiredEngine';
 import type { GuardedScope, ProtocolInstrumentation } from './instrumentation';
 import { outcomeForAbort, outcomeForError, runInScope, startScope, traceContextCarrier } from './instrumentation';
+import type { NotificationMiddleware, OutgoingRequestMiddleware } from './messageMiddleware';
+import { MessageMiddleware } from './messageMiddleware';
 import type { Transport, TransportSendOptions } from './transport';
 
 /**
@@ -185,6 +188,13 @@ export interface NonCompleteResultFlow<T extends StandardSchemaV1 = StandardSche
     retry(params: Record<string, unknown> | undefined, legOptions: RequestOptions): Promise<unknown>;
 }
 
+type ResultHandler<R> = (
+    response: { result: Result },
+    scope: GuardedScope | undefined,
+    resolve: (value: R | PromiseLike<R>) => void,
+    reject: (error: unknown) => void
+) => void;
+
 /**
  * Options that can be given per notification.
  */
@@ -238,6 +248,19 @@ export function useAsExtension<ContextT extends BaseContext>(
     middleware: RequestMiddleware<ContextT>
 ): void {
     addExtensionMiddleware(protocol, method, middleware);
+}
+
+interface DispatchInternals {
+    middleware: MessageMiddleware;
+    wrapsRequest(method: string): boolean;
+    hasHandler(method: string): boolean;
+}
+
+let readDispatchInternals: <ContextT extends BaseContext>(protocol: Protocol<ContextT>) => DispatchInternals;
+
+/** What extension contexts and the serving entries need from `protocol`; package-internal. */
+export function dispatchInternalsOf<ContextT extends BaseContext>(protocol: Protocol<ContextT>): DispatchInternals {
+    return readDispatchInternals(protocol);
 }
 
 /**
@@ -633,6 +656,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
     private _requestMiddleware: Array<{ method: string; middleware: RequestMiddleware<ContextT> }> = [];
     /** Middleware installed by extensions with `ctx.use`; it runs outside `_requestMiddleware`. */
     private _extensionMiddleware: Array<{ method: string; middleware: RequestMiddleware<ContextT> }> = [];
+    private _messageMiddleware = new MessageMiddleware();
     /** Extension result kinds accepted per method (see `acceptResultType`). */
     private _acceptedResultTypes: Map<string, Set<string>> = new Map();
     private _requestHandlerAbortControllers: Map<RequestId, AbortController> = new Map();
@@ -868,6 +892,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         // Wait for asynchronous extension setups; a failed one fails the connect.
         const extensionsReady = extensionStateOf(this)?.ready;
         if (extensionsReady !== undefined) await extensionsReady;
+        assertRequiredCapabilities(this);
         this._transport = transport;
         const _onclose = this.transport?.onclose;
         this._transport.onclose = () => {
@@ -937,6 +962,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
             for (const controller of requestHandlerAbortControllers.values()) {
                 controller.abort(error);
             }
+
+            this._messageMiddleware.abortOutgoing(error);
         }
     }
 
@@ -1000,10 +1027,23 @@ export abstract class Protocol<ContextT extends BaseContext> {
         const handler = this._notificationHandlers.get(notification.method);
         const fallback = this.fallbackNotificationHandler;
 
+        const wrapped = this._messageMiddleware.wrapsNotification(notification.method);
+
         // Ignore notifications not being subscribed to.
-        if (handler === undefined && fallback === undefined) {
+        if (handler === undefined && fallback === undefined && !wrapped) {
             return;
         }
+
+        const deliver = (message: JSONRPCNotification) => (handler === undefined ? fallback?.(message) : handler(message, codec));
+        const sessionId = this._transport?.sessionId;
+        const dispatch = () =>
+            wrapped
+                ? this._messageMiddleware.notification(
+                      notification,
+                      { direction: 'incoming', sessionId, authInfo: extra?.authInfo },
+                      message => deliver({ jsonrpc: '2.0', ...message })
+                  )
+                : deliver(notification);
 
         const scope = this._startInbound(
             rawNotification,
@@ -1012,9 +1052,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         );
 
         // Starting with Promise.resolve() puts any synchronous errors into the monad as well.
-        runInScope(scope, () =>
-            Promise.resolve().then(() => (handler === undefined ? fallback!(notification) : handler(notification, codec)))
-        ).then(
+        runInScope(scope, () => Promise.resolve().then(dispatch)).then(
             () => scope?.end({ type: 'delivered' }),
             error => {
                 scope?.end({ type: 'failed', error });
@@ -1495,17 +1533,158 @@ export abstract class Protocol<ContextT extends BaseContext> {
         // Whether an `acceptResultType` kind reaches the caller's schema (explicit-schema calls) or is refused (typed calls).
         acceptExtensionResultTypes = false
     ): Promise<StandardSchemaV1.InferOutput<T>> {
-        const { relatedRequestId, resumptionToken, onresumptiontoken, headers } = options ?? {};
         // Flow start for non-complete result resolution: `maxTotalTimeout`
         // bounds the WHOLE flow, so the budget is measured from the original
         // request, not from when an extension takes over after the first leg.
         const flowStartedAt = Date.now();
 
+        const onResult: ResultHandler<StandardSchemaV1.InferOutput<T>> = (response, scope, resolve, reject) => {
+            // Extension result kinds (see `acceptResultType`) reach an explicit schema as-is; typed calls refuse them on every era.
+            if (this._isAcceptedResultType(request.method, response.result)) {
+                if (!acceptExtensionResultTypes) {
+                    const resultType = (response.result as { resultType: string }).resultType;
+                    reject(
+                        new SdkError(
+                            SdkErrorCode.UnsupportedResultType,
+                            `Unsupported result type '${resultType}' for ${request.method}: pass a result schema to request() to receive it`,
+                            { resultType, method: request.method }
+                        )
+                    );
+                    return;
+                }
+                validateStandardSchema(resultSchema, response.result).then(parseResult => {
+                    if (parseResult.success) {
+                        resolve(parseResult.data);
+                    } else {
+                        reject(new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${request.method}: ${parseResult.error}`));
+                    }
+                }, reject);
+                return;
+            }
+
+            // Codec decode hop — the structural V-1 home. The era codec
+            // owns the raw-first resultType postures (Q1-SD3):
+            // - 2026 era: REQUIRED discriminator; absent → typed error
+            //   naming the spec violation; input_required → driver seam;
+            //   unknown kind → invalid, no retry; complete → wire-exact
+            //   parse then lift.
+            // - 2025 era: resultType is foreign vocabulary → strip-on-
+            //   lift, then today's schema validation decides.
+            // Either way a non-complete body can never be masked into a
+            // hollow success by a tolerant result schema.
+            // Guarded: this callback runs synchronously inside
+            // `_onresponse`, so a throw out of the decode hop would
+            // otherwise propagate into the transport's onmessage instead
+            // of failing this request.
+            let decoded: ReturnType<WireCodec['decodeResult']>;
+            try {
+                decoded = codec.decodeResult(request.method, response.result);
+            } catch (error) {
+                const decodeError = error instanceof Error ? error : new Error(String(error));
+                scope?.end({ type: 'failed', error: decodeError });
+                return reject(decodeError);
+            }
+            if (decoded.kind === 'invalid') {
+                scope?.end({ type: 'failed', error: decoded.error });
+                return reject(decoded.error);
+            }
+            if (decoded.kind === 'input_required') {
+                scope?.end({ type: 'result', result: response.result });
+                // Manual mode (the primitive any driver layers over):
+                // hand the input-required value back to the caller.
+                if (options?.allowInputRequired === true) {
+                    return resolve(manualInputRequiredValue(decoded) as StandardSchemaV1.InferOutput<T>);
+                }
+                // Non-complete result extension point: the role class may
+                // resolve the flow itself (the Client wires the
+                // multi-round-trip auto-fulfilment engine here). The base
+                // default is the typed UnsupportedResultType error.
+                const flow: NonCompleteResultFlow<T> = {
+                    codec,
+                    request,
+                    resultSchema,
+                    options,
+                    flowStartedAt,
+                    retry: (params, legOptions) =>
+                        this._requestWithSchemaViaCodec(
+                            codec,
+                            params === undefined ? { method: request.method } : { method: request.method, params },
+                            resultSchema,
+                            legOptions,
+                            acceptExtensionResultTypes
+                        )
+                };
+                // Embedded input requests are fulfilled in this leg's context, so their spans nest under it.
+                const inputRequired = decoded;
+                return resolve(
+                    runInScope(scope, () => this._resolveNonCompleteResult(inputRequired, flow)) as Promise<StandardSchemaV1.InferOutput<T>>
+                );
+            }
+            const result = decoded.result;
+
+            validateStandardSchema(resultSchema, result).then(
+                parseResult => {
+                    if (parseResult.success) {
+                        scope?.end({ type: 'result', result: response.result });
+                        resolve(parseResult.data);
+                    } else {
+                        const error = new SdkError(
+                            SdkErrorCode.InvalidResult,
+                            `Invalid result for ${request.method}: ${parseResult.error}`
+                        );
+                        scope?.end({ type: 'failed', error });
+                        reject(error);
+                    }
+                },
+                error => {
+                    scope?.end({ type: 'failed', error });
+                    reject(error);
+                }
+            );
+        };
+
+        if (!this._transport || !this._messageMiddleware.wrapsOutgoing(request.method)) {
+            return this._exchange(codec, request, options, onResult);
+        }
+        // The latest answered leg's scope stays open until its result has been validated.
+        let openLeg: { scope: GuardedScope | undefined; result: Result } | undefined;
+        const endOpenLeg = () => openLeg?.scope?.end({ type: 'result', result: openLeg.result });
+        return this._messageMiddleware
+            .outgoing(request, options?.signal, async (leg, signal) => {
+                const pendingHeaders = this._headersAfterMiddleware(leg, options);
+                const headers = pendingHeaders === undefined ? options?.headers : await pendingHeaders;
+                return this._exchange<Result>(codec, leg, { ...options, headers, signal }, ({ result }, scope, resolve) => {
+                    endOpenLeg();
+                    openLeg = { scope, result };
+                    resolve(result);
+                });
+            })
+            .then(
+                result => new Promise((resolve, reject) => onResult({ result }, openLeg?.scope, resolve, reject)),
+                error => {
+                    endOpenLeg();
+                    throw error;
+                }
+            );
+    }
+
+    /** Hook for a subclass that mirrors params into headers, which outgoing middleware may have made stale. */
+    protected _headersAfterMiddleware(
+        _request: Request,
+        _options: RequestOptions | undefined
+    ): Promise<RequestOptions['headers']> | undefined {
+        return undefined;
+    }
+
+    /** One JSON-RPC request and its response: id, timeout, progress and cancellation. */
+    private _exchange<R>(codec: WireCodec, request: Request, options: RequestOptions | undefined, onResult: ResultHandler<R>): Promise<R> {
+        const { relatedRequestId, resumptionToken, onresumptiontoken, headers } = options ?? {};
+
         let onAbort: (() => void) | undefined;
         let cleanupMessageId: number | undefined;
 
         // Send the request
-        return new Promise<StandardSchemaV1.InferOutput<T>>((resolve, reject) => {
+        return new Promise<R>((resolve, reject) => {
             const earlyReject = (error: unknown) => {
                 reject(error);
             };
@@ -1629,110 +1808,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     return reject(response);
                 }
 
-                // Extension result kinds (see `acceptResultType`) reach an explicit schema as-is; typed calls refuse them on every era.
-                if (this._isAcceptedResultType(request.method, response.result)) {
-                    if (!acceptExtensionResultTypes) {
-                        const resultType = (response.result as { resultType: string }).resultType;
-                        reject(
-                            new SdkError(
-                                SdkErrorCode.UnsupportedResultType,
-                                `Unsupported result type '${resultType}' for ${request.method}: pass a result schema to request() to receive it`,
-                                { resultType, method: request.method }
-                            )
-                        );
-                        return;
-                    }
-                    validateStandardSchema(resultSchema, response.result).then(parseResult => {
-                        if (parseResult.success) {
-                            resolve(parseResult.data);
-                        } else {
-                            reject(new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${request.method}: ${parseResult.error}`));
-                        }
-                    }, reject);
-                    return;
-                }
-
-                // Codec decode hop — the structural V-1 home. The era codec
-                // owns the raw-first resultType postures (Q1-SD3):
-                // - 2026 era: REQUIRED discriminator; absent → typed error
-                //   naming the spec violation; input_required → driver seam;
-                //   unknown kind → invalid, no retry; complete → wire-exact
-                //   parse then lift.
-                // - 2025 era: resultType is foreign vocabulary → strip-on-
-                //   lift, then today's schema validation decides.
-                // Either way a non-complete body can never be masked into a
-                // hollow success by a tolerant result schema.
-                // Guarded: this callback runs synchronously inside
-                // `_onresponse`, so a throw out of the decode hop would
-                // otherwise propagate into the transport's onmessage instead
-                // of failing this request.
-                let decoded: ReturnType<WireCodec['decodeResult']>;
-                try {
-                    decoded = codec.decodeResult(request.method, response.result);
-                } catch (error) {
-                    const decodeError = error instanceof Error ? error : new Error(String(error));
-                    scope?.end({ type: 'failed', error: decodeError });
-                    return reject(decodeError);
-                }
-                if (decoded.kind === 'invalid') {
-                    scope?.end({ type: 'failed', error: decoded.error });
-                    return reject(decoded.error);
-                }
-                if (decoded.kind === 'input_required') {
-                    scope?.end({ type: 'result', result: response.result });
-                    // Manual mode (the primitive any driver layers over):
-                    // hand the input-required value back to the caller.
-                    if (options?.allowInputRequired === true) {
-                        return resolve(manualInputRequiredValue(decoded) as StandardSchemaV1.InferOutput<T>);
-                    }
-                    // Non-complete result extension point: the role class may
-                    // resolve the flow itself (the Client wires the
-                    // multi-round-trip auto-fulfilment engine here). The base
-                    // default is the typed UnsupportedResultType error.
-                    const flow: NonCompleteResultFlow<T> = {
-                        codec,
-                        request,
-                        resultSchema,
-                        options,
-                        flowStartedAt,
-                        retry: (params, legOptions) =>
-                            this._requestWithSchemaViaCodec(
-                                codec,
-                                params === undefined ? { method: request.method } : { method: request.method, params },
-                                resultSchema,
-                                legOptions,
-                                acceptExtensionResultTypes
-                            )
-                    };
-                    // Embedded input requests are fulfilled in this leg's context, so their spans nest under it.
-                    const inputRequired = decoded;
-                    return resolve(
-                        runInScope(scope, () => this._resolveNonCompleteResult(inputRequired, flow)) as Promise<
-                            StandardSchemaV1.InferOutput<T>
-                        >
-                    );
-                }
-                const result = decoded.result;
-
-                validateStandardSchema(resultSchema, result).then(
-                    parseResult => {
-                        if (parseResult.success) {
-                            scope?.end({ type: 'result', result: response.result });
-                            resolve(parseResult.data);
-                        } else {
-                            const error = new SdkError(
-                                SdkErrorCode.InvalidResult,
-                                `Invalid result for ${request.method}: ${parseResult.error}`
-                            );
-                            scope?.end({ type: 'failed', error });
-                            reject(error);
-                        }
-                    },
-                    error => {
-                        scope?.end({ type: 'failed', error });
-                        reject(error);
-                    }
-                );
+                onResult(response, scope, resolve, reject);
             });
 
             onAbort = () => cancel(options?.signal?.reason, 'cancelled');
@@ -1844,8 +1920,18 @@ export abstract class Protocol<ContextT extends BaseContext> {
         await this._sendNotificationMessage(jsonrpcNotification, options);
     }
 
+    private _sendNotificationMessage(message: JSONRPCNotification, options?: TransportSendOptions): Promise<void> {
+        if (!this._messageMiddleware.wrapsNotification(message.method)) return this._writeNotification(message, options);
+        return this._messageMiddleware.notification(message, { direction: 'outgoing', sessionId: this._transport?.sessionId }, edited => {
+            // The subscription id correlates the notification with its request, so the SDK owns it.
+            const id = message.params?._meta?.[SUBSCRIPTION_ID_META_KEY];
+            if (id !== undefined) edited.params = { ...edited.params, _meta: { ...edited.params?._meta, [SUBSCRIPTION_ID_META_KEY]: id } };
+            return this._writeNotification(this._envelopeOutbound({ jsonrpc: '2.0', ...edited }), options);
+        });
+    }
+
     /** Writes an outbound notification to the transport, observed by the instrumentation when one is configured. */
-    private async _sendNotificationMessage(message: JSONRPCNotification, options?: TransportSendOptions): Promise<void> {
+    private async _writeNotification(message: JSONRPCNotification, options?: TransportSendOptions): Promise<void> {
         const transport = this._transport;
         if (!transport) return;
         const { message: outbound, scope } = this._startOutbound(message);
@@ -2020,17 +2106,16 @@ export abstract class Protocol<ContextT extends BaseContext> {
      * middleware around it, Koa-shaped: `await next(request, ctx)` yields the
      * result and the middleware returns what goes on the wire.
      *
-     * It wraps requests this side receives. A core notification,
-     * `subscriptions/listen` on a server (the HTTP and stdio entries answer
-     * it before any middleware) and a core request this side is never sent
-     * throw a `TypeError`.
+     * It wraps requests this side receives. A core notification and a core
+     * request this side is never sent throw a `TypeError`; see
+     * `useNotification` and `useOutgoing` for those.
      *
      * Middleware sits at the JSON-RPC level, before the handler's own
      * steps: wire-only material (the reserved `_meta` envelope keys,
      * `inputResponses`, `requestState`) is already lifted onto `ctx.mcpReq`,
      * params are not validated yet, `ctx.mcpReq.requestState()` is
      * the raw wire value (the server's `requestState.verify` hook has not run),
-     * and a result the middleware returns without calling `next` skips the
+     * and a result the middleware makes up or edits skips the
      * handler's result validation.
      *
      * Middleware composes at dispatch time, so middleware installed before
@@ -2061,6 +2146,51 @@ export abstract class Protocol<ContextT extends BaseContext> {
             const index = this._requestMiddleware.indexOf(entry);
             if (index !== -1) this._requestMiddleware.splice(index, 1);
         };
+    }
+
+    /**
+     * Installs middleware around `method` requests this side sends, ordered like `use`.
+     *
+     * Each call to `next` sends one request, with its own id and timeout, and
+     * yields the peer's result before it is validated, or throws the peer's
+     * error. What the middleware returns is validated as if the peer had sent
+     * it, so on 2026-07-28 it needs a `resultType`. Each round of an
+     * `input_required` exchange passes through separately.
+     *
+     * Experimental: may change in a minor release while the extensions SEPs settle.
+     *
+     * @returns A function that removes the middleware.
+     * @experimental
+     */
+    useOutgoing(method: RequestMethod | string, middleware: OutgoingRequestMiddleware): () => void {
+        return this._messageMiddleware.useOutgoing('application', method, middleware);
+    }
+
+    /**
+     * Installs middleware around `method` notifications this side sends or
+     * receives, ordered like `use`. Not calling `next` suppresses the notification.
+     *
+     * Call `next` before awaiting anything, so that middleware cannot reorder
+     * messages; a later call rejects. Asynchronous work can follow it.
+     *
+     * Experimental: may change in a minor release while the extensions SEPs settle.
+     *
+     * @returns A function that removes the middleware.
+     * @experimental
+     */
+    useNotification(method: NotificationMethod | string, middleware: NotificationMiddleware): () => void {
+        return this._messageMiddleware.useNotification('application', method, middleware);
+    }
+
+    /**
+     * The ids of the installed extensions, in order. The list is complete before any `setup` runs.
+     *
+     * Experimental: may change in a minor release while the extensions SEPs settle.
+     *
+     * @experimental
+     */
+    getExtensionIds(): string[] {
+        return [...(extensionStateOf(this)?.owned ?? [])];
     }
 
     /**
@@ -2120,6 +2250,11 @@ export abstract class Protocol<ContextT extends BaseContext> {
             protocol.assertMiddlewareMethod(method);
             protocol._extensionMiddleware.push({ method, middleware });
         };
+        readDispatchInternals = protocol => ({
+            middleware: protocol._messageMiddleware,
+            wrapsRequest: method => protocol._middlewareFor(method).length > 0,
+            hasHandler: method => protocol._requestHandlers.has(method) || protocol._notificationHandlers.has(method)
+        });
     }
 
     /** Throws when middleware on `method` could never run on this side; `Client` and `Server` check. */
@@ -2142,7 +2277,20 @@ export abstract class Protocol<ContextT extends BaseContext> {
         // Wrap innermost first, so the first middleware ends up outermost.
         for (const middleware of stack.toReversed()) {
             const next = composed;
-            composed = async (request, ctx) => middleware(request, ctx, next);
+            composed = async (request, ctx) => {
+                const { jsonrpc, id } = request;
+                const requestMeta = request.params?._meta;
+                const ctxMeta = ctx.mcpReq._meta;
+                return middleware(request, ctx, (nextRequest, nextCtx) => {
+                    // `ctx.mcpReq._meta` follows an edited request, unless the middleware set it too.
+                    const _meta = nextRequest.params?._meta;
+                    const stale = _meta !== requestMeta && nextCtx.mcpReq._meta === ctxMeta;
+                    return next(
+                        { ...nextRequest, jsonrpc, id, method },
+                        stale ? { ...nextCtx, mcpReq: { ...nextCtx.mcpReq, _meta } } : nextCtx
+                    );
+                });
+            };
         }
         return composed;
     }
