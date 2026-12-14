@@ -290,7 +290,8 @@ export class EventsExtension implements ServerExtension {
             },
             addFanOut: fanOut => {
                 this.#fanOuts.push(fanOut);
-            }
+            },
+            strandAfter: ms => this.#webhooks?.strandAfter(ms)
         });
     }
 
@@ -422,7 +423,7 @@ export class EventsExtension implements ServerExtension {
     async settled(options?: { signal?: AbortSignal }): Promise<void> {
         const signal = options?.signal;
         if (signal?.aborted === true) throw signal.reason;
-        await untilAborted(this.#webhooks?.settled() ?? Promise.resolve(), signal);
+        await untilAborted(this.#webhooks?.settled(signal) ?? Promise.resolve(), signal);
     }
 
     /**

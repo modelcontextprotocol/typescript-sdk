@@ -16,7 +16,7 @@ import { checkedBatch, errorObject, floorOf, maxAgeSince, pagesOn, replayBuffer,
 import type { EventRegistry, RegisteredEvent } from './registry';
 import type { CheckContext, WebhookRedelivery, WebhookSender, WebhookSubscriptionRecord, WebhookSubscriptionStore } from './types';
 import type { SubscriptionValidator, ValidSubscription } from './validation';
-import { abortQuietly, MAX_HELD_MESSAGES, recoveryDue, STRANDED_AFTER_MS, WebhookEngine } from './webhookEngine';
+import { abortQuietly, MAX_HELD_MESSAGES, RECOVER_EVERY_MS, recoveryDue, STRANDED_AFTER_MS, WebhookEngine } from './webhookEngine';
 
 // The shortest TTL granted, whatever the client suggests.
 const TTL_FLOOR_MS = 60_000;
@@ -111,15 +111,30 @@ interface Emitted {
     readonly previous: string | null;
 }
 
-// The emits of one event type that one store listing delivers, in emit order; `dropped` when its cap dropped some, or the pass before it failed for good, so every subscription it lists gets a gap.
-interface Pass {
+// One piece of an event type's work, run one at a time in order: a fan-out pass, or the replay of an emit-only subscribe.
+interface Task {
+    // What recovery's report calls it.
+    readonly what: string;
+    // When it started, or last made progress; recovery gives up on it after STRANDED_AFTER_MS without progress (`stranded`, so its late steps deliver nothing) and starts the next task.
+    progressAt?: number;
+    stranded: boolean;
+    // Never rejects.
+    run(): Promise<void>;
+    // Marks as lost what it held, once recovery gives up on it.
+    lost(): void;
+}
+
+// An event type's tasks: the one running, and those waiting, oldest first.
+interface TypeQueue {
+    running?: Task;
+    readonly waiting: Task[];
+}
+
+// The emits of one event type that one store listing delivers, in emit order; `dropped` when its cap dropped some, or the pass before it failed for good, so every subscription it lists gets a gap. It makes progress when it lists a record or hands the engine a delivery.
+interface Pass extends Task {
     readonly entry: RegisteredEvent;
     readonly emits: Emitted[];
     dropped: boolean;
-    // When it started, last listed a record or last handed the engine a delivery; recovery gives up on it after STRANDED_AFTER_MS without either (`stranded`, so its late steps deliver nothing), and `release` lets the type's next pass go.
-    progressAt?: number;
-    stranded: boolean;
-    readonly release: () => void;
 }
 
 // One event type's dropped emits since the last report and the latest of them, when that report went out, and the timer of the next.
@@ -143,17 +158,16 @@ function unref(timer: ReturnType<typeof setTimeout>): ReturnType<typeof setTimeo
     return timer;
 }
 
-// Runs `task` once the tasks queued before it under `key` have settled; once `released` resolves, the tasks queued after it no longer wait for it.
-function enqueue<T>(queues: Queues, key: string, task: () => Promise<T>, released?: Promise<void>): Promise<T> {
+// Runs `task` once the tasks queued before it under `key` have settled.
+function enqueue<T>(queues: Queues, key: string, task: () => Promise<T>): Promise<T> {
     const run = (queues.get(key) ?? Promise.resolve()).then(task);
     const ran = run.then(
         () => {},
         () => {}
     );
-    const settled = released === undefined ? ran : Promise.race([ran, released]);
-    queues.set(key, settled);
-    void settled.then(() => {
-        if (queues.get(key) === settled) queues.delete(key);
+    queues.set(key, ran);
+    void ran.then(() => {
+        if (queues.get(key) === ran) queues.delete(key);
     });
     return run;
 }
@@ -190,17 +204,19 @@ export class WebhookSubscriptions implements SubscriptionSource {
     readonly #subscribing = new Set<Subscribing>();
     // Creates past the quota check that have no watch yet.
     readonly #starting = new Set<Subscribing>();
-    // The fan-out of one event type runs one pass at a time, so each subscription's deliveries reach the engine in position order.
-    readonly #byName: Queues = new Map();
+    // By event type: its passes and create-time replays, one at a time, so each subscription's deliveries reach the engine in position order. A task that ends, or recovery, starts the next one by a direct call: Cloudflare Workers drop a promise's continuations once the request that made it has ended.
+    readonly #types = new Map<string, TypeQueue>();
     // By event type: the pass not yet started, which the type's next emits join.
     readonly #pending = new Map<string, Pass>();
     readonly #drops = new Map<string, Drops>();
     // Event types whose last pass failed for good, so the next pass to run gives every subscription it reaches a gap.
     readonly #failedPasses = new Set<string>();
-    // By event type: the pass running now.
-    readonly #running = new Map<string, Pass>();
+    // The settled() calls waiting, each on a promise made in its caller's request, which every change wakes.
+    readonly #waiters = new Set<() => void>();
     // When stranded passes were last looked for.
     #recoveredAt: number | undefined;
+    // How long a task goes without progress before recovery gives up on it; the test hook shortens it.
+    #strandedAfterMs = STRANDED_AFTER_MS;
 
     constructor(deps: WebhookDeps) {
         this.#deps = deps;
@@ -211,7 +227,8 @@ export class WebhookSubscriptions implements SubscriptionSource {
             onerror: error => deps.report(error),
             watches: id => this.#watched.has(id),
             retryDelaysMs: deps.retryDelaysMs,
-            retryQueue: deps.retryQueue
+            retryQueue: deps.retryQueue,
+            onchange: () => this.#wake()
         });
     }
 
@@ -288,24 +305,22 @@ export class WebhookSubscriptions implements SubscriptionSource {
         let pass = this.#pending.get(name);
         // An emit of an updated or re-registered type starts a pass of its own.
         if (pass?.entry !== entry) {
-            let release!: () => void;
-            const released = new Promise<void>(resolve => (release = resolve));
-            const started: Pass = { entry, emits: [], dropped: false, stranded: false, release };
-            this.#pending.set(name, started);
-            enqueue(
-                this.#byName,
-                name,
-                () => {
+            const started: Pass = {
+                what: 'a pass',
+                entry,
+                emits: [],
+                dropped: false,
+                stranded: false,
+                run: () => {
                     if (this.#pending.get(name) === started) this.#pending.delete(name);
                     if (this.#failedPasses.delete(name)) started.dropped = true;
-                    started.progressAt = Date.now();
-                    this.#running.set(name, started);
-                    return this.#deliverPass(started).finally(() => {
-                        if (this.#running.get(name) === started) this.#running.delete(name);
-                    });
+                    return this.#deliverPass(started).catch((error: unknown) => this.#deps.report(error));
                 },
-                released
-            ).catch((error: unknown) => this.#deps.report(error));
+                // As a pass that failed for good: the next pass gives every subscription it reaches a gap.
+                lost: () => this.#failedPasses.add(name)
+            };
+            this.#pending.set(name, started);
+            this.#queueTask(name, started);
             pass = started;
         }
         pass.emits.push({ buffered, cursor, previous });
@@ -334,12 +349,11 @@ export class WebhookSubscriptions implements SubscriptionSource {
         await Promise.all([...ids].map(id => this.#end(id, name, error)));
     }
 
-    // Resolves once every fan-out pass queued so far has run, or was given up on as stranded, and the engine is not busy, waiting for work queued meanwhile too; the queue's tails never reject, and subscription tasks are not waited on, so a hook may await it.
-    async settled(): Promise<void> {
+    // Resolves once every fan-out pass and create-time replay queued so far has run, or was given up on as stranded, and the engine is not busy, waiting for work queued meanwhile too, or once `signal` aborts; subscription tasks are not waited on, so a hook may await it.
+    async settled(signal?: AbortSignal): Promise<void> {
         this.#recover();
-        while (this.#byName.size > 0 || this.#engine.busy) {
-            await Promise.all(this.#byName.values());
-            await this.#engine.settled();
+        while (signal?.aborted !== true && (this.#types.size > 0 || this.#engine.busy)) {
+            await this.#change(signal);
             this.#recover();
         }
     }
@@ -348,6 +362,69 @@ export class WebhookSubscriptions implements SubscriptionSource {
     redeliver(redelivery: WebhookRedelivery): Promise<void> {
         this.#recover();
         return this.#engine.redeliver(redelivery);
+    }
+
+    // Resolves at the next change, at the abort of `signal`, or after RECOVER_EVERY_MS: recovery then runs, and the caller's request holds a timer of its own, as Cloudflare Workers cancel a request left waiting with none.
+    async #change(signal: AbortSignal | undefined): Promise<void> {
+        let wake!: () => void;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await new Promise<void>(resolve => {
+                wake = resolve;
+                this.#waiters.add(wake);
+                timer = unref(setTimeout(wake, RECOVER_EVERY_MS));
+                signal?.addEventListener('abort', wake, { once: true });
+            });
+        } finally {
+            clearTimeout(timer);
+            this.#waiters.delete(wake);
+            signal?.removeEventListener('abort', wake);
+        }
+    }
+
+    // Wakes every settled() call waiting, by a direct call to each.
+    #wake(): void {
+        for (const wake of this.#waiters) wake();
+    }
+
+    // Adds a task to the event type's queue, which starts it after the caller's step once nothing of the type runs.
+    #queueTask(name: string, task: Task): void {
+        const queue = this.#types.get(name);
+        if (queue !== undefined) {
+            queue.waiting.push(task);
+            return;
+        }
+        this.#types.set(name, { waiting: [task] });
+        queueMicrotask(() => this.#next(name));
+    }
+
+    // Starts the type's oldest waiting task unless one runs, or drops the queue once none waits.
+    #next(name: string): void {
+        const queue = this.#types.get(name);
+        if (queue === undefined || queue.running !== undefined) return;
+        const task = queue.waiting.shift();
+        if (task === undefined) {
+            this.#types.delete(name);
+            this.#wake();
+            return;
+        }
+        queue.running = task;
+        task.progressAt = Date.now();
+        void task.run().then(() => this.#finish(name, task));
+    }
+
+    // Ends `task`, which finished or which recovery gave up on, and starts the next unless that was done already.
+    #finish(name: string, task: Task): void {
+        const queue = this.#types.get(name);
+        if (queue?.running !== task) return;
+        queue.running = undefined;
+        this.#next(name);
+    }
+
+    // Sets how long work goes unanswered or without progress before recovery gives up on it, for tests.
+    strandAfter(ms: number): void {
+        this.#strandedAfterMs = ms;
+        this.#engine.strandAfter(ms);
     }
 
     // Drops what this process holds, without onUnsubscribe, as a process restart would; the store keeps its records.
@@ -479,17 +556,37 @@ export class WebhookSubscriptions implements SubscriptionSource {
         const replay = replayBuffer(buffer, watched.entry, watched.ctx, watched.args, from, maxAgeMs, report);
         // Emits after the replay read start a pass behind this task, which they find the record from.
         this.#pending.delete(record.name);
-        return enqueue(this.#byName, record.name, async () => {
-            const terminated = takeTermination(subscribing);
-            if (terminated !== undefined) throw terminated;
-            this.#engine.track(record.id, replay.cursor);
-            await this.#deps.store.put(record);
-            const checked = await Promise.all(replay.events.map(event => checkedSelection(watched.entry, event, report)));
-            for (const event of checked) if (event !== undefined) this.#engine.deliver(record, event, event.cursor ?? null, replay.cursor);
-            // The buffered events after the last one delivered were skipped for this subscription, so the watermark moves past them once delivery settles.
-            this.#engine.advance(record.id, replay.position);
-            return { ...replay, events: [] };
+        return new Promise<Batch>((resolve, reject) => {
+            const task: Task = {
+                what: `the replay of subscription ${record.id}`,
+                stranded: false,
+                run: () => this.#replay(record, watched, replay, subscribing, task).then(resolve, reject),
+                // It tracked the subscription before its store write, so a gap tells of the replay should the record be stored.
+                lost: () => this.#engine.markGap(record, replay.cursor)
+            };
+            this.#queueTask(record.name, task);
         });
+    }
+
+    // Tracks and stores the subscription, then hands the engine its replay; one recovery gave up on meanwhile hands it nothing, as the type's later passes may have delivered.
+    async #replay(
+        record: WebhookSubscriptionRecord,
+        watched: Watched,
+        replay: Batch,
+        subscribing: Subscribing,
+        task: Task
+    ): Promise<Batch> {
+        const { report } = this.#deps;
+        const terminated = takeTermination(subscribing);
+        if (terminated !== undefined) throw terminated;
+        this.#engine.track(record.id, replay.cursor);
+        await this.#deps.store.put(record);
+        const checked = await Promise.all(replay.events.map(event => checkedSelection(watched.entry, event, report)));
+        if (task.stranded) return { ...replay, events: [] };
+        for (const event of checked) if (event !== undefined) this.#engine.deliver(record, event, event.cursor ?? null, replay.cursor);
+        // The buffered events after the last one delivered were skipped for this subscription, so the watermark moves past them once delivery settles.
+        this.#engine.advance(record.id, replay.position);
+        return { ...replay, events: [] };
     }
 
     // A new grant and a rotated secret; the client's cursor seeds the watermark only where this process tracks none (a type without replay seeds `null`), and a check type's loop started here keeps to `floor`. The first refresh this process answers for an emit-only subscription with replay it did not create reports a gap when its buffer cannot serve the client's cursor, and so does the next refresh when it retries with that cursor.
@@ -732,20 +829,20 @@ export class WebhookSubscriptions implements SubscriptionSource {
         return makeContext({ name: record.name, subscriptionId: record.id, principal: record.principal, mode: 'webhook', signal });
     }
 
-    // Lets the type's next pass go past one that made no progress for more than STRANDED_AFTER_MS, as Cloudflare Workers drop a finished request's I/O and timers unsettled; that pass failed for good. At most once a second.
+    // Starts the type's next task past one that made no progress for more than STRANDED_AFTER_MS, as Cloudflare Workers drop a finished request's I/O and timers unsettled; what that task held is marked lost. At most once a second.
     #recover(): void {
         const now = Date.now();
         if (!recoveryDue(this.#recoveredAt, now)) return;
         this.#recoveredAt = now;
-        for (const [name, pass] of this.#running) {
-            if (now - pass.progressAt! <= STRANDED_AFTER_MS) continue;
-            this.#running.delete(name);
-            pass.stranded = true;
-            this.#failedPasses.add(name);
+        for (const [name, queue] of this.#types) {
+            const task = queue.running;
+            if (task === undefined || now - task.progressAt! <= this.#strandedAfterMs) continue;
+            task.stranded = true;
+            task.lost();
             this.#deps.report(
-                new Error(`webhook fan-out of '${name}': gave up on a pass that made no progress for ${STRANDED_AFTER_MS} ms`)
+                new Error(`webhook fan-out of '${name}': gave up on ${task.what} that made no progress for ${this.#strandedAfterMs} ms`)
             );
-            pass.release();
+            this.#finish(name, task);
         }
     }
 

@@ -27,6 +27,8 @@ export interface EventsTestHook {
     addTrustedOrigin(origin: string): void;
     addSource(source: SubscriptionSource): void;
     addFanOut(fanOut: EmitFanOut): void;
+    // Sets how long webhook work goes unanswered or without progress before recovery gives up on it (default 60 s).
+    strandAfter(ms: number): void;
 }
 
 export function installTestHook(target: object, hook: EventsTestHook): void {

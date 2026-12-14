@@ -3042,6 +3042,25 @@ describe('settled()', () => {
         await Promise.all([first.done, second.done]);
     });
 
+    it('resolves once the subscription whose POST it waits on is unsubscribed, or the process restarts', async () => {
+        for (const drop of ['unsubscribe', 'restart'] as const) {
+            const respond: Respond = request => (isVerification(request) ? echo()(request) : new Promise<never>(() => {}));
+            const { events, post, hook } = replica({ respond });
+            const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+            const alice = client(events);
+            subscribed(await alice.subscribe());
+            await handle.emit({ data: { n: 1 } });
+            await post.until(2);
+            const waiting = settling(events);
+            await settle();
+            expect(waiting.resolved()).toBe(false);
+
+            if (drop === 'unsubscribe') resultOf(await alice.unsubscribe());
+            else hook.restart();
+            await waiting.done;
+        }
+    });
+
     it('does not deadlock when onSubscribe awaits it', async () => {
         let waited = false;
         const { events } = replica();
@@ -3491,6 +3510,71 @@ describe('work that outlives its request', () => {
         listing.release();
         await events.settled();
         expect(post.deliveries()).toHaveLength(2);
+    });
+
+    it('sends no gap, and refreshes answer truncated: false, for a type without replay after a pass failed for good or was stranded', async () => {
+        const flaky = new FlakyStore();
+        const failed = replica({ webhookStore: flaky, onerror: vi.fn() });
+        const first = failed.events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        const alice = client(failed.events);
+        subscribed(await alice.subscribe());
+        // The pass lists three times, 100 ms and 200 ms apart, then fails for good.
+        flaky.fail(3, 0);
+        await first.emit({ eventId: 'lost', data: { n: 1 } });
+        await vi.advanceTimersByTimeAsync(300);
+        await first.emit({ eventId: 'next', data: { n: 2 } });
+        await failed.events.settled();
+        expect(failed.post.deliveries().map(request => bodyOf(request).eventId ?? bodyOf(request).type)).toEqual(['next']);
+        expect(subscribed(await alice.subscribe()).truncated).toBe(false);
+
+        const gated = new GatedStore();
+        const stranded = replica({ webhookStore: gated, onerror: vi.fn() });
+        const second = stranded.events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        const bob = client(stranded.events);
+        subscribed(await bob.subscribe());
+        const listing = gated.hold('listByName');
+        await second.emit({ eventId: 'lost', data: { n: 1 } });
+        await listing.reached;
+        await vi.advanceTimersByTimeAsync(61_000);
+        await second.emit({ eventId: 'next', data: { n: 2 } });
+        await stranded.events.settled();
+        expect(stranded.post.deliveries().map(request => bodyOf(request).eventId ?? bodyOf(request).type)).toEqual(['next']);
+        expect(subscribed(await bob.subscribe()).truncated).toBe(false);
+    });
+
+    it("drops a subscribe's replay stranded on its store write, so the type's next pass runs, and that subscription gets a gap for the replay", async () => {
+        const store = new GatedStore();
+        const onerror = vi.fn();
+        const { events, post } = replica({ webhookStore: store, onerror });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        const alice = client(events);
+        const { cursor: start } = subscribed(await alice.subscribe());
+        await handle.emit({ eventId: 'first', data: { n: 1 } });
+        await events.settled();
+        // Bob's replay holds `first`; the runtime dropped its store write with the request that made it.
+        const write = store.hold('put');
+        const bobs = alice.subscribe({ url: OTHER_HOOK, cursor: start });
+        await write.reached;
+        await vi.advanceTimersByTimeAsync(61_000);
+
+        await handle.emit({ eventId: 'next', data: { n: 2 } });
+        await events.settled();
+        const to = (url: string) =>
+            post
+                .deliveries()
+                .filter(request => request.url === url)
+                .map(request => bodyOf(request).eventId ?? bodyOf(request).type);
+        expect(to(HOOK)).toEqual(['first', 'next']);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ message: expect.stringMatching(/^webhook fan-out of 'e': gave up on the replay of subscription /) })
+        );
+
+        // Its late completion delivers no replay; the next acknowledged event to it brings a gap.
+        write.release();
+        subscribed(await bobs);
+        await handle.emit({ eventId: 'later', data: { n: 3 } });
+        await events.settled();
+        expect(to(OTHER_HOOK)).toEqual(['later', 'gap']);
     });
 
     it('does not touch work that is merely slow', async () => {
