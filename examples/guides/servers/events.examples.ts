@@ -328,7 +328,7 @@ const serverless = new EventsExtension({
     getPrincipal: principalOf,
     // Short enough for one invocation, where a `terminated` body waits them out; events without a cursor wait them out in the queue.
     webhookRetryDelaysMs: [1000, 3000],
-    // Each failed POST of an event without a cursor goes to the queue, to be redelivered after its wait.
+    // Each failed POST of an event without a cursor, with a wait left, goes to the queue to be redelivered after that wait.
     webhookRetryQueue: redelivery => queue.send(redelivery, redelivery.delayMs)
 });
 

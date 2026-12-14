@@ -98,7 +98,7 @@ The receiver answers `2xx` once it has queued an event in memory, so events queu
 The receiver can run apart from the subscribing client, such as in a serverless function or a forward proxy, with the secrets in storage both reach. Make each secret with `generateWebhookSecret()` before a raw `events/subscribe`, and check each POST with `verifyWebhookRequest()`.
 
 ```ts source="../../examples/guides/clients/events.examples.ts#webhook_standalone"
-import type { VerifiedWebhookRequest } from '@modelcontextprotocol/client/ext/events';
+import type { SubscribeEventsResult, VerifiedWebhookRequest } from '@modelcontextprotocol/client/ext/events';
 import { generateWebhookSecret, verifyWebhookRequest } from '@modelcontextprotocol/client/ext/events';
 import { SubscribeEventsResultSchema } from '@modelcontextprotocol/core/ext/events';
 
@@ -107,21 +107,25 @@ const pendingSecrets = new Set<string>();
 const secretsById = new Map<string, string[]>();
 const deliveries = new Map<string, VerifiedWebhookRequest>();
 
-// The subscriber: a new secret, pending until the server names the subscription.
+// The subscriber: a new secret, pending while the subscribe runs, and bound to the subscription the server names once it succeeds.
 const secret = generateWebhookSecret();
 pendingSecrets.add(secret);
-const subscribed = await client.request(
-    {
-        method: 'events/subscribe',
-        params: {
-            name: 'ticket.updated',
-            arguments: { queue: 'billing' },
-            delivery: { mode: 'webhook', url: 'https://hooks.example.com/mcp/standalone', secret }
-        }
-    },
-    SubscribeEventsResultSchema
-);
-pendingSecrets.delete(secret);
+let subscribed: SubscribeEventsResult;
+try {
+    subscribed = await client.request(
+        {
+            method: 'events/subscribe',
+            params: {
+                name: 'ticket.updated',
+                arguments: { queue: 'billing' },
+                delivery: { mode: 'webhook', url: 'https://hooks.example.com/mcp/standalone', secret }
+            }
+        },
+        SubscribeEventsResultSchema
+    );
+} finally {
+    pendingSecrets.delete(secret);
+}
 secretsById.set(subscribed.id, [secret]);
 
 // The receiver, served at the webhook URL in a process of its own.
