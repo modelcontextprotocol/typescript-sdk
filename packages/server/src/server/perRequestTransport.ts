@@ -448,7 +448,7 @@ export class PerRequestHTTPServerTransport implements Transport {
         try {
             this._sse.controller.enqueue(this._sse.encoder.encode(frame));
         } catch (error) {
-            this.onerror?.(new Error(`Failed to write to the response stream: ${error}`));
+            this.onerror?.(new Error(`Failed to write to the response stream: ${error}`, { cause: error }));
         }
     }
 }
