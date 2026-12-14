@@ -252,6 +252,12 @@ export class UriTemplate {
         return patterns;
     }
 
+    private matchEncoded(uri: string, pattern: string): RegExpMatchArray | null {
+        // A URI percent-encodes spaces and non-ASCII characters (RFC 6570 section 3.1); lone surrogates have no encoding.
+        const encoded = pattern.replaceAll(/[^!-~\p{Surrogate}]/gu, char => `(?:${char}|${encodeURIComponent(char)})`);
+        return encoded === pattern ? null : uri.match(new RegExp(encoded));
+    }
+
     match(uri: string): Variables | null {
         UriTemplate.validateLength(uri, MAX_TEMPLATE_LENGTH, 'URI');
         let pattern = '^';
@@ -272,7 +278,8 @@ export class UriTemplate {
         pattern += '$';
         UriTemplate.validateLength(pattern, MAX_REGEX_LENGTH, 'Generated regex pattern');
         const regex = new RegExp(pattern);
-        const match = uri.match(regex);
+        // Try the text as written first, so a %20 inside a value isn't taken for a literal space.
+        const match = uri.match(regex) ?? this.matchEncoded(uri, pattern);
 
         if (!match) return null;
 

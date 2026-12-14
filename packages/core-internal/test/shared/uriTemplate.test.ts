@@ -86,6 +86,24 @@ describe('UriTemplate', () => {
     });
 
     describe('matching', () => {
+        it('should match spaces and non-ASCII literal text as written or percent-encoded', () => {
+            const template = new UriTemplate('notes:le café/{page}');
+            expect(template.match('notes:le café/menu')).toEqual({ page: 'menu' });
+            expect(template.match('notes:le caf%C3%A9/menu')).toEqual({ page: 'menu' });
+            expect(template.match('notes:le%20caf%C3%A9/menu')).toEqual({ page: 'menu' });
+            expect(template.match('notes:le%20caf%C3%A9%2Fmenu')).toBeNull();
+        });
+
+        it('should prefer literal text as written over its encoded form inside a value', () => {
+            const template = new UriTemplate('notes:{date} {title}');
+            const uri = template.expand({ date: '2026-01-05', title: 'Team sync' });
+            expect(template.match(uri)).toEqual({ date: '2026-01-05', title: 'Team%20sync' });
+        });
+
+        it('should match literal text that cannot be percent-encoded', () => {
+            expect(new UriTemplate('/\uD83D/{page}').match('/\uD83D/menu')).toEqual({ page: 'menu' });
+        });
+
         it('should match simple strings and extract variables', () => {
             const template = new UriTemplate('http://example.com/users/{username}');
             const match = template.match('http://example.com/users/fred');
