@@ -275,6 +275,8 @@ interface WebhookReceiver {
     /** Secrets of subscribes still waiting for their id. */
     pending: Set<string>;
     posts: WebhookPost[];
+    /** Holds the answer to attempt 1 of each `webhook-id` until the returned function is called. */
+    holdFirstAnswers(): () => void;
     close(): Promise<void>;
 }
 
@@ -287,6 +289,7 @@ async function startWebhookReceiver(): Promise<WebhookReceiver> {
     const secretsById = new Map<string, string[]>();
     const attempts = new Map<string, number>();
     const posts: WebhookPost[] = [];
+    let gate: Promise<void> | undefined;
     const answer = async (request: Request, at: number): Promise<Response> => {
         const result = await verifyWebhookRequest(request, { forSubscription: id => secretsById.get(id), pending: () => pending });
         if (result.kind === 'verification') {
@@ -300,6 +303,7 @@ async function startWebhookReceiver(): Promise<WebhookReceiver> {
         const attempt = (attempts.get(result.webhookId) ?? 0) + 1;
         attempts.set(result.webhookId, attempt);
         const status = attempt === 1 ? 503 : 200;
+        if (attempt === 1 && gate !== undefined) await gate;
         const n = result.kind === 'event' ? (result.event.data as { n: number }).n : undefined;
         posts.push({ kind: result.kind, webhookId: result.webhookId, n, status, at });
         return new Response(null, { status });
@@ -323,6 +327,16 @@ async function startWebhookReceiver(): Promise<WebhookReceiver> {
         origin: url.origin,
         pending,
         posts,
+        holdFirstAnswers: () => {
+            let open!: () => void;
+            gate = new Promise<void>(resolve => {
+                open = resolve;
+            });
+            return () => {
+                gate = undefined;
+                open();
+            };
+        },
         close: async () => {
             server.closeAllConnections();
             await new Promise(resolve => server.close(resolve));
@@ -573,15 +587,22 @@ export default {
         it('with ctx.waitUntil(events.settled()), the retry runs after the response', async () => {
             const url = `${receiver!.origin}/hooks/wait`;
             await subscribeNote(url);
-            const response = await fetch(`http://127.0.0.1:${port}/emit?n=2&wait=1`);
-            const respondedAt = Date.now();
-            expect(response.status).toBe(202);
+            // The worker gets its 503, and starts the retry timer, only once the client holds the 202.
+            const open = receiver!.holdFirstAnswers();
+            let respondedAt: number;
+            try {
+                const response = await fetch(`http://127.0.0.1:${port}/emit?n=2&wait=1`);
+                respondedAt = Date.now();
+                expect(response.status).toBe(202);
+            } finally {
+                open();
+            }
             await vi.waitFor(() => expect(postsOf(2)).toHaveLength(2), { timeout: 5000 });
             const [first, second] = postsOf(2) as [WebhookPost, WebhookPost];
             expect(second.webhookId).toBe(first.webhookId);
             expect([first.status, second.status]).toEqual([503, 200]);
             expect(second.at - first.at).toBeGreaterThanOrEqual(100);
-            expect(second.at).toBeGreaterThanOrEqual(respondedAt);
+            expect(second.at - respondedAt).toBeGreaterThanOrEqual(100);
 
             // An unsubscribe in a later request than the subscribe.
             await expect(eventsRequest('events/unsubscribe', { name: 'note', delivery: { url } })).resolves.toBeDefined();
