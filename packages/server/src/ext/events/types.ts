@@ -173,7 +173,12 @@ export interface EmitOnlyEventDefinition<I extends StandardSchemaWithJSON, P ext
      * never resume from a cursor, or on hosts whose processes share a webhook store but not an emit buffer (serverless
      * functions, several replicas), where a process that delivers to a subscription created before it started otherwise
      * reports a gap. Poll keeps each lease's place in the buffer, so callers that share a lease (the same principal,
-     * event name and arguments) split its events between them. Default `true`.
+     * event name and arguments) split its events between them.
+     *
+     * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+     *
+     * @default true
+     * @experimental
      */
     replay?: boolean;
 }
