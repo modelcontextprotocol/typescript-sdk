@@ -3840,6 +3840,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             'A webhook POST that fails is attempted again after each wait in webhookRetryDelaysMs, under the same webhook-id, then abandoned.'
     },
+    'typescript:events:webhook:settled': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-event-delivery`,
+        behavior: 'After await emit() and await events.settled(), every webhook POST the emit started has been answered.'
+    },
     'events:webhook:terminated': {
         ...EVENTS_CELLS,
         source: `${EVENTS_SPEC}#subscription-termination`,

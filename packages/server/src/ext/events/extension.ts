@@ -34,7 +34,7 @@ import { installTestHook } from './testHook';
 import type { CheckEventDefinition, EmitOnlyEventDefinition, EmitOnlyEventHandle, EventHandle, EventInput, EventsOptions } from './types';
 import type { SubscriptionRequest } from './validation';
 import { assertRequestLength, SubscriptionValidator } from './validation';
-import { DEFAULT_RETRY_DELAYS_MS } from './webhookEngine';
+import { DEFAULT_RETRY_DELAYS_MS, untilAborted } from './webhookEngine';
 import { WebhookSubscriptions } from './webhookSubscriptions';
 
 // The live subscriptions of one delivery mode, which `remove()`, a schema change and `terminate()` end.
@@ -367,6 +367,26 @@ export class EventsExtension implements ServerExtension {
             }
         };
         return emitOnly;
+    }
+
+    /**
+     * Waits for every webhook fan-out pass started so far to read the store, and for every event POST and `gap` or
+     * `terminated` body to be acknowledged, refused (410 or 413) or abandoned after its last retry, including work
+     * started while it waits. It does not wait for messages held while a subscription's delivery is suspended, `check`
+     * loops, expiry timers, push or poll. It rejects with the signal's reason once `signal` aborts, and resolves at once
+     * without webhook delivery.
+     *
+     * For hosts that freeze or end the process once a request is answered: `await` it after `emit()`, or pass it to
+     * `waitUntil`.
+     *
+     * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+     *
+     * @experimental
+     */
+    async settled(options?: { signal?: AbortSignal }): Promise<void> {
+        const signal = options?.signal;
+        if (signal?.aborted === true) throw signal.reason;
+        await untilAborted(this.#webhooks?.settled() ?? Promise.resolve(), signal);
     }
 
     // Runs `serve` only on a server bound to 2026-07-28 or later; the request's `_meta` envelope does not decide.

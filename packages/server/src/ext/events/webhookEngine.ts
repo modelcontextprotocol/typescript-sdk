@@ -251,7 +251,7 @@ function verificationError(reason: DeliveryErrorCategory): EventsError {
 }
 
 // Settles as `promise` does, or rejects with its reason once `signal` aborts.
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
     if (signal === undefined) return promise;
     return new Promise<T>((resolve, reject) => {
         const abort = (): void => reject(signal.reason);
@@ -298,6 +298,8 @@ export class WebhookEngine {
     #lifetime: AbortController | undefined;
     // When this engine started, or clear() started it again as a restart would; a reading of 0 waits for the first use, as deployed Cloudflare Workers read 0 from the clock at module scope.
     #startedAt: number | undefined;
+    // What settled() waits on: resolved by #notify() at each change, and made again by the next wait.
+    #changed: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
 
     constructor(options: WebhookEngineOptions) {
         this.#sender = options.sender;
@@ -337,6 +339,18 @@ export class WebhookEngine {
         let minutes = 0;
         for (const tracked of this.#tracked.values()) minutes += tracked.window.length;
         return minutes;
+    }
+
+    // Whether a message waits for a slot, holds one or waits out a retry, or a control body is queued; parked messages do not count.
+    get busy(): boolean {
+        if (this.#controls.size > 0) return true;
+        for (const tracked of this.#tracked.values()) if (tracked.running + tracked.waiting.length + tracked.retrying > 0) return true;
+        return false;
+    }
+
+    // Resolves once the engine is not busy, waiting for work queued meanwhile too.
+    async settled(): Promise<void> {
+        while (this.busy) await this.#nextChange();
     }
 
     // One attempt, which the subscribe call waits for, after the host's verification in flight; throws `callbackEndpointError` with the failure category as `data.reason`, or `resourceExhausted` at the host's limit, when the principal holds its places, or once its verifications failed too often at the host or anywhere.
@@ -503,6 +517,25 @@ export class WebhookEngine {
     // The start time, taken at the first use when the clock read 0 at construction or clear(); every public method calls it first, except clear() and the getters.
     #use(): number {
         return (this.#startedAt ??= this.#now());
+    }
+
+    // The promise the next #notify() resolves.
+    #nextChange(): Promise<void> {
+        if (this.#changed === undefined) {
+            let resolve!: () => void;
+            const promise = new Promise<void>(settle => {
+                resolve = settle;
+            });
+            this.#changed = { promise, resolve };
+        }
+        return this.#changed.promise;
+    }
+
+    // Wakes settled() to look at busy again: a message left its slot, wait or retry, a control body ended, or a subscription's state was dropped.
+    #notify(): void {
+        const changed = this.#changed;
+        this.#changed = undefined;
+        changed?.resolve();
     }
 
     // The pair's handshake in flight, or a new one; `signal` (the subscribe request's) stops this caller waiting for it.
@@ -733,6 +766,7 @@ export class WebhookEngine {
         // Gap attempts that waited on this state try again once the caller is done, unless forget() or clear() stopped them.
         for (const attempt of tracked.idle.splice(0)) queueMicrotask(attempt);
         for (const listener of tracked.drained.splice(0)) queueMicrotask(listener);
+        this.#notify();
     }
 
     // Reads the record of a subscription this process does not watch again at its expiry, so its state goes once the subscription ends elsewhere.
@@ -793,6 +827,7 @@ export class WebhookEngine {
     #release(tracked: Tracked, message: Message, place: 'retrying' | 'parked' | 'done'): void {
         const held = message.place === 'running';
         message.place = place;
+        this.#notify();
         if (!held) return;
         tracked.running -= 1;
         this.#fill(tracked);
@@ -1104,6 +1139,7 @@ export class WebhookEngine {
         this.#controls.delete(control);
         clearTimeout(control.retry);
         control.resolve(control.last);
+        this.#notify();
     }
 
     // The record's secret, and its previous one during the rotation grace window.

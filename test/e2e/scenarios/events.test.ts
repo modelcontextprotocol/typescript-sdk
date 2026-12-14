@@ -964,6 +964,25 @@ verifies('typescript:events:webhook:retry-schedule', async ({ transport }: TestA
     await raw(client, 'events/unsubscribe', { name: NOTE, delivery: { url: HOOK_URL } });
 });
 
+verifies('typescript:events:webhook:settled', async ({ transport }: TestArgs) => {
+    const posts: Post[] = [];
+    // Every event POST is answered 50 ms after it arrives.
+    const endpoint: Endpoint = async request => {
+        const body = (await request.clone().json()) as { type?: string };
+        if (body.type === undefined) await pause(50);
+        return echoing(request);
+    };
+    const { events, note } = noteEvents(webhookOptions(senderTo(endpoint, posts)));
+    const client = newClient();
+    await using _ = await wire(transport, serving(events), client, EVENTS_WIRE);
+    await raw(client, 'events/subscribe', { name: NOTE, delivery: hook() });
+
+    await note.emit({ eventId: 'evt-1', data: { text: 'settled' } });
+    await events.settled();
+
+    expect(eventPosts(posts).map(post => [post.json.eventId, post.status])).toEqual([['evt-1', 200]]);
+});
+
 verifies('events:webhook:terminated', async ({ transport }: TestArgs) => {
     const posts: Post[] = [];
     const { events, note } = noteEvents(webhookOptions(senderTo(echoing, posts)));

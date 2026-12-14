@@ -307,6 +307,14 @@ export class WebhookSubscriptions implements SubscriptionSource {
         await Promise.all([...ids].map(id => this.#end(id, name, error)));
     }
 
+    // Resolves once every fan-out pass and subscription task queued so far has run and the engine is not busy, waiting for work queued meanwhile too; the queues' tails never reject.
+    async settled(): Promise<void> {
+        while (this.#byName.size > 0 || this.#byId.size > 0 || this.#engine.busy) {
+            await Promise.all([...this.#byName.values(), ...this.#byId.values()]);
+            await this.#engine.settled();
+        }
+    }
+
     // Drops what this process holds, without onUnsubscribe, as a process restart would; the store keeps its records.
     clear(): void {
         for (const watched of this.#watched.values()) this.#stop(watched);

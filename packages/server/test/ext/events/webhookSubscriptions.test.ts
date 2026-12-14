@@ -2786,6 +2786,192 @@ describe('webhookRetryDelaysMs', () => {
     });
 });
 
+describe('settled()', () => {
+    // Echoes a verification challenge and holds every other POST until answer() acknowledges the oldest one held.
+    function holding() {
+        const held: Array<() => void> = [];
+        const respond: Respond = request =>
+            isVerification(request) ? echo()(request) : new Promise(resolve => held.push(() => resolve({ status: 200, body: '' })));
+        return { respond, answer: () => held.shift()!() };
+    }
+
+    // Calls settled() and notes when it resolves, so a test can tell it still waits.
+    function settling(events: EventsExtension): { readonly done: Promise<void>; resolved(): boolean } {
+        let resolved = false;
+        const done = events.settled().then(() => {
+            resolved = true;
+        });
+        return { done, resolved: () => resolved };
+    }
+
+    it('resolves only once the event and the gap envelope of a process started later are acknowledged', async () => {
+        const store = new InMemoryWebhookSubscriptionStore();
+        const a = replica({ webhookStore: store });
+        a.events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(a.events).subscribe());
+        // B starts after the subscription was created, so a gap envelope follows its first acknowledged delivery.
+        await vi.advanceTimersByTimeAsync(1000);
+        const held = holding();
+        const b = replica({ webhookStore: store, respond: held.respond });
+        const handle = b.events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        await handle.emit({ data: { n: 1 } });
+        const waiting = settling(b.events);
+        await b.post.until(1);
+        await settle();
+        expect(waiting.resolved()).toBe(false);
+
+        held.answer();
+        await b.post.until(2);
+        await settle();
+        expect(waiting.resolved()).toBe(false);
+
+        held.answer();
+        await waiting.done;
+        expect(b.post.deliveries().map(request => bodyOf(request).type ?? 'event')).toEqual(['event', 'gap']);
+    });
+
+    it('waits for the store read of the fan-out pass', async () => {
+        const store = new GatedStore();
+        const { events, post } = replica({ webhookStore: store });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        const listing = store.hold('listByName');
+        await handle.emit({ data: { n: 1 } });
+        await listing.reached;
+        const waiting = settling(events);
+        await settle();
+        expect(waiting.resolved()).toBe(false);
+
+        listing.release();
+        await waiting.done;
+        expect(post.deliveries()).toHaveLength(1);
+    });
+
+    it('waits out a retry', async () => {
+        let refused = false;
+        const respond = echo(() => {
+            const status = refused ? 200 : 503;
+            refused = true;
+            return { status, body: '' };
+        });
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        const waiting = settling(events);
+        await post.until(2);
+        await settle();
+        await vi.advanceTimersByTimeAsync(99);
+        expect(waiting.resolved()).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await waiting.done;
+        expect(post.deliveries()).toHaveLength(2);
+    });
+
+    it('does not wait on messages held for a suspended subscription', async () => {
+        const respond = echo(() => ({ status: 503, body: '' }));
+        const { events, post } = replica({ webhookRetryDelaysMs: [], onerror: vi.fn(), respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        // 100 attempts, every one failed, suspend delivery.
+        for (let n = 1; n <= 100; n++) await handle.emit({ data: { n } });
+        await events.settled();
+        expect(post.deliveries()).toHaveLength(100);
+
+        await handle.emit({ data: { n: 101 } });
+        await events.settled();
+        expect(post.deliveries()).toHaveLength(100);
+    });
+
+    it('rejects with the signal reason when it aborts first, and at once for an aborted signal', async () => {
+        const respond: Respond = request => (isVerification(request) ? echo()(request) : new Promise<never>(() => {}));
+        const { events, post } = replica({ respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        const controller = new AbortController();
+        const waiting = events.settled({ signal: controller.signal });
+        await settle();
+        const deadline = new Error('deadline');
+        controller.abort(deadline);
+        await expect(waiting).rejects.toBe(deadline);
+
+        const reason = new Error('aborted already');
+        await expect(events.settled({ signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+    });
+
+    it('resolves at once without webhook delivery', async () => {
+        await expect(new EventsExtension().settled()).resolves.toBeUndefined();
+        const { events } = replica();
+        events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await expect(events.settled()).resolves.toBeUndefined();
+    });
+
+    it('waits for an emit made while it waits', async () => {
+        const store = new GatedStore();
+        const held = holding();
+        const { events, post } = replica({ webhookStore: store, respond: held.respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        const waiting = settling(events);
+        // The second emit's store read waits until the first POST is answered, so the engine is idle meanwhile.
+        const listing = store.hold('listByName');
+        await handle.emit({ data: { n: 2 } });
+        await listing.reached;
+        held.answer();
+        await settle();
+        expect(waiting.resolved()).toBe(false);
+
+        listing.release();
+        await post.until(3);
+        await settle();
+        expect(waiting.resolved()).toBe(false);
+
+        held.answer();
+        await waiting.done;
+        expect(post.deliveries()).toHaveLength(2);
+    });
+
+    it('resolves when a fan-out pass fails to read the store', async () => {
+        const store = new FlakyStore();
+        const onerror = vi.fn();
+        const { events } = replica({ webhookStore: store, onerror });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        store.fail(3, 0);
+        await handle.emit({ data: { n: 1 } });
+        const waiting = settling(events);
+        // The pass lists again after 100 ms and 200 ms, then gives up.
+        await vi.advanceTimersByTimeAsync(299);
+        expect(waiting.resolved()).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await waiting.done;
+        expect(store.listings).toBe(3);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'store unavailable' }));
+    });
+
+    it('resolves two concurrent calls', async () => {
+        const held = holding();
+        const { events, post } = replica({ respond: held.respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        const [first, second] = [settling(events), settling(events)];
+        await settle();
+        expect([first.resolved(), second.resolved()]).toEqual([false, false]);
+
+        held.answer();
+        await Promise.all([first.done, second.done]);
+    });
+});
+
 describe('test hook', () => {
     it('drops its webhook state on restart() and keeps the store', async () => {
         const onSubscribe = vi.fn();
