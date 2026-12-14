@@ -8,6 +8,11 @@ export type HostHeaderValidationResult =
           hostname?: string;
       };
 
+export function includesHostname(allowedHostnames: string[], hostname: string): boolean {
+    // An entry may not be a string at runtime, such as an unset environment variable.
+    return allowedHostnames.some(allowed => typeof allowed === 'string' && allowed.toLowerCase() === hostname.toLowerCase());
+}
+
 /**
  * Parse and validate a `Host` header against an allowlist of hostnames (port-agnostic).
  *
@@ -27,7 +32,7 @@ export function validateHostHeader(hostHeader: string | null | undefined, allowe
         return { ok: false, errorCode: 'invalid_host_header', message: `Invalid Host header: ${hostHeader}`, hostHeader };
     }
 
-    if (!allowedHostnames.includes(hostname)) {
+    if (!includesHostname(allowedHostnames, hostname)) {
         return { ok: false, errorCode: 'invalid_host', message: `Invalid Host: ${hostname}`, hostHeader, hostname };
     }
 
