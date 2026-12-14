@@ -2970,6 +2970,19 @@ describe('settled()', () => {
         held.answer();
         await Promise.all([first.done, second.done]);
     });
+
+    it('does not deadlock when onSubscribe awaits it', async () => {
+        let waited = false;
+        const { events } = replica();
+        const onSubscribe = async (): Promise<void> => {
+            await events.settled();
+            waited = true;
+        };
+        events.registerEvent('e', { emitOnly: true, payloadSchema: P, onSubscribe });
+        const { id } = subscribed(await client(events).subscribe());
+        expect(id).toMatch(SUB_ID);
+        expect(waited).toBe(true);
+    });
 });
 
 describe('test hook', () => {
