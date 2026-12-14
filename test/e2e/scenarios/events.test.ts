@@ -938,6 +938,32 @@ verifies('events:webhook:final-statuses', async ({ transport }: TestArgs) => {
     }
 });
 
+verifies('typescript:events:webhook:retry-schedule', async ({ transport }: TestArgs) => {
+    const posts: Post[] = [];
+    // Every event POST is refused with a 503.
+    const endpoint: Endpoint = async request => {
+        const body = (await request.clone().json()) as { type?: string };
+        return body.type === undefined ? new Response(null, { status: 503 }) : echoing(request);
+    };
+    const onerror = vi.fn();
+    const { events, note } = noteEvents({ ...webhookOptions(senderTo(endpoint, posts)), webhookRetryDelaysMs: [50, 50], onerror });
+    const client = newClient();
+    await using _ = await wire(transport, serving(events), client, EVENTS_WIRE);
+    await raw(client, 'events/subscribe', { name: NOTE, delivery: hook() });
+
+    await note.emit({ eventId: 'evt-1', data: { text: 'refused' } });
+
+    await vi.waitFor(() =>
+        expect(onerror).toHaveBeenCalledWith(
+            expect.objectContaining({ message: expect.stringMatching(/abandoned event evt-1 after 3 failed attempts$/) })
+        )
+    );
+    const attempts = eventPosts(posts);
+    expect(attempts.map(post => post.status)).toEqual([503, 503, 503]);
+    expect(new Set(attempts.map(post => post.headers.get('webhook-id'))).size).toBe(1);
+    await raw(client, 'events/unsubscribe', { name: NOTE, delivery: { url: HOOK_URL } });
+});
+
 verifies('events:webhook:terminated', async ({ transport }: TestArgs) => {
     const posts: Post[] = [];
     const { events, note } = noteEvents(webhookOptions(senderTo(echoing, posts)));

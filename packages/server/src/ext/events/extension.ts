@@ -34,6 +34,7 @@ import { installTestHook } from './testHook';
 import type { CheckEventDefinition, EmitOnlyEventDefinition, EmitOnlyEventHandle, EventHandle, EventInput, EventsOptions } from './types';
 import type { SubscriptionRequest } from './validation';
 import { assertRequestLength, SubscriptionValidator } from './validation';
+import { DEFAULT_RETRY_DELAYS_MS } from './webhookEngine';
 import { WebhookSubscriptions } from './webhookSubscriptions';
 
 // The live subscriptions of one delivery mode, which `remove()`, a schema change and `terminate()` end.
@@ -61,6 +62,8 @@ const DEFAULT_HEARTBEAT_MS = 30_000;
 const DEFAULT_CHECK_INTERVAL_MS = 5000;
 // As `createMcpHandler` bounds `subscriptions/listen` streams.
 const DEFAULT_MAX_SUBSCRIPTIONS = 1024;
+// setTimeout fires at once for a longer delay.
+const MAX_RETRY_DELAY_MS = 2 ** 31 - 1;
 
 function assertPositive(name: string, value: unknown): void {
     if (value !== undefined && !(typeof value === 'number' && Number.isFinite(value) && value > 0)) {
@@ -72,6 +75,17 @@ function assertCount(name: string, value: unknown): void {
     if (value !== undefined && !(typeof value === 'number' && Number.isInteger(value) && value > 0)) {
         throw new TypeError(`${name} must be a positive integer (got ${String(value)})`);
     }
+}
+
+// Every entry, a hole included, must be a whole number from 1 to MAX_RETRY_DELAY_MS.
+function assertRetryDelays(value: unknown): void {
+    if (value === undefined) return;
+    const valid =
+        Array.isArray(value) &&
+        [...(value as unknown[])].every(
+            delay => typeof delay === 'number' && Number.isInteger(delay) && delay >= 1 && delay <= MAX_RETRY_DELAY_MS
+        );
+    if (!valid) throw new TypeError(`webhookRetryDelaysMs must be an array of whole numbers from 1 to ${MAX_RETRY_DELAY_MS}`);
 }
 
 function assertOrigin(origin: string): void {
@@ -157,6 +171,7 @@ export class EventsExtension implements ServerExtension {
         assertCount('maxSubscriptions', options.maxSubscriptions);
         assertPositive('emitBuffer.maxAgeMs', options.emitBuffer?.maxAgeMs);
         assertCount('emitBuffer.maxEvents', options.emitBuffer?.maxEvents);
+        assertRetryDelays(options.webhookRetryDelaysMs);
         const pollSubscriptionTtlMs = options.pollSubscriptionTtlMs ?? DEFAULT_POLL_SUBSCRIPTION_TTL_MS;
         assertPollTiming(pollSubscriptionTtlMs, options.defaultNextPollMs);
         for (const origin of options.trustedOrigins ?? []) assertOrigin(origin);
@@ -203,6 +218,7 @@ export class EventsExtension implements ServerExtension {
                       trustedOrigins: this.#trustedOrigins,
                       webhookTtlMs,
                       checkIntervalMs: options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS,
+                      retryDelaysMs: [...(options.webhookRetryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS)],
                       report: error => this.#report(error)
                   });
         this.#webhooks = webhooks;

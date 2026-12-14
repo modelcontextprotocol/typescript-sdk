@@ -10,8 +10,8 @@ import {
 
 import type { WebhookSender, WebhookSendOutcome, WebhookSubscriptionRecord, WebhookSubscriptionStore } from './types';
 
-// The waits between the five attempts of one message; after the last it is abandoned.
-const RETRY_DELAYS_MS = [5000, 30_000, 120_000, 300_000];
+// The default waits between the five attempts of one message or control body; after the last it is given up.
+export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [5000, 30_000, 120_000, 300_000];
 // Non-2xx answers that end a message without a retry.
 const FINAL_STATUSES: ReadonlySet<number> = new Set([410, 413]);
 const MAX_BODY_BYTES = 262_144;
@@ -55,6 +55,8 @@ export interface WebhookEngineOptions {
     // Whether this process watches the subscription (an expiry timer of its own); default none.
     readonly watches?: (id: string) => boolean;
     readonly now?: () => number;
+    // The waits between attempts; default DEFAULT_RETRY_DELAYS_MS.
+    readonly retryDelaysMs?: readonly number[];
 }
 
 // Where a message is: waiting for a slot, holding one while an attempt is in flight, waiting for its retry, parked while delivery is suspended, or acknowledged or abandoned.
@@ -274,6 +276,8 @@ export class WebhookEngine {
     readonly #onerror: (error: Error) => void;
     readonly #watches: (id: string) => boolean;
     readonly #now: () => number;
+    // The waits between the attempts of a message or control body, copied so a later change to the caller's array does not reach it.
+    readonly #retryDelaysMs: readonly number[];
     readonly #tracked = new Map<string, Tracked>();
     readonly #controls = new Set<Control>();
     // Each verified `principal\0url` with the subscription ids it covers; it lasts while one of them does.
@@ -302,6 +306,7 @@ export class WebhookEngine {
         this.#onerror = options.onerror;
         this.#watches = options.watches ?? (() => false);
         this.#now = options.now ?? (() => Date.now());
+        this.#retryDelaysMs = Object.freeze([...(options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS)]);
         this.#startedAt = this.#now() || undefined;
     }
 
@@ -919,7 +924,7 @@ export class WebhookEngine {
 
     // Waits out the retry delay out of its slot, held under the cap, then queues the next attempt; after the last it abandons the message.
     #retry(tracked: Tracked, message: Message): void {
-        const delay = RETRY_DELAYS_MS[message.attempts - 1];
+        const delay = this.#retryDelaysMs[message.attempts - 1];
         if (delay === undefined) {
             this.#abandon(tracked, message, `after ${message.attempts} failed attempts`);
             return;
@@ -1084,7 +1089,7 @@ export class WebhookEngine {
     }
 
     #retryControl(control: Control): void {
-        const delay = RETRY_DELAYS_MS[control.attempts - 1];
+        const delay = this.#retryDelaysMs[control.attempts - 1];
         if (delay === undefined) this.#endControl(control);
         else control.retry = unref(setTimeout(() => this.#sendControl(control), delay));
     }

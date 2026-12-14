@@ -2688,6 +2688,104 @@ describe('termination', () => {
     });
 });
 
+describe('webhookRetryDelaysMs', () => {
+    // A receiver that answers every POST but a verification with 503, noting when each arrived on the fake clock.
+    function failing() {
+        const sentAt: number[] = [];
+        const respond = echo(() => {
+            sentAt.push(Date.now());
+            return { status: 503, body: '' };
+        });
+        return { sentAt, respond };
+    }
+
+    const abandoned = (attempts: number) =>
+        expect.objectContaining({ message: expect.stringMatching(new RegExp(`abandoned event .* after ${attempts} failed attempts`)) });
+
+    it('waits out each configured delay, keeping the webhook-id, then abandons the event', async () => {
+        const onerror = vi.fn();
+        const { sentAt, respond } = failing();
+        const { events, post } = replica({ webhookRetryDelaysMs: [100, 200], onerror, respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        for (const [index, delay] of [100, 200].entries()) {
+            await settle();
+            await vi.advanceTimersByTimeAsync(delay - 1);
+            expect(post.deliveries()).toHaveLength(index + 1);
+            await vi.advanceTimersByTimeAsync(1);
+            await post.until(index + 3);
+        }
+        await settle();
+
+        expect(sentAt.map(at => at - sentAt[0]!)).toEqual([0, 100, 300]);
+        expect(new Set(post.deliveries().map(request => request.headers['webhook-id'])).size).toBe(1);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(abandoned(3));
+    });
+
+    it('times a terminated body on the same schedule', async () => {
+        const { sentAt, respond } = failing();
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.terminate(new EventsError('notFound', 'gone'));
+        await post.until(2);
+        await settle();
+        await vi.advanceTimersByTimeAsync(99);
+        expect(post.deliveries()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await post.until(3);
+        await settle();
+
+        expect(post.deliveries().map(request => bodyOf(request).type)).toEqual(['terminated', 'terminated']);
+        expect(sentAt.map(at => at - sentAt[0]!)).toEqual([0, 100]);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('makes one attempt with an empty schedule', async () => {
+        const onerror = vi.fn();
+        const { respond } = failing();
+        const { events, post } = replica({ webhookRetryDelaysMs: [], onerror, respond });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        await settle();
+
+        expect(post.deliveries()).toHaveLength(1);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(abandoned(1));
+    });
+
+    it('keeps the schedule it was given when the array changes later', async () => {
+        const onerror = vi.fn();
+        const { respond } = failing();
+        const delays = [100];
+        const { events, post } = replica({ webhookRetryDelaysMs: delays, onerror, respond });
+        delays.push(1);
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        await vi.advanceTimersByTimeAsync(100);
+        await post.until(3);
+        await settle();
+
+        expect(post.deliveries()).toHaveLength(2);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(abandoned(2));
+    });
+
+    it('rejects a delay that is not a whole number from 1 to 2147483647', () => {
+        const message = 'webhookRetryDelaysMs must be an array of whole numbers from 1 to 2147483647';
+        for (const value of [[0], [-1], [1.5], [Number.NaN], [2 ** 31], '5000']) {
+            expect(() => replica({ webhookRetryDelaysMs: value as number[] })).toThrow(new TypeError(message));
+        }
+        expect(() => replica({ webhookRetryDelaysMs: [] })).not.toThrow();
+        expect(() => replica({ webhookRetryDelaysMs: [2 ** 31 - 1] })).not.toThrow();
+    });
+});
+
 describe('test hook', () => {
     it('drops its webhook state on restart() and keeps the store', async () => {
         const onSubscribe = vi.fn();

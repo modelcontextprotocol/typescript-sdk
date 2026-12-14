@@ -53,6 +53,8 @@ export interface WebhookDeps {
     // The longest TTL granted.
     readonly webhookTtlMs: number;
     readonly checkIntervalMs: number;
+    // The waits between the attempts of an event POST or control body.
+    readonly retryDelaysMs: readonly number[];
     report(error: unknown): void;
 }
 
@@ -196,7 +198,8 @@ export class WebhookSubscriptions implements SubscriptionSource {
             store: deps.store,
             trustedOrigins: deps.trustedOrigins,
             onerror: error => deps.report(error),
-            watches: id => this.#watched.has(id)
+            watches: id => this.#watched.has(id),
+            retryDelaysMs: deps.retryDelaysMs
         });
     }
 

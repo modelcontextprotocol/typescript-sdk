@@ -326,6 +326,19 @@ export interface EventsOptions {
     webhookSender?: WebhookSender;
     /** Where webhook subscriptions live; in memory by default. */
     webhookStore?: WebhookSubscriptionStore;
+    /**
+     * The waits between the attempts of a webhook POST that gets no answer, or a status other than 2xx, 410 and 413:
+     * an event delivery, or a `gap` or `terminated` body. The POST goes again after each wait under the same
+     * `webhook-id`, up to one attempt more than there are waits; once the last fails too, the SDK gives it up (an event
+     * is abandoned). `[]` makes one attempt. Each wait is a whole number from 1 to 2147483647. The SEP suggests 3 to 5
+     * attempts within 10 to 15 minutes.
+     *
+     * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+     *
+     * @default [5000, 30000, 120000, 300000]
+     * @experimental
+     */
+    webhookRetryDelaysMs?: readonly number[];
     /** Exact origins (`scheme://host:port`) exempt from the `https` and private-address rules for webhook URLs. For development. */
     trustedOrigins?: readonly string[];
     /** Who the request is from. Required for webhook delivery; poll and push use it when set. There is no default. */

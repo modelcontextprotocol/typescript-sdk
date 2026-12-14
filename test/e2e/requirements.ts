@@ -3834,6 +3834,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: `${EVENTS_SPEC}#webhook-event-delivery`,
         behavior: '410 and 413 are not retried.'
     },
+    'typescript:events:webhook:retry-schedule': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-event-delivery`,
+        behavior:
+            'A webhook POST that fails is attempted again after each wait in webhookRetryDelaysMs, under the same webhook-id, then abandoned.'
+    },
     'events:webhook:terminated': {
         ...EVENTS_CELLS,
         source: `${EVENTS_SPEC}#subscription-termination`,
