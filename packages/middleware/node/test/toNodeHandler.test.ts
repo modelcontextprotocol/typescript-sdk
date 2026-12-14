@@ -8,12 +8,15 @@
  * `createMcpHandler.test.ts` as the `.node` face tests; the body of the
  * adapter is unchanged, only its home moved.
  */
+import { once } from 'node:events';
+import { createServer, request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
 
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/core-internal';
 import type { McpRequestContext } from '@modelcontextprotocol/server';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
-import { describe, expect, it, vi } from 'vitest';
+import { listenOnRandomPort } from '@modelcontextprotocol/test-helpers';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as z from 'zod/v4';
 
 import type { NodeServerResponseLike } from '../src/toNodeHandler';
@@ -343,6 +346,39 @@ describe('toNodeHandler', () => {
         const payload = JSON.parse(await body()) as { error: { code: number }; id: unknown };
         expect(payload.error.code).toBe(-32_603);
         expect(payload.id).toBe(1);
+    });
+
+    it('does not report a client that disconnects mid-upload as a server error', async () => {
+        const onerror = vi.fn();
+        const node = toNodeHandler(createMcpHandler(testFactory().factory, { onerror }), { onerror });
+        const server = createServer();
+        onTestFinished(() => void server.close());
+
+        const upload = httpRequest(await listenOnRandomPort(server), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'content-length': 1000 }
+        });
+        upload.write('{"jsonrpc":');
+        const [req, res] = await once(server, 'request');
+        const handled = node(req, res);
+        upload.destroy();
+        await Promise.all([handled, once(upload, 'error')]);
+
+        expect(onerror).not.toHaveBeenCalled();
+        expect(res.statusCode).toBe(499);
+    });
+
+    it('still reports a handler failure when the client has already disconnected', async () => {
+        const onerror = vi.fn();
+        const handler = createMcpHandler(testFactory().factory);
+        await handler.close();
+
+        const { req, res } = nodeRequestResponse(modernToolsCall('echo', { text: 'late' }));
+        res.destroyed = true;
+        await toNodeHandler(handler, { onerror })(req, res);
+
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(new Error('This MCP handler has been closed'));
+        expect(res.statusCode).toBe(500);
     });
 
     it('answers 413 and never calls handler.fetch when the request stream exceeds the body size limit', async () => {
