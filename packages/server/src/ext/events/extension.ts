@@ -42,8 +42,12 @@ export interface SubscriptionSource {
     terminate(name: string, error: EventsError, subscriptionId?: string): Promise<void>;
 }
 
-// Receives each emitted event once it is buffered (`cursor` the position after it, `previous` the one before); it queues delivery and returns, never waiting on a receiver.
-export type EmitFanOut = (name: string, buffered: BufferedEvent, positions: { cursor: string; previous: string }) => void | Promise<void>;
+// Receives each emitted event once it is buffered (`cursor` the position after it, `previous` the one before, both `null` for a type without replay); it queues delivery and returns, never waiting on a receiver.
+export type EmitFanOut = (
+    name: string,
+    buffered: BufferedEvent,
+    positions: { cursor: string | null; previous: string | null }
+) => void | Promise<void>;
 
 export type DefaultSchema = StandardSchemaWithJSON<Record<string, unknown>>;
 
@@ -121,8 +125,8 @@ function assertWebhookOptions(options: EventsOptions): void {
 // The two kinds, checked at runtime for plain JavaScript as the types check them for TypeScript.
 function assertKind(name: string, definition: AnyEventDefinition): void {
     const hasCheck = definition.check !== undefined;
-    const filters = definition.match !== undefined || definition.transform !== undefined;
-    if (definition.emitOnly === true ? hasCheck : !hasCheck || filters) {
+    const emitOnlyFields = definition.match !== undefined || definition.transform !== undefined || definition.replay !== undefined;
+    if (definition.emitOnly === true ? hasCheck : !hasCheck || emitOnlyFields) {
         throw new TypeError(`event '${name}': pass check(), or emitOnly: true and call emit() on the returned handle`);
     }
 }
@@ -441,7 +445,8 @@ export class EventsExtension implements ServerExtension {
         if (occurrence === undefined) return;
         const buffered: BufferedEvent = { occurrence };
         const previous = this.#buffer.append(entry.name, buffered);
-        const positions = { cursor: this.#buffer.head(entry.name), previous };
+        // A type without replay hands out no buffer position (SEP-3415: `cursor: null`).
+        const positions = entry.replay ? { cursor: this.#buffer.head(entry.name), previous } : { cursor: null, previous: null };
         await Promise.all(
             this.#fanOuts.map(async fanOut => {
                 try {

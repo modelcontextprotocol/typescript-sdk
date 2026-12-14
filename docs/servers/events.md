@@ -77,6 +77,8 @@ await incidents.emit({ eventId: 'INC-7', data: { incidentId: 'INC-7', title: 'Ch
 
 Poll clients read emit-only events from an in-memory buffer (`emitBuffer`, by default the last 10 minutes and at most 10 000 events), so events emitted before a restart are lost, and a poll from a cursor the buffer has since evicted gets `truncated: true` with the oldest events it still holds. Push and webhook subscriptions that pass a cursor replay that buffer first. `onSubscribe` and `onUnsubscribe` run as a subscription starts and ends, in every mode, and `ctx.subscriptionId` names it.
 
+Set `replay: false` on an emit-only type whose subscribers never resume from a cursor, or whose webhooks are delivered by processes that share a webhook store but not the buffer (serverless functions, several replicas): every mode then sends `cursor: null` and `truncated: false` and ignores a client's cursor and `maxAgeMs`, so nothing is replayed and a process that delivers to a subscription created before it started reports no gap. Poll then keeps each lease's place in the buffer, so clients that share a lease (the same principal, event name and arguments) split its events between them.
+
 ## Serve the event types from every server
 
 Pass the extension in each server's `extensions` option; one `EventsExtension` serves every server constructed with it.

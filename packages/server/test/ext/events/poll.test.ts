@@ -592,6 +592,48 @@ describe('events/poll for an emit-only type', () => {
         await expect(h.emit({ data: { n: 1 } })).rejects.toThrow("event 'i': this handle's registration was removed or replaced");
         expect(testHook(events).state().emitBuffer).toEqual({});
     });
+
+    it('a type without replay answers cursor null and gives each lease the events since its previous poll', async () => {
+        const events = new EventsExtension();
+        const handle = events.registerEvent('i', { emitOnly: true, replay: false, payloadSchema: P });
+        const { poll } = poller(events);
+        const none = { events: [], cursor: null, truncated: false, hasMore: false };
+        await handle.emit({ eventId: 'before', data: { n: 0 } });
+        expect(await poll({ name: 'i', cursor: null })).toMatchObject(none);
+
+        await handle.emit({ eventId: 'a', data: { n: 1 } });
+        await handle.emit({ eventId: 'b', data: { n: 2 } });
+        const second = await poll({ name: 'i', cursor: null });
+        expect(second.events.map(event => event.eventId)).toEqual(['a', 'b']);
+        expect(second).toMatchObject({ cursor: null, truncated: false, hasMore: false });
+        expect(await poll({ name: 'i', cursor: null })).toMatchObject(none);
+
+        await handle.emit({ eventId: 'c', data: { n: 3 } });
+        await handle.emit({ eventId: 'd', data: { n: 4 } });
+        const paged = await poll({ name: 'i', maxEvents: 1 });
+        expect(paged.events.map(event => event.eventId)).toEqual(['c']);
+        expect(paged).toMatchObject({ cursor: null, truncated: false, hasMore: true });
+        expect((await poll({ name: 'i' })).events.map(event => event.eventId)).toEqual(['d']);
+    });
+
+    it('ignores a cursor and maxAgeMs for a type without replay', async () => {
+        const events = new EventsExtension();
+        const handle = events.registerEvent('i', { emitOnly: true, replay: false, payloadSchema: P });
+        const { poll } = poller(events);
+        await handle.emit({ eventId: 'before', data: { n: 0 } });
+        expect(await poll({ name: 'i', cursor: 'c0', maxAgeMs: 1 })).toMatchObject({
+            events: [],
+            cursor: null,
+            truncated: false,
+            hasMore: false
+        });
+
+        await handle.emit({ eventId: 'a', data: { n: 1 } });
+        await new Promise(resolve => setTimeout(resolve, 5));
+        const later = await poll({ name: 'i', cursor: 'c0', maxAgeMs: 1 });
+        expect(later.events.map(event => event.eventId)).toEqual(['a']);
+        expect(later).toMatchObject({ cursor: null, truncated: false });
+    });
 });
 
 describe('events/poll errors', () => {

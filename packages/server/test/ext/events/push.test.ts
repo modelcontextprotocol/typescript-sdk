@@ -651,6 +651,22 @@ describe('events/stream: an emit-only type', () => {
             expect(await next(stream)).toMatchObject({ method: EVENT, params: { eventId: 'all', _meta: { [SUB]: stream.id } } });
         }
     });
+
+    it('a type without replay streams cursor null and replays nothing for a cursor', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const events = new EventsExtension({ heartbeatMs: 10_000 });
+        const handle = events.registerEvent('i', { emitOnly: true, replay: false, payloadSchema: P });
+        await handle.emit({ eventId: 'e1', data: { n: 1 } });
+        await handle.emit({ eventId: 'e2', data: { n: 2 } });
+
+        const stream = await open(serve(events), { name: 'i', cursor: '0' });
+        expect(await next(stream)).toMatchObject({ method: ACTIVE, params: { cursor: null, truncated: false } });
+        await handle.emit({ eventId: 'e3', data: { n: 3 } });
+        expect(await next(stream)).toMatchObject({ method: EVENT, params: { eventId: 'e3', cursor: null } });
+        const heartbeat = next(stream);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await heartbeat).toMatchObject({ method: HEARTBEAT, params: { cursor: null } });
+    });
 });
 
 describe('events/stream: termination', () => {

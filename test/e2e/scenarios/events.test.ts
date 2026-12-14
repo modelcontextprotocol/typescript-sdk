@@ -513,6 +513,39 @@ verifies('events:cursor:max-age', async ({ transport }: TestArgs) => {
     expect({ texts: texts(checked), truncated: checked.truncated }).toEqual({ texts: ['fresh'], truncated: true });
 });
 
+verifies('typescript:events:emit-only:no-replay', async ({ transport }: TestArgs) => {
+    const posts: Post[] = [];
+    const events = new EventsExtension(webhookOptions(senderTo(echoing, posts)));
+    const note = events.registerEvent(NOTE, { emitOnly: true, replay: false, payloadSchema: NotePayload });
+    const { client, clientEvents } = eventsClient();
+    await using _ = await wire(transport, serving(events), client, EVENTS_WIRE);
+    const tap = tapWire(client);
+    const none = { cursor: null, truncated: false };
+    // Buffered before anyone subscribes: a subscriber's cursor replays none of it.
+    await note.emit({ eventId: 'before', data: { text: 'before' } });
+
+    await expect(raw(client, 'events/poll', { name: NOTE, cursor: 'c0', maxAgeMs: 1 })).resolves.toMatchObject({ events: [], ...none });
+    const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push', cursor: 'c0' });
+    await expect(raw(client, 'events/subscribe', { name: NOTE, delivery: hook(), cursor: 'c0' })).resolves.toMatchObject(none);
+
+    await note.emit({ eventId: 'after', data: { text: 'after' } });
+    expect(await take(subscription)).toEqual([{ text: 'after' }]);
+    expect(subscription.cursor).toBeNull();
+    const [id] = streamIds(tap);
+    expect(framesOf(tap, id).map(({ method, params }) => [method, params.cursor, params.truncated])).toEqual([
+        ['notifications/events/active', null, false],
+        ['notifications/events/event', null, undefined]
+    ]);
+    await expect(raw(client, 'events/poll', { name: NOTE, cursor: 'c0' })).resolves.toMatchObject({
+        events: [{ eventId: 'after' }],
+        ...none
+    });
+    await vi.waitFor(() => expect(eventPosts(posts)).toHaveLength(1));
+    expect(eventPosts(posts)[0]!.json).toMatchObject({ eventId: 'after', cursor: null });
+    await subscription.cancel();
+    await raw(client, 'events/unsubscribe', { name: NOTE, delivery: { url: HOOK_URL } });
+});
+
 // ───────────────────────────────────────────────────────────────────────────────
 // Push
 // ───────────────────────────────────────────────────────────────────────────────

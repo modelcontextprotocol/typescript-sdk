@@ -3748,6 +3748,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             'With maxAgeMs, replay starts at the later of the cursor and now − maxAgeMs, with truncated: true when that floor passes the cursor; with cursor: null it is ignored.'
     },
+    'typescript:events:emit-only:no-replay': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#cursor-lifecycle`,
+        behavior:
+            'An emit-only type registered with replay: false answers cursor: null and truncated: false to poll, push and webhook subscribers, and replays nothing for a cursor.'
+    },
     'events:push:active-first': {
         ...EVENTS_CELLS,
         source: `${EVENTS_SPEC}#event-delivery`,

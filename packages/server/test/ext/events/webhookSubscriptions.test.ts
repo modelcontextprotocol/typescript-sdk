@@ -759,6 +759,34 @@ describe('events/subscribe: creating', () => {
         expect(delivered(otherEpoch.id)).toEqual(['evt_2', 'evt_3']);
     });
 
+    it('a type without replay answers and delivers cursor null', async () => {
+        const { events, post, hook } = replica();
+        const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        const alice = client(events);
+        const none = { cursor: null, truncated: false };
+        expect(subscribed(await alice.subscribe())).toMatchObject(none);
+        await handle.emit({ eventId: 'evt_1', data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        expect(bodyOf(post.deliveries()[0]!)).toMatchObject({ eventId: 'evt_1', cursor: null });
+
+        // A create from a cursor replays nothing of the buffer, and a refresh answers no position.
+        expect(subscribed(await alice.subscribe({ url: OTHER_HOOK, cursor: 'old', maxAgeMs: 1 }))).toMatchObject(none);
+        expect(subscribed(await alice.subscribe({ cursor: 'old' }))).toMatchObject(none);
+        await handle.emit({ eventId: 'evt_2', data: { n: 2 } });
+        await post.until(5);
+        await settle();
+        expect(post.deliveries().map(request => [request.url, bodyOf(request).eventId, bodyOf(request).cursor])).toEqual([
+            [HOOK, 'evt_1', null],
+            [HOOK, 'evt_2', null],
+            [OTHER_HOOK, 'evt_2', null]
+        ]);
+
+        // A process that does not track the subscription answers its refresh the same.
+        hook.restart();
+        expect(subscribed(await alice.subscribe({ cursor: 'old' }))).toMatchObject(none);
+    });
+
     it('reads an emit-only replay as it queues behind a fan-out in flight, so each event reaches it once and in order', async () => {
         const store = new GatedStore();
         const { events, post } = replica({ webhookStore: store });
@@ -1446,6 +1474,29 @@ describe('several replicas sharing one store', () => {
         expect(bodyOf(delivery!)).toMatchObject({ eventId: 'evt_1', name: 'e', data: { n: 1 }, cursor: expect.any(String) });
         expect(await verifies(delivery!, SECRET)).toBe(true);
         expect(a.post.deliveries()).toEqual([]);
+    });
+
+    it('a process started after the subscription sends no gap envelope for a type without replay', async () => {
+        const store = new InMemoryWebhookSubscriptionStore();
+        const a = replica({ webhookStore: store });
+        a.events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        const created = subscribed(await client(a.events).subscribe());
+
+        // The second process starts after the subscription was created, and its first delivery is acknowledged.
+        await vi.advanceTimersByTimeAsync(1000);
+        const b = replica({ webhookStore: store });
+        const handle = b.events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        await handle.emit({ eventId: 'event', data: { n: 1 } });
+        await b.post.until(1);
+        await settle();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(b.post.requests.map(request => bodyOf(request).eventId ?? bodyOf(request).type)).toEqual(['event']);
+        expect(bodyOf(b.post.requests[0]!).cursor).toBeNull();
+        expect(subscribed(await client(b.events).subscribe({ cursor: created.cursor }))).toMatchObject({
+            id: created.id,
+            cursor: null,
+            truncated: false
+        });
     });
 
     it('ends a suspension on A when B serves the refresh: A delivers its next emit and what it parked', async () => {

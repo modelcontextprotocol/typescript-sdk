@@ -197,6 +197,16 @@ describe('registerEvent', () => {
         expect(() => events.registerEvent('e', noMode)).toThrow(/delivery turns off every mode/);
     });
 
+    it('accepts replay: false on an emit-only type and refuses it on a check type', () => {
+        const events = new EventsExtension();
+        expect(() => events.registerEvent('a', { emitOnly: true, replay: false, payloadSchema: P })).not.toThrow();
+        const onCheck = () => events.registerEvent('b', { payloadSchema: P, check: tick, replay: false } as never);
+        expect(onCheck).toThrow(TypeError);
+        expect(onCheck).toThrow(/^event 'b': pass check\(\), or emitOnly: true and call emit\(\) on the returned handle$/);
+        // @ts-expect-error replay belongs to emit-only types
+        expect(() => events.registerEvent('c', { payloadSchema: P, check: tick, replay: true })).toThrow(TypeError);
+    });
+
     it('refuses a payloadSchema that does not describe an object, at registerEvent() and at update()', async () => {
         const events = new EventsExtension();
         const notObject = /^event 'a': payloadSchema must describe an object \(its JSON Schema has type "string"\)$/;

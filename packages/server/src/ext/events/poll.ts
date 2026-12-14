@@ -25,6 +25,8 @@ interface PollLease extends Lease {
     readonly ended: AbortController;
     // Until onSubscribe succeeds; a termination meanwhile leaves onUnsubscribe to the start, as push and webhook do.
     starting: boolean;
+    // An emit-only type without replay: the buffer position the lease has read up to, unset until its first read.
+    position?: string | null;
 }
 
 export interface PollDeps {
@@ -193,14 +195,18 @@ export class PollSource implements SubscriptionSource {
         const { check } = entry.definition;
         if (check === undefined) {
             const selectCtx = makeContext(fields);
-            const read = this.#deps.buffer.read(entry.name, cursor, {
+            const { replay } = entry;
+            // A type without replay reads on from its lease's position, a new lease from the buffer head, whatever the client's cursor and maxAgeMs.
+            const read = this.#deps.buffer.read(entry.name, replay ? cursor : (lease.position ?? null), {
                 maxEvents,
-                maxAgeMs: params.maxAgeMs,
+                maxAgeMs: replay ? params.maxAgeMs : undefined,
                 select: buffered => selectEvent(entry, selectCtx, args, buffered, this.#deps.report)
             });
+            if (!replay) lease.position = read.cursor;
             const checked = await Promise.all(read.events.map(occurrence => checkedSelection(entry, occurrence, this.#deps.report)));
             const events = checked.filter((occurrence): occurrence is EventOccurrence => occurrence !== undefined);
-            return { ...read, events, nextPollMs: this.#nextPollMs(undefined) };
+            const nextPollMs = this.#nextPollMs(undefined);
+            return replay ? { ...read, events, nextPollMs } : { events, cursor: null, truncated: false, hasMore: read.hasMore, nextPollMs };
         }
 
         const result = await check(makeContext({ ...fields, maxEvents, maxAgeMs: params.maxAgeMs }), args, cursor);

@@ -184,7 +184,7 @@ export async function startCheck(
     return checkedBatch(entry, from, result, maxAgeMs, report);
 }
 
-// Where an emit-only type starts: `null` is the buffer head, a cursor replays the buffer since it, each event at its own position.
+// Where an emit-only type starts: `null` is the buffer head, a cursor replays the buffer since it, each event at its own position; a type without replay starts from now at no position, whatever the cursor.
 export function replayBuffer(
     buffer: EmitBuffer,
     entry: RegisteredEvent,
@@ -195,6 +195,7 @@ export function replayBuffer(
     report: (error: unknown) => void
 ): Batch {
     const { name } = entry;
+    if (!entry.replay) return { cursor: null, truncated: false, events: [], position: null };
     if (from === null) {
         const head = buffer.head(name);
         return { cursor: head, truncated: false, events: [], position: head };
@@ -282,7 +283,7 @@ export class StreamSet implements SubscriptionSource {
     }
 
     // Delivers an emitted event to every live stream of its type; it only queues writes.
-    fanOut(name: string, buffered: BufferedEvent, cursor: string): void {
+    fanOut(name: string, buffered: BufferedEvent, cursor: string | null): void {
         for (const stream of this.#streams) {
             if (!stream.live || stream.entry.name !== name) continue;
             stream.position = cursor;

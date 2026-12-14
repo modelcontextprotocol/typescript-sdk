@@ -102,11 +102,11 @@ interface Subscribing {
 
 type Queues = Map<string, Promise<unknown>>;
 
-// One emit for a fan-out pass: the event and the positions after and before it.
+// One emit for a fan-out pass: the event and the positions after and before it, `null` for a type without replay.
 interface Emitted {
     readonly buffered: BufferedEvent;
-    readonly cursor: string;
-    readonly previous: string;
+    readonly cursor: string | null;
+    readonly previous: string | null;
 }
 
 // The emits of one event type that one store listing delivers, in emit order; `dropped` when its cap dropped some, or the pass before it failed for good, so every subscription it lists gets a gap.
@@ -266,7 +266,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
     }
 
     // Hands an emitted event to the engine for each matching stored subscription, after the earlier emits of its type; it never waits on a receiver or the store.
-    fanOut(name: string, buffered: BufferedEvent, { cursor, previous }: { cursor: string; previous: string }): void {
+    fanOut(name: string, buffered: BufferedEvent, { cursor, previous }: { cursor: string | null; previous: string | null }): void {
         const entry = this.#deps.registry.get(name);
         // A type that offers no webhook delivery has no webhook subscriptions to list.
         if (entry === undefined || entry.definition.delivery?.webhook === false) return;
@@ -457,7 +457,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
         });
     }
 
-    // A new grant and a rotated secret; the client's cursor seeds the watermark only where this process tracks none, and a check type's loop started here keeps to `floor`. The first refresh this process answers for an emit-only subscription it did not create reports a gap when its buffer cannot serve the client's cursor, and so does the next refresh when it retries with that cursor.
+    // A new grant and a rotated secret; the client's cursor seeds the watermark only where this process tracks none (a type without replay seeds `null`), and a check type's loop started here keeps to `floor`. The first refresh this process answers for an emit-only subscription with replay it did not create reports a gap when its buffer cannot serve the client's cursor, and so does the next refresh when it retries with that cursor.
     async #refresh(
         record: WebhookSubscriptionRecord,
         valid: ValidSubscription,
@@ -485,10 +485,13 @@ export class WebhookSubscriptions implements SubscriptionSource {
         const first =
             watched === undefined &&
             entry.kind === 'emitOnly' &&
+            entry.replay &&
             !this.#deps.buffer.serves(entry.name, from) &&
             !this.#engine.restartTold(id);
         const lost = first || (watched?.gapCursor !== undefined && from === watched.gapCursor);
-        if (this.#engine.watermark(id) === undefined) this.#engine.track(id, lost ? this.#deps.buffer.head(entry.name) : from);
+        // A type without replay has no position, whatever cursor the client sent.
+        const start = lost ? this.#deps.buffer.head(entry.name) : from;
+        if (this.#engine.watermark(id) === undefined) this.#engine.track(id, entry.replay ? start : null);
         this.#engine.resume(id);
         // Only the refresh right after the first gap answer can be its retry.
         this.#keep(refreshed, valid, from, floor).gapCursor = first ? from : undefined;

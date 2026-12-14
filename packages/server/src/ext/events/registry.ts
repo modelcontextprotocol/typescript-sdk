@@ -15,6 +15,8 @@ const UPDATABLE = ['description', 'inputSchema', 'payloadSchema', '_meta'] as co
 export interface RegisteredEvent {
     readonly name: string;
     readonly kind: 'check' | 'emitOnly';
+    // Whether an emit-only type hands out buffer cursors, so `false` only for `replay: false`; `true` for a check type, whose own cursors decide.
+    readonly replay: boolean;
     readonly definition: AnyEventDefinition;
     readonly inputJson: Record<string, unknown>;
     readonly payloadJson: Record<string, unknown>;
@@ -61,6 +63,7 @@ function createEntry(name: string, definition: AnyEventDefinition, untimed: Regi
     const entry: RegisteredEvent = {
         name,
         kind: definition.emitOnly === true ? 'emitOnly' : 'check',
+        replay: definition.emitOnly !== true || definition.replay !== false,
         definition,
         inputJson: inputSchema === undefined ? { type: 'object' } : standardSchemaToJsonSchema(inputSchema, 'input'),
         payloadJson: payloadJsonOf(name, payloadSchema),

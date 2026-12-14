@@ -145,13 +145,15 @@ export interface CheckEventDefinition<I extends StandardSchemaWithJSON, P extend
     check(ctx: CheckContext, args: InferOutput<I>, cursor: string | null): EventResult<InferInput<P>> | Promise<EventResult<InferInput<P>>>;
     match?: never;
     transform?: never;
+    /** A `check` type has replay when `check` returns cursors; return `cursor: null` for none. */
+    replay?: never;
 }
 
 /**
  * An event type fed by `emit()` on its handle. Poll clients read a bounded
  * in-memory buffer, and push and webhook subscriptions that pass a cursor
- * replay it first; events emitted before a restart are lost, and so is
- * anything older than the buffer holds.
+ * replay it first unless `replay` is `false`; events emitted before a restart
+ * are lost, and so is anything older than the buffer holds.
  *
  * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
  *
@@ -165,6 +167,15 @@ export interface EmitOnlyEventDefinition<I extends StandardSchemaWithJSON, P ext
     match?(ctx: EventContext, event: EventInput<InferOutput<P>>, args: InferOutput<I>): boolean;
     /** The event as this subscription receives it; its result is parsed with `payloadSchema`, as an emitted event's data is. */
     transform?(ctx: EventContext, event: EventInput<InferOutput<P>>, args: InferOutput<I>): EventInput<InferInput<P>>;
+    /**
+     * `false` gives the type no replay: every cursor sent, in every mode, is `null` and `truncated` is always `false`,
+     * so a client's cursor and `maxAgeMs` are ignored and nothing is replayed. Set it for an event type whose subscribers
+     * never resume from a cursor, or on hosts whose processes share a webhook store but not an emit buffer (serverless
+     * functions, several replicas), where a process that delivers to a subscription created before it started otherwise
+     * reports a gap. Poll keeps each lease's place in the buffer, so callers that share a lease (the same principal,
+     * event name and arguments) split its events between them. Default `true`.
+     */
+    replay?: boolean;
 }
 
 /**
