@@ -34,6 +34,10 @@ test('should be reusable after clearing', () => {
     expect(readBuffer.readMessage()).toEqual(testMessage);
 });
 
+test('should reject a chunk that was already decoded to a string', () => {
+    expect(() => new ReadBuffer().append(serializeMessage(testMessage) as unknown as Buffer)).toThrow(TypeError);
+});
+
 describe('messages split across chunks', () => {
     afterEach(() => {
         vi.restoreAllMocks();

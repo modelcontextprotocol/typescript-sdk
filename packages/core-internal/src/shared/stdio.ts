@@ -18,6 +18,9 @@ export class ReadBuffer {
     }
 
     append(chunk: Buffer): void {
+        if (!ArrayBuffer.isView(chunk)) {
+            throw new TypeError('ReadBuffer expects Buffer chunks');
+        }
         const newSize = this._length + chunk.length;
         if (newSize > this._maxBufferSize) {
             this.clear();
