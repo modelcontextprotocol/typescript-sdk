@@ -3200,6 +3200,36 @@ describe('webhookRetryQueue and redeliver()', () => {
         }
     });
 
+    it('caps in-process fallback redeliveries when the queue keeps rejecting', async () => {
+        const onerror = vi.fn();
+        let most = 0;
+        let sent = 0;
+        // Every tenth event POST is acknowledged, so 90 % fail, which suspends nothing. From the 10 000th on, where the cap can be reached, each notes the timers armed: one per redelivery waiting in process, and the expiry timer.
+        const respond = echo(() => {
+            sent += 1;
+            if (sent >= 10_000) most = Math.max(most, vi.getTimerCount());
+            return { status: sent % 10 === 0 ? 200 : 503, body: '' };
+        });
+        const webhookRetryQueue = (): Promise<void> => Promise.reject(new Error('queue unavailable'));
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], webhookRetryQueue, onerror, respond });
+        const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        const { id } = subscribed(await client(events).subscribe());
+        // 10 001 of them fail: one more than the 10 000 messages a subscription holds. Ten at a time, the most it has in flight, each ten answered before the next, so none waits for a slot.
+        for (let n = 1; n <= 11_112; n++) {
+            await handle.emit({ eventId: `evt_${n}`, data: { n } });
+            if (n % 10 !== 0 && n !== 11_112) continue;
+            await post.until(n + 1);
+            await settle();
+        }
+
+        expect(most).toBeLessThanOrEqual(10_001);
+        expect(vi.getTimerCount()).toBe(10_001);
+        const abandoned = onerror.mock.calls.map(([error]) => (error as Error).message).filter(message => message.includes('abandoned'));
+        expect(abandoned).toEqual([
+            `webhook subscription ${id}: abandoned event evt_1 past the 10000 messages it holds waiting, retrying or parked`
+        ]);
+    }, 30_000);
+
     it('a restart drops a redelivery waiting in process', async () => {
         const onerror = vi.fn();
         const webhookRetryQueue = (): Promise<void> => Promise.reject(new Error('queue unavailable'));

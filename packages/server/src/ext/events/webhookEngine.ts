@@ -15,8 +15,10 @@ export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [5000, 30_000, 120_000
 // Non-2xx answers that end a message without a retry.
 const FINAL_STATUSES: ReadonlySet<number> = new Set([410, 413]);
 const MAX_BODY_BYTES = 262_144;
-// The most messages of one subscription waiting for a slot, between retries or parked, together: as many as the emit buffer holds by default.
+// The most messages of one subscription waiting for a slot, between retries (redeliveries waiting in this process included) or parked, together: as many as the emit buffer holds by default.
 export const MAX_HELD_MESSAGES = 10_000;
+// The reason an event abandoned past MAX_HELD_MESSAGES is reported with.
+const PAST_THE_CAP = `past the ${MAX_HELD_MESSAGES} messages it holds waiting, retrying or parked`;
 // The most event POSTs of one subscription in flight at once.
 const MAX_IN_FLIGHT_PER_SUBSCRIPTION = 10;
 // Abandoned events are reported at once, then counted and reported together at most this often per subscription.
@@ -91,9 +93,24 @@ interface Control {
     readonly resolve: (outcome: WebhookSendOutcome | undefined) => void;
 }
 
-// A hand-off under way: a call to the host's queue, or a redelivery this process makes itself after the timer of its wait.
+// A hand-off under way: a call to the host's queue, or a `redelivery` this process makes itself after the timer of its wait.
 interface HandOff {
+    readonly redelivery?: WebhookRedelivery;
     timer?: ReturnType<typeof setTimeout>;
+}
+
+// One subscription's events abandoned since the last report and the latest of them, when that report went out, and the timer of the next.
+interface AbandonReports {
+    readonly id: string;
+    abandoned: number;
+    lastAbandoned?: string;
+    reportedAt?: number;
+    report?: ReturnType<typeof setTimeout>;
+}
+
+// The redeliveries this process makes itself for one subscription that wait out their delay, oldest first, and the reports of those abandoned past the cap.
+interface Fallbacks extends AbandonReports {
+    readonly waiting: HandOff[];
 }
 
 // The attempts of one minute of the suspension window, and how many of them failed.
@@ -297,6 +314,8 @@ export class WebhookEngine {
     readonly #retryQueue: ((redelivery: WebhookRedelivery) => Promise<void>) | undefined;
     readonly #tracked = new Map<string, Tracked>();
     readonly #handOffs = new Set<HandOff>();
+    // By subscription id; they count towards its MAX_HELD_MESSAGES.
+    readonly #fallbacks = new Map<string, Fallbacks>();
     readonly #controls = new Set<Control>();
     // Each verified `principal\0url` with the subscription ids it covers; it lasts while one of them does.
     readonly #verified = new Map<string, Set<string>>();
@@ -526,6 +545,8 @@ export class WebhookEngine {
         for (const control of this.#controls) this.#stopControl(control);
         for (const handOff of this.#handOffs) clearTimeout(handOff.timer);
         this.#handOffs.clear();
+        for (const fallbacks of this.#fallbacks.values()) clearTimeout(fallbacks.report);
+        this.#fallbacks.clear();
         this.#verified.clear();
         this.#verifiedKeyOf.clear();
         this.#handshakes.clear();
@@ -831,7 +852,7 @@ export class WebhookEngine {
         }
         message.place = 'waiting';
         tracked.waiting.push(message);
-        this.#cap(tracked);
+        this.#cap(tracked.id);
     }
 
     // Gives `message` a slot for one attempt.
@@ -861,49 +882,66 @@ export class WebhookEngine {
         if (tracked.running === 0) for (const attempt of tracked.idle.splice(0)) attempt();
     }
 
-    // Past MAX_HELD_MESSAGES waiting, retrying or parked, abandons the oldest of them by position.
-    #cap(tracked: Tracked): void {
-        if (tracked.waiting.length + tracked.retrying + tracked.parked.length <= MAX_HELD_MESSAGES) return;
-        const oldest = tracked.pending.find(
+    // Past MAX_HELD_MESSAGES waiting, retrying or parked, counting the subscription's redeliveries waiting in this process, abandons the oldest of those redeliveries, else the oldest message by position.
+    #cap(id: string): void {
+        const tracked = this.#tracked.get(id);
+        const fallbacks = this.#fallbacks.get(id);
+        const messages = tracked === undefined ? 0 : tracked.waiting.length + tracked.retrying + tracked.parked.length;
+        if (messages + (fallbacks?.waiting.length ?? 0) <= MAX_HELD_MESSAGES) return;
+        const fallback = fallbacks?.waiting.shift();
+        if (fallbacks !== undefined && fallback !== undefined) {
+            clearTimeout(fallback.timer);
+            this.#endHandOff(fallback);
+            this.#report(fallbacks, eventIdOf(fallback.redelivery!.body), PAST_THE_CAP);
+            return;
+        }
+        // No redelivery waits here, so the messages alone are past the cap.
+        const held = tracked!;
+        const oldest = held.pending.find(
             message => message.place === 'waiting' || message.place === 'retrying' || message.place === 'parked'
         )!;
         if (oldest.place === 'retrying') {
             clearTimeout(oldest.retry);
-            tracked.retrying -= 1;
+            held.retrying -= 1;
         } else {
-            const held = oldest.place === 'waiting' ? tracked.waiting : tracked.parked;
-            held.splice(held.indexOf(oldest), 1);
+            const place = oldest.place === 'waiting' ? held.waiting : held.parked;
+            place.splice(place.indexOf(oldest), 1);
         }
-        this.#abandon(tracked, oldest, `past the ${MAX_HELD_MESSAGES} messages it holds waiting, retrying or parked`);
+        this.#abandon(held, oldest, PAST_THE_CAP);
     }
 
-    // Settles a message the engine gives up on, and reports it at once unless a report went out in the last ABANDON_REPORT_INTERVAL_MS; then it counts towards the next.
+    // Settles a message the engine gives up on, marks the loss and reports it.
     #abandon(tracked: Tracked, message: Message, reason: string): void {
         this.#settle(tracked, message);
         this.#mark(tracked);
-        const { eventId } = message.occurrence;
+        this.#report(tracked, message.occurrence.eventId, reason);
+    }
+
+    // Reports an abandoned event at once unless a report for the subscription went out in the last ABANDON_REPORT_INTERVAL_MS; then it counts towards the next.
+    #report(reports: AbandonReports, eventId: string, reason: string): void {
         const now = this.#now();
-        if (tracked.report === undefined && (tracked.reportedAt === undefined || now - tracked.reportedAt >= ABANDON_REPORT_INTERVAL_MS)) {
-            tracked.reportedAt = now;
-            this.#onerror(new Error(`webhook subscription ${tracked.id}: abandoned event ${eventId} ${reason}`));
+        if (reports.report === undefined && (reports.reportedAt === undefined || now - reports.reportedAt >= ABANDON_REPORT_INTERVAL_MS)) {
+            reports.reportedAt = now;
+            this.#onerror(new Error(`webhook subscription ${reports.id}: abandoned event ${eventId} ${reason}`));
             return;
         }
-        tracked.abandoned += 1;
-        tracked.lastAbandoned = eventId;
-        tracked.report ??= unref(setTimeout(() => this.#reportAbandoned(tracked), tracked.reportedAt! + ABANDON_REPORT_INTERVAL_MS - now));
+        reports.abandoned += 1;
+        reports.lastAbandoned = eventId;
+        reports.report ??= unref(setTimeout(() => this.#reportAbandoned(reports), reports.reportedAt! + ABANDON_REPORT_INTERVAL_MS - now));
     }
 
     // Reports how many events were abandoned since the last report, and the latest.
-    #reportAbandoned(tracked: Tracked): void {
-        const { abandoned, lastAbandoned } = tracked;
-        tracked.report = undefined;
-        tracked.reportedAt = this.#now();
-        tracked.abandoned = 0;
+    #reportAbandoned(reports: AbandonReports): void {
+        const { abandoned, lastAbandoned } = reports;
+        reports.report = undefined;
+        reports.reportedAt = this.#now();
+        reports.abandoned = 0;
         this.#onerror(
             new Error(
-                `webhook subscription ${tracked.id}: abandoned ${abandoned} more ${abandoned === 1 ? 'event' : 'events'} since the last report, the latest ${lastAbandoned}`
+                `webhook subscription ${reports.id}: abandoned ${abandoned} more ${abandoned === 1 ? 'event' : 'events'} since the last report, the latest ${lastAbandoned}`
             )
         );
+        this.#forgetFallbacks(reports.id);
     }
 
     // Runs one attempt off the caller's path; an unexpected failure is reported and retried like a failed send.
@@ -1007,7 +1045,7 @@ export class WebhookEngine {
                 this.#queue(tracked, message);
             }, delay)
         );
-        this.#cap(tracked);
+        this.#cap(tracked.id);
     }
 
     // Hands `redelivery` to the host's queue, resolving once the call settles; without a queue, or once it rejects or throws (reported), this process redelivers it after its delay. Each counts as busy until it ends.
@@ -1031,20 +1069,33 @@ export class WebhookEngine {
         }
     }
 
-    // Redelivers from this process once `delayMs` has passed; a failure there is reported.
+    // Redelivers from this process once `delayMs` has passed, held under the subscription's cap while it waits; a failure there is reported.
     #redeliverLater(redelivery: WebhookRedelivery): void {
-        const handOff: HandOff = {};
+        const id = redelivery.subscriptionId;
+        const fallbacks = this.#fallbacks.get(id) ?? { id, abandoned: 0, waiting: [] };
+        this.#fallbacks.set(id, fallbacks);
+        const handOff: HandOff = { redelivery };
         this.#handOffs.add(handOff);
+        fallbacks.waiting.push(handOff);
         const attempt = (): void => {
+            fallbacks.waiting.splice(fallbacks.waiting.indexOf(handOff), 1);
+            this.#forgetFallbacks(id);
             void this.#redeliver(redelivery)
                 .catch((error: unknown) => this.#onerror(toError(error)))
                 .finally(() => this.#endHandOff(handOff));
         };
         handOff.timer = unref(setTimeout(attempt, redelivery.delayMs));
+        this.#cap(id);
     }
 
     #endHandOff(handOff: HandOff): void {
         if (this.#handOffs.delete(handOff)) this.#notify();
+    }
+
+    // Drops the subscription's fallback state once no redelivery waits in it and no report is due.
+    #forgetFallbacks(id: string): void {
+        const fallbacks = this.#fallbacks.get(id);
+        if (fallbacks?.waiting.length === 0 && fallbacks.report === undefined) this.#fallbacks.delete(id);
     }
 
     // A record gone, expired or created again since the hand-off drops the redelivery; a retryable outcome hands it off again while a delay is left, and is abandoned after the last.
@@ -1083,7 +1134,7 @@ export class WebhookEngine {
     #park(tracked: Tracked, message: Message): void {
         this.#release(tracked, message, 'parked');
         tracked.parked.push(message);
-        this.#cap(tracked);
+        this.#cap(tracked.id);
     }
 
     // Marks the message acknowledged, abandoned or handed off, moves the watermark past the finished messages at the front (and to an advance() made meanwhile once none is left), then frees its slot.
