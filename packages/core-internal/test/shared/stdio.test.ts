@@ -1,4 +1,4 @@
-import { ReadBuffer, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '../../src/shared/stdio';
+import { ReadBuffer, serializeMessage, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '../../src/shared/stdio';
 import type { JSONRPCMessage } from '../../src/types/index';
 
 const testMessage: JSONRPCMessage = {
@@ -32,6 +32,50 @@ test('should be reusable after clearing', () => {
     readBuffer.append(Buffer.from(JSON.stringify(testMessage)));
     readBuffer.append(Buffer.from('\n'));
     expect(readBuffer.readMessage()).toEqual(testMessage);
+});
+
+describe('messages split across chunks', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    function readInChunks(stream: Buffer, chunkSize: number, readBuffer = new ReadBuffer()): JSONRPCMessage[] {
+        const messages: JSONRPCMessage[] = [];
+        for (let offset = 0; offset < stream.length; offset += chunkSize) {
+            readBuffer.append(stream.subarray(offset, offset + chunkSize));
+            for (let message = readBuffer.readMessage(); message; message = readBuffer.readMessage()) {
+                messages.push(message);
+            }
+        }
+        return messages;
+    }
+
+    test('should yield the same messages for every chunk size', () => {
+        const longMessage: JSONRPCMessage = { ...testMessage, params: { text: 'héllo 🌍 '.repeat(10) } };
+        const stream = Buffer.from(JSON.stringify(longMessage) + '\r\nnot json\n' + serializeMessage(testMessage).repeat(2));
+
+        for (let chunkSize = 1; chunkSize <= stream.length; chunkSize++) {
+            expect(readInChunks(stream, chunkSize)).toEqual([longMessage, testMessage, testMessage]);
+        }
+    });
+
+    test('should count only unread bytes towards the max size', () => {
+        const line = serializeMessage(testMessage);
+        const readBuffer = new ReadBuffer({ maxBufferSize: line.length });
+
+        expect(readInChunks(Buffer.from(line.repeat(2)), 1, readBuffer)).toEqual([testMessage, testMessage]);
+    });
+
+    test('should not recopy a large message for every chunk', () => {
+        const largeMessage: JSONRPCMessage = { ...testMessage, params: { text: 'x'.repeat(256 * 1024) } };
+        const stream = Buffer.from(serializeMessage(largeMessage));
+        const allocators = [vi.spyOn(Buffer, 'allocUnsafe'), vi.spyOn(Buffer, 'concat')];
+
+        expect(readInChunks(stream, 1024)).toEqual([largeMessage]);
+
+        const allocatedBytes = allocators.flatMap(spy => spy.mock.results).reduce((total, { value }) => total + value.length, 0);
+        expect(allocatedBytes).toBeLessThan(5 * stream.length);
+    });
 });
 
 describe('non-JSON line filtering', () => {
