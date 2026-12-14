@@ -326,6 +326,29 @@ export interface WebhookSubscriptionStore {
 }
 
 /**
+ * A failed webhook event POST that `webhookRetryQueue` holds for its next attempt: pass it to `redeliver()` once
+ * `delayMs` has passed. It carries no secret, and only strings and numbers, so a queue may keep it as JSON.
+ *
+ * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+ *
+ * @experimental
+ */
+export interface WebhookRedelivery {
+    /** The subscription the POST goes to. */
+    readonly subscriptionId: string;
+    /** The subscription record's `createdAt` at the hand-off; a subscription created again since drops the redelivery. */
+    readonly createdAt: number;
+    /** The POST's `webhook-id`, which every attempt keeps. */
+    readonly webhookId: string;
+    /** The event body exactly as last POSTed. */
+    readonly body: string;
+    /** The attempts made so far. */
+    readonly attempts: number;
+    /** The wait before the next attempt, from `webhookRetryDelaysMs`. */
+    readonly delayMs: number;
+}
+
+/**
  * Options for `new EventsExtension(options)`. Durations are in milliseconds;
  * every number must be positive and finite, and the counts
  * (`maxSubscriptions`, `emitBuffer.maxEvents`) and the durations clients
@@ -355,6 +378,22 @@ export interface EventsOptions {
      * @experimental
      */
     webhookRetryDelaysMs?: readonly number[];
+    /**
+     * Takes over the waits between the attempts of webhook event POSTs that have no position: those of an emit-only
+     * type with `replay: false`, or of a `check` type that returns `cursor: null`. When such a POST gets no answer or
+     * a status other than 2xx, 410 and 413, and a wait is left in `webhookRetryDelaysMs`, the SDK calls this instead of
+     * waiting in this process, so a host whose processes do not live through the wait (serverless functions) keeps long
+     * retry windows: send the redelivery to an SQS queue with a delay, or to a scheduler, and pass it to `redeliver()`,
+     * on any server that shares the webhook store, once `delayMs` has passed. The redelivery carries the event body but
+     * no secret. A call that rejects or throws is reported to `onerror`, and this process makes the attempt itself after
+     * `delayMs`; `settled()` waits for the call, and for that attempt. Event types with replay keep their retries in
+     * this process, as do `gap` and `terminated` bodies.
+     *
+     * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+     *
+     * @experimental
+     */
+    webhookRetryQueue?: (redelivery: WebhookRedelivery) => Promise<void>;
     /** Exact origins (`scheme://host:port`) exempt from the `https` and private-address rules for webhook URLs. For development. */
     trustedOrigins?: readonly string[];
     /** Who the request is from. Required for webhook delivery; poll and push use it when set. There is no default. */

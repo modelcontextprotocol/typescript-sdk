@@ -15,6 +15,7 @@ export type {
     EventInput,
     EventResult,
     EventsOptions,
+    WebhookRedelivery,
     WebhookSender,
     WebhookSendOutcome,
     WebhookSendRequest,

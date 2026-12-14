@@ -13,6 +13,7 @@ import type {
     ListEventsResult,
     PollEventsResult,
     SubscribeEventsResult,
+    WebhookRedelivery,
     WebhookSendOutcome,
     WebhookSendRequest,
     WebhookSubscriptionRecord,
@@ -3033,6 +3034,248 @@ describe('settled()', () => {
         const { id } = subscribed(await client(events).subscribe());
         expect(id).toMatch(SUB_ID);
         expect(waited).toBe(true);
+    });
+});
+
+describe('webhookRetryQueue and redeliver()', () => {
+    // Echoes a verification challenge, answers the first `refusals` other POSTs with 503 and the rest with 200.
+    function refusing(refusals = Number.POSITIVE_INFINITY): Respond {
+        let refused = 0;
+        return echo(() => (refused++ < refusals ? { status: 503, body: '' } : { status: 200, body: '' }));
+    }
+
+    // A queue that records each redelivery it is given.
+    function recording() {
+        const redeliveries: WebhookRedelivery[] = [];
+        const webhookRetryQueue = (redelivery: WebhookRedelivery): Promise<void> => {
+            redeliveries.push(redelivery);
+            return Promise.resolve();
+        };
+        return { redeliveries, webhookRetryQueue };
+    }
+
+    // A replica with a recording queue and a type without replay, whose first event POST was refused and handed off.
+    async function handedOff(options: Partial<EventsOptions> & { respond?: Respond } = {}) {
+        const store = new InMemoryWebhookSubscriptionStore();
+        const onerror = vi.fn();
+        const { redeliveries, webhookRetryQueue } = recording();
+        const a = replica({
+            webhookStore: store,
+            webhookRetryDelaysMs: [100],
+            webhookRetryQueue,
+            onerror,
+            respond: refusing(),
+            ...options
+        });
+        const handle = a.events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        const { id } = subscribed(await client(a.events).subscribe());
+        await handle.emit({ eventId: 'evt_1', data: { n: 1 } });
+        await a.post.until(2);
+        await settle();
+        return { ...a, store, id, onerror, redeliveries };
+    }
+
+    it('hands a failed POST of a type without replay to the queue', async () => {
+        const { post, store, id, onerror, redeliveries } = await handedOff();
+        const [record] = await stored(store);
+        const [failed] = post.deliveries();
+        expect(redeliveries).toEqual([
+            {
+                subscriptionId: id,
+                createdAt: record!.createdAt,
+                webhookId: failed!.headers['webhook-id'],
+                body: failed!.body,
+                attempts: 1,
+                delayMs: 100
+            }
+        ]);
+
+        await vi.advanceTimersByTimeAsync(100);
+        expect(post.deliveries()).toHaveLength(1);
+        expect(onerror).not.toHaveBeenCalled();
+    });
+
+    it('keeps in-process retries for a type with replay', async () => {
+        const { redeliveries, webhookRetryQueue } = recording();
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], webhookRetryQueue, respond: refusing(1) });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        await vi.advanceTimersByTimeAsync(99);
+        expect(post.deliveries()).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await post.until(3);
+        const [first, second] = post.deliveries();
+        expect(second!.headers['webhook-id']).toBe(first!.headers['webhook-id']);
+        expect(redeliveries).toEqual([]);
+    });
+
+    it('redeliver() posts the same webhook-id and body with a fresh signature from another process', async () => {
+        const { post, store, id, redeliveries } = await handedOff();
+        const b = replica({ webhookStore: store });
+        await vi.advanceTimersByTimeAsync(5000);
+        await b.events.redeliver(redeliveries[0]!);
+
+        const [failed] = post.deliveries();
+        expect(b.post.requests).toHaveLength(1);
+        const [again] = b.post.requests;
+        expect(again!.headers).toMatchObject({ 'webhook-id': failed!.headers['webhook-id'], 'X-MCP-Subscription-Id': id });
+        expect(again!.body).toBe(failed!.body);
+        expect(Number(again!.headers['webhook-timestamp'])).toBeGreaterThan(Number(failed!.headers['webhook-timestamp']));
+        expect(await verifies(again!, SECRET)).toBe(true);
+    });
+
+    it('redeliver() hands a failed attempt back, then abandons after the schedule', async () => {
+        const { events, post, onerror, redeliveries } = await handedOff({ webhookRetryDelaysMs: [100, 200] });
+        expect(redeliveries).toEqual([expect.objectContaining({ attempts: 1, delayMs: 100 })]);
+        await events.redeliver(redeliveries[0]!);
+        expect(redeliveries[1]).toEqual({ ...redeliveries[0], attempts: 2, delayMs: 200 });
+        expect(onerror).not.toHaveBeenCalled();
+
+        await events.redeliver(redeliveries[1]!);
+        expect(redeliveries).toHaveLength(2);
+        expect(post.deliveries()).toHaveLength(3);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ message: expect.stringMatching(/: abandoned event evt_1 after 3 failed attempts$/) })
+        );
+    });
+
+    it('redeliver() reports a 413 and hands nothing back', async () => {
+        let status = 503;
+        const { events, onerror, redeliveries } = await handedOff({ respond: echo(() => ({ status, body: '' })) });
+        status = 413;
+        await events.redeliver(redeliveries[0]!);
+
+        expect(redeliveries).toHaveLength(1);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringMatching(/event evt_1.*413/) }));
+    });
+
+    it('redeliver() drops a redelivery whose subscription is gone, expired or created again', async () => {
+        const { events, post, store, id, onerror, redeliveries } = await handedOff();
+        const [record] = await stored(store);
+        const changes = [
+            () => store.put({ ...record!, createdAt: record!.createdAt + 1 }),
+            () => store.put({ ...record!, expiresAt: Date.now() }),
+            () => store.delete(id)
+        ];
+        for (const change of changes) {
+            await change();
+            await events.redeliver(redeliveries[0]!);
+        }
+
+        expect(post.deliveries()).toHaveLength(1);
+        expect(redeliveries).toHaveLength(1);
+        expect(onerror).not.toHaveBeenCalled();
+    });
+
+    it('a hand-off the queue rejects is reported and retried in process', async () => {
+        const refusal = new Error('queue unavailable');
+        const queues = [
+            () => Promise.reject(refusal),
+            () => {
+                throw refusal;
+            }
+        ];
+        for (const webhookRetryQueue of queues) {
+            const onerror = vi.fn();
+            const { events, post } = replica({ webhookRetryDelaysMs: [100], webhookRetryQueue, onerror, respond: refusing(1) });
+            const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+            subscribed(await client(events).subscribe());
+            await handle.emit({ data: { n: 1 } });
+            await post.until(2);
+            await settle();
+            expect(onerror).toHaveBeenCalledExactlyOnceWith(refusal);
+            await vi.advanceTimersByTimeAsync(99);
+            expect(post.deliveries()).toHaveLength(1);
+
+            await vi.advanceTimersByTimeAsync(1);
+            await post.until(3);
+            await events.settled();
+            const [first, second] = post.deliveries();
+            expect([second!.headers['webhook-id'], second!.body]).toEqual([first!.headers['webhook-id'], first!.body]);
+            expect(onerror).toHaveBeenCalledOnce();
+        }
+    });
+
+    it('a restart drops a redelivery waiting in process', async () => {
+        const onerror = vi.fn();
+        const webhookRetryQueue = (): Promise<void> => Promise.reject(new Error('queue unavailable'));
+        const { events, post, hook } = replica({ webhookRetryDelaysMs: [100], webhookRetryQueue, onerror, respond: refusing(1) });
+        const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        hook.restart();
+        await events.settled();
+
+        await vi.advanceTimersByTimeAsync(100);
+        expect(post.deliveries()).toHaveLength(1);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('settled() waits for the hand-off', async () => {
+        let accept!: () => void;
+        const webhookRetryQueue = (): Promise<void> => new Promise(resolve => (accept = resolve));
+        const { events, post } = replica({ webhookRetryDelaysMs: [100], webhookRetryQueue, respond: refusing() });
+        const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ data: { n: 1 } });
+        let resolved = false;
+        const done = events.settled().then(() => {
+            resolved = true;
+        });
+        await post.until(2);
+        await settle();
+        expect(resolved).toBe(false);
+
+        accept();
+        await done;
+        expect(post.deliveries()).toHaveLength(1);
+    });
+
+    it('redeliver() signs with the current secret after a rotation', async () => {
+        const { events, post, redeliveries } = await handedOff({ respond: refusing(1) });
+        const rotated = generateWebhookSecret();
+        subscribed(await client(events).subscribe({ secret: rotated }));
+        await events.redeliver(redeliveries[0]!);
+        const [, again] = post.deliveries();
+        expect(await verifies(again!, rotated)).toBe(true);
+        expect(await verifies(again!, SECRET)).toBe(true);
+
+        // Once the grace window has passed, only the new secret signs.
+        await vi.advanceTimersByTimeAsync(300_000);
+        await events.redeliver(redeliveries[0]!);
+        const late = post.deliveries()[2];
+        expect(await verifies(late!, rotated)).toBe(true);
+        expect(await verifies(late!, SECRET)).toBe(false);
+    });
+
+    it('redeliver() needs webhook delivery', async () => {
+        const redelivery: WebhookRedelivery = {
+            subscriptionId: 'sub_x',
+            createdAt: 0,
+            webhookId: 'msg_x',
+            body: '{}',
+            attempts: 1,
+            delayMs: 100
+        };
+        await expect(new EventsExtension().redeliver(redelivery)).rejects.toThrow(new TypeError('webhook delivery is not configured'));
+
+        // A redelivery whose fields have the wrong types, as a queue that mangled it would hand back.
+        const { events, post } = replica();
+        for (const wrong of [
+            null,
+            { ...redelivery, attempts: '1' },
+            { ...redelivery, body: {} },
+            { ...redelivery, createdAt: undefined }
+        ]) {
+            await expect(events.redeliver(wrong as unknown as WebhookRedelivery)).rejects.toThrow(TypeError);
+        }
+        expect(post.requests).toEqual([]);
     });
 });
 

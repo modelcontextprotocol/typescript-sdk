@@ -3851,6 +3851,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: `${EVENTS_SPEC}#webhook-event-delivery`,
         behavior: 'After await emit() and await events.settled(), every webhook POST the emit started has been answered.'
     },
+    'typescript:events:webhook:redelivery': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-event-delivery`,
+        behavior:
+            'A webhook POST handed to webhookRetryQueue and passed to redeliver() reaches the receiver again under the same webhook-id.'
+    },
     'events:webhook:terminated': {
         ...EVENTS_CELLS,
         source: `${EVENTS_SPEC}#subscription-termination`,

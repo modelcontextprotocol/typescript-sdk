@@ -31,7 +31,15 @@ import type { AnyEventDefinition, RegisteredEvent } from './registry';
 import { changedSchema, deliveryModes, EventRegistry } from './registry';
 import { InMemoryWebhookSubscriptionStore } from './store';
 import { installTestHook } from './testHook';
-import type { CheckEventDefinition, EmitOnlyEventDefinition, EmitOnlyEventHandle, EventHandle, EventInput, EventsOptions } from './types';
+import type {
+    CheckEventDefinition,
+    EmitOnlyEventDefinition,
+    EmitOnlyEventHandle,
+    EventHandle,
+    EventInput,
+    EventsOptions,
+    WebhookRedelivery
+} from './types';
 import type { SubscriptionRequest } from './validation';
 import { assertRequestLength, SubscriptionValidator } from './validation';
 import { DEFAULT_RETRY_DELAYS_MS, untilAborted } from './webhookEngine';
@@ -90,6 +98,26 @@ function assertRetryDelays(value: unknown): void {
             delay => typeof delay === 'number' && Number.isInteger(delay) && delay >= 1 && delay <= MAX_RETRY_DELAY_MS
         );
     if (!valid) throw new TypeError(`webhookRetryDelaysMs must be an array of whole numbers from 1 to ${MAX_RETRY_DELAY_MS}`);
+}
+
+// A redelivery as webhookRetryQueue was given it, which a host's queue may have kept as JSON.
+function assertRedelivery(value: unknown): asserts value is WebhookRedelivery {
+    const redelivery = value as Partial<Record<keyof WebhookRedelivery, unknown>> | null;
+    const valid =
+        typeof redelivery === 'object' &&
+        redelivery !== null &&
+        typeof redelivery.subscriptionId === 'string' &&
+        typeof redelivery.webhookId === 'string' &&
+        typeof redelivery.body === 'string' &&
+        typeof redelivery.createdAt === 'number' &&
+        typeof redelivery.delayMs === 'number' &&
+        Number.isInteger(redelivery.attempts) &&
+        (redelivery.attempts as number) >= 1;
+    if (!valid) {
+        throw new TypeError(
+            'a redelivery has a string subscriptionId, webhookId and body, a number createdAt and delayMs, and attempts a whole number from 1'
+        );
+    }
 }
 
 function assertOrigin(origin: string): void {
@@ -223,6 +251,7 @@ export class EventsExtension implements ServerExtension {
                       webhookTtlMs,
                       checkIntervalMs: options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS,
                       retryDelaysMs: [...(options.webhookRetryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS)],
+                      retryQueue: options.webhookRetryQueue,
                       report: error => this.#report(error)
                   });
         this.#webhooks = webhooks;
@@ -375,8 +404,8 @@ export class EventsExtension implements ServerExtension {
 
     /**
      * Waits for every webhook fan-out pass started so far to read the store, and for every event POST and `gap` or
-     * `terminated` body to be acknowledged, refused (410 or 413) or abandoned after its last retry, including work
-     * started while it waits. It does not wait for messages held while a subscription's delivery is suspended, `check`
+     * `terminated` body to be acknowledged, refused (410 or 413) or abandoned after its last retry, or handed to
+     * `webhookRetryQueue` once that call settles, including work started while it waits. It does not wait for messages held while a subscription's delivery is suspended, `check`
      * loops, expiry timers, push or poll. It rejects with the signal's reason once `signal` aborts, and resolves at once
      * without webhook delivery.
      *
@@ -391,6 +420,30 @@ export class EventsExtension implements ServerExtension {
         const signal = options?.signal;
         if (signal?.aborted === true) throw signal.reason;
         await untilAborted(this.#webhooks?.settled() ?? Promise.resolve(), signal);
+    }
+
+    /**
+     * Makes the next attempt of a webhook event POST that `webhookRetryQueue` was given, on any server that shares
+     * the webhook store. It reads the subscription's record from the store, and drops the redelivery without a report
+     * when the record is gone, expired or was created again since. Otherwise it POSTs `body` again under `webhookId`,
+     * with a new timestamp and a signature from the record's current secret (and the previous one during a rotation's
+     * grace window). A 2xx or 410 ends it; a 413 is reported to `onerror`. After any other failure it hands the
+     * redelivery back with one more attempt and the next wait in `webhookRetryDelaysMs`, to this server's
+     * `webhookRetryQueue` (resolving once that call settles), or, without one, attempts it again in this process
+     * after the wait; once no wait is left the event is abandoned and reported to `onerror`. It leaves the delivery
+     * status, suspension and refresh cursor to the process that delivers the subscription's events.
+     *
+     * It rejects when the store or the `webhookSender` does, and with `TypeError` without webhook delivery or for a
+     * redelivery whose fields have the wrong types.
+     *
+     * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+     *
+     * @experimental
+     */
+    async redeliver(redelivery: WebhookRedelivery): Promise<void> {
+        if (this.#webhooks === undefined) throw new TypeError('webhook delivery is not configured');
+        assertRedelivery(redelivery);
+        await this.#webhooks.redeliver(redelivery);
     }
 
     // Runs `serve` only on a server bound to 2026-07-28 or later; the request's `_meta` envelope does not decide.

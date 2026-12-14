@@ -14,7 +14,7 @@ import { checkedSelection, DEFAULT_MAX_EVENTS, selectEvent } from './poll';
 import type { Batch } from './push';
 import { checkedBatch, errorObject, floorOf, maxAgeSince, pagesOn, replayBuffer, startCheck, TERMINAL_KINDS } from './push';
 import type { EventRegistry, RegisteredEvent } from './registry';
-import type { CheckContext, WebhookSender, WebhookSubscriptionRecord, WebhookSubscriptionStore } from './types';
+import type { CheckContext, WebhookRedelivery, WebhookSender, WebhookSubscriptionRecord, WebhookSubscriptionStore } from './types';
 import type { SubscriptionValidator, ValidSubscription } from './validation';
 import { MAX_HELD_MESSAGES, WebhookEngine } from './webhookEngine';
 
@@ -55,6 +55,8 @@ export interface WebhookDeps {
     readonly checkIntervalMs: number;
     // The waits between the attempts of an event POST or control body.
     readonly retryDelaysMs: readonly number[];
+    // Takes over the waits of event POSTs without a position.
+    readonly retryQueue?: (redelivery: WebhookRedelivery) => Promise<void>;
     report(error: unknown): void;
 }
 
@@ -199,7 +201,8 @@ export class WebhookSubscriptions implements SubscriptionSource {
             trustedOrigins: deps.trustedOrigins,
             onerror: error => deps.report(error),
             watches: id => this.#watched.has(id),
-            retryDelaysMs: deps.retryDelaysMs
+            retryDelaysMs: deps.retryDelaysMs,
+            retryQueue: deps.retryQueue
         });
     }
 
@@ -313,6 +316,11 @@ export class WebhookSubscriptions implements SubscriptionSource {
             await Promise.all(this.#byName.values());
             await this.#engine.settled();
         }
+    }
+
+    // The next attempt of an event POST that webhookRetryQueue was given.
+    redeliver(redelivery: WebhookRedelivery): Promise<void> {
+        return this.#engine.redeliver(redelivery);
     }
 
     // Drops what this process holds, without onUnsubscribe, as a process restart would; the store keeps its records.
