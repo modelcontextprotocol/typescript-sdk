@@ -796,7 +796,14 @@ describe('events/subscribe: creating', () => {
         await handle.emit({ eventId: 'evt_2', data: { n: 2 } });
         await post.until(5);
         await settle();
-        expect(post.deliveries().map(request => [request.url, bodyOf(request).eventId, bodyOf(request).cursor])).toEqual([
+        // The two subscriptions' POSTs of `evt_2` reach the sender as their signatures finish, in either order, so the rows are grouped by subscription.
+        const urls = [HOOK, OTHER_HOOK];
+        expect(
+            post
+                .deliveries()
+                .map(request => [request.url, bodyOf(request).eventId, bodyOf(request).cursor])
+                .sort(([a], [b]) => urls.indexOf(a as string) - urls.indexOf(b as string))
+        ).toEqual([
             [HOOK, 'evt_1', null],
             [HOOK, 'evt_2', null],
             [OTHER_HOOK, 'evt_2', null]
@@ -1773,8 +1780,13 @@ describe('fan-out', () => {
         await post.until(4);
         await settle();
         expect(seen).toHaveLength(4);
+        // The two subscriptions' POSTs of `large` reach the sender as their signatures finish, in either order, so the rows are grouped by subscription.
+        const subscriptions = [low.id, high.id];
         expect(
-            post.deliveries().map(request => [request.headers['X-MCP-Subscription-Id'], bodyOf(request).eventId, bodyOf(request).data])
+            post
+                .deliveries()
+                .map(request => [request.headers['X-MCP-Subscription-Id'], bodyOf(request).eventId, bodyOf(request).data])
+                .sort(([a], [b]) => subscriptions.indexOf(a as string) - subscriptions.indexOf(b as string))
         ).toEqual([
             [low.id, 'small', { n: 10 }],
             [low.id, 'large', { n: 50 }],
@@ -3242,12 +3254,15 @@ describe('webhookRetryQueue and redeliver()', () => {
         const onerror = vi.fn();
         let most = 0;
         let sent = 0;
-        // Every tenth event POST is acknowledged, so 90 % fail, which suspends nothing. From the 10 000th on, where the cap can be reached, each notes the timers armed: one per redelivery waiting in process, and the expiry timer.
-        const respond = echo(() => {
+        const answers = new Map<number, () => void>();
+        // Every tenth event is acknowledged, so 90 % fail, which suspends nothing. From the 10 000th POST on, where the cap can be reached, each notes the timers armed: one per redelivery waiting in process, and the expiry timer.
+        const respond: Respond = request => {
+            if (isVerification(request)) return echo()(request);
             sent += 1;
             if (sent >= 10_000) most = Math.max(most, vi.getTimerCount());
-            return { status: sent % 10 === 0 ? 200 : 503, body: '' };
-        });
+            const { n } = bodyOf(request).data as { n: number };
+            return new Promise(resolve => answers.set(n, () => resolve({ status: n % 10 === 0 ? 200 : 503, body: '' })));
+        };
         const webhookRetryQueue = (): Promise<void> => Promise.reject(new Error('queue unavailable'));
         const { events, post } = replica({ webhookRetryDelaysMs: [100], webhookRetryQueue, onerror, respond });
         const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
@@ -3257,6 +3272,9 @@ describe('webhookRetryQueue and redeliver()', () => {
             await handle.emit({ eventId: `evt_${n}`, data: { n } });
             if (n % 10 !== 0 && n !== 11_112) continue;
             await post.until(n + 1);
+            // A batch's POSTs reach the sender as their signatures finish, in any order; answered in emit order, their redeliveries wait oldest first.
+            for (const emitted of [...answers.keys()].sort((a, b) => a - b)) answers.get(emitted)!();
+            answers.clear();
             await settle();
         }
 
