@@ -1286,7 +1286,7 @@ export class WebhookEngine {
         this.#cap(id);
     }
 
-    // Makes the attempt of a redelivery whose wait is over, busy until it ends; a failure there is reported, unless recovery gave up on it first.
+    // Makes the attempt of a redelivery whose wait is over, busy until its POST is answered or it fails; a failure there is reported, unless recovery gave up on it first.
     #redeliverNow(fallbacks: Fallbacks, handOff: HandOff): void {
         fallbacks.waiting.splice(fallbacks.waiting.indexOf(handOff), 1);
         this.#forgetFallbacks(fallbacks.id);
@@ -1324,6 +1324,8 @@ export class WebhookEngine {
         );
         // A send that clear() cut, or that recovery gave up on, leaves nothing behind.
         if (!wanted()) return;
+        // Answered: this attempt is over, and a hand-off that follows keeps the engine busy on its own.
+        if (handOff !== undefined) this.#endHandOff(handOff);
         if (!isRetryable(outcome)) {
             if ('status' in outcome && outcome.status === 413) {
                 this.#onerror(

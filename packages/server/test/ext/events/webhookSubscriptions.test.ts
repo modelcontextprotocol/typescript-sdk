@@ -3605,6 +3605,41 @@ describe('work that outlives its request', () => {
         expect(onerror).toHaveBeenCalledOnce();
     });
 
+    it('ends a fallback redelivery once its POST is answered, so a stranded queue call after it makes one more attempt', async () => {
+        const onerror = vi.fn();
+        const calls: WebhookRedelivery[] = [];
+        // The first queue call rejects, the second never settles (its request ended), and any later one rejects.
+        const webhookRetryQueue = (redelivery: WebhookRedelivery): Promise<void> => {
+            calls.push(redelivery);
+            return calls.length === 2 ? new Promise<never>(() => {}) : Promise.reject(new Error('queue unavailable'));
+        };
+        const { events, post } = replica({ webhookRetryDelaysMs: [100, 100], webhookRetryQueue, onerror, respond: refusing(2) });
+        const handle = events.registerEvent('e', { emitOnly: true, replay: false, payloadSchema: P });
+        subscribed(await client(events).subscribe());
+        await handle.emit({ eventId: 'evt_1', data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        // The fallback this process makes after the rejected call is answered 503 and handed to the queue again.
+        await vi.advanceTimersByTimeAsync(100);
+        await post.until(3);
+        await settle();
+        expect(calls).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(61_000);
+
+        const done = events.settled();
+        await settle();
+        await vi.advanceTimersByTimeAsync(100);
+        await post.until(4);
+        await done;
+        await settle();
+        expect(post.deliveries()).toHaveLength(3);
+        expect(calls).toHaveLength(2);
+        expect(onerror.mock.calls.map(([error]) => (error as Error).message)).toEqual([
+            'queue unavailable',
+            expect.stringMatching(/: the webhookRetryQueue call for event evt_1 did not settle within 60000 ms$/)
+        ]);
+    });
+
     it('gives up on a fallback redelivery whose POST never answers', async () => {
         const onerror = vi.fn();
         let attempts = 0;
