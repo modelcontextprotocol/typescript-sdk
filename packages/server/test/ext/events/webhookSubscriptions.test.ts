@@ -1835,8 +1835,9 @@ describe('fan-out', () => {
 
         await handle.emit({ eventId: 'next', data: { n: 2 } });
         await post.until(2);
-        await settle();
-        expect(post.deliveries().map(request => bodyOf(request).eventId)).toEqual(['next']);
+        // The lost pass marked the type, so a gap POST follows `next` once its own signature finishes: wait for it rather than for one turn.
+        await events.settled();
+        expect(post.deliveries().map(request => bodyOf(request).eventId ?? bodyOf(request).type)).toEqual(['next', 'gap']);
     });
 
     it('gives every subscription the next listing reaches a gap for the emits a listing that failed three times lost', async () => {
