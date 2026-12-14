@@ -60,6 +60,7 @@ import {
     codecForVersion,
     DEFAULT_REQUEST_TIMEOUT_MSEC,
     DiscoverResultSchema,
+    extensionStateOf,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
     isJSONRPCErrorResponse,
@@ -1036,6 +1037,8 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     override async connect(transport: Transport, options?: ConnectOptions): Promise<void> {
+        const extensionsReady = extensionStateOf(this)?.ready;
+        if (extensionsReady !== undefined) await extensionsReady;
         // `!= null`: a persisted prior slot naturally revives as JSON `null`
         // — treat it like an absent option, not a shape error.
         if (options?.prior != null) {

@@ -13,7 +13,7 @@ import {
     LATEST_PROTOCOL_VERSION,
     SdkErrorCode
 } from '@modelcontextprotocol/core-internal';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as z from 'zod/v4';
 
 import { Client } from '../../src/client/client';
@@ -231,6 +231,35 @@ describe('ClientOptions.extensions', () => {
         const broken: ClientExtension = { id: 'com.example/broken', setup: async () => Promise.reject(new Error('no key')) };
         const client = new Client({ name: 'c', version: '1' }, { extensions: [broken] });
         await expect(client.connect(clientTx)).rejects.toThrow('no key');
+        expect(written).toEqual([]);
+    });
+
+    it('waits in negotiated connect for an async setup, so server/discover already carries its capability', async () => {
+        const { clientTx, written } = await scriptedServer('modern');
+        const slow: ClientExtension = {
+            id: 'com.example/slow',
+            async setup(ctx) {
+                await new Promise(resolve => setTimeout(resolve, 5));
+                ctx.capability({ loaded: true });
+            }
+        };
+        const client = new Client({ name: 'c', version: '1' }, { versionNegotiation: { mode: 'auto' }, extensions: [slow] });
+        await client.connect(clientTx);
+        const discover = written.find(message => (message as { method?: string }).method === 'server/discover');
+        const meta = paramsOf(discover as JSONRPCMessage)['_meta'] as Record<string, unknown>;
+        expect(meta[CLIENT_CAPABILITIES_META_KEY]).toMatchObject({
+            extensions: { 'com.example/slow': { loaded: true } }
+        });
+        await client.close();
+    });
+
+    it('fails negotiated connect when an async setup rejects, before probing or starting the transport', async () => {
+        const { clientTx, written } = await scriptedServer('modern');
+        const start = vi.spyOn(clientTx, 'start');
+        const broken: ClientExtension = { id: 'com.example/broken', setup: async () => Promise.reject(new Error('no key')) };
+        const client = new Client({ name: 'c', version: '1' }, { versionNegotiation: { mode: 'auto' }, extensions: [broken] });
+        await expect(client.connect(clientTx)).rejects.toThrow('no key');
+        expect(start).not.toHaveBeenCalled();
         expect(written).toEqual([]);
     });
 
