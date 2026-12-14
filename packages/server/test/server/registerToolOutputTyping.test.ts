@@ -15,16 +15,32 @@ import * as z from 'zod/v4';
 import type { CallToolResult, ServerContext, ToolCallback, ToolResultFor, ToolStructuredContent } from '../../src/index';
 import { fromJsonSchema, inputRequired, McpServer } from '../../src/index';
 import { invoke } from '../../src/server/invoke';
+import type { LegacyToolCallback, ZodRawShape } from '../../src/server/mcp';
 
 const server = new McpServer({ name: 's', version: '1' });
 
-describe('registerTool: structuredContent is typed from outputSchema', () => {
+// registerTool also takes unchecked callbacks, so the negative cases go through the opt-in callback types.
+interface CheckedRegisterTool {
+    <O extends StandardSchemaWithJSON | undefined = undefined, I extends StandardSchemaWithJSON | undefined = undefined>(
+        name: string,
+        config: { description?: string; inputSchema?: I; outputSchema?: O },
+        cb: ToolCallback<I, O>
+    ): void;
+    <I extends ZodRawShape, O extends ZodRawShape | StandardSchemaWithJSON | undefined = undefined>(
+        name: string,
+        config: { inputSchema?: I; outputSchema?: O },
+        cb: LegacyToolCallback<I, O>
+    ): void;
+}
+const checked = server as unknown as { registerTool: CheckedRegisterTool };
+
+describe('ToolCallback<Input, Output>: structuredContent is typed from outputSchema', () => {
     it('rejects the exact #2754 repro', () => {
         // The issue's snippet verbatim, with the callback opened on the registerTool line: tsc reports
         // overload errors at the call and tsgo at the callback, so one line keeps both compilers honest.
         // prettier-ignore
         // @ts-expect-error structuredContent is a string but outputSchema is an object
-        server.registerTool('ping', { description: 'Returns a string pong with a timestamp', outputSchema: z.object({ data: z.string() }) }, async () => {
+        checked.registerTool('ping', { description: 'Returns a string pong with a timestamp', outputSchema: z.object({ data: z.string() }) }, async () => {
             const str = `Pong at ${new Date().toISOString()}`;
             return {
                 content: [{ type: 'text', text: str }],
@@ -43,15 +59,15 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
         server.registerTool('obj', { outputSchema }, () => ({ content: [], structuredContent: { data: 'ok', count: 1 } }));
 
         // @ts-expect-error missing required field
-        server.registerTool('obj-missing-field', { outputSchema }, () => ({ content: [], structuredContent: { data: 'x' } }));
+        checked.registerTool('obj-missing-field', { outputSchema }, () => ({ content: [], structuredContent: { data: 'x' } }));
         // @ts-expect-error wrong field type
-        server.registerTool('obj-wrong-field', { outputSchema }, () => ({ content: [], structuredContent: { data: 'x', count: '1' } }));
+        checked.registerTool('obj-wrong-field', { outputSchema }, () => ({ content: [], structuredContent: { data: 'x', count: '1' } }));
         // @ts-expect-error successful results must carry structuredContent when outputSchema is declared
-        server.registerTool('obj-no-structured', { outputSchema }, () => ({ content: [{ type: 'text', text: 'no structured' }] }));
+        checked.registerTool('obj-no-structured', { outputSchema }, () => ({ content: [{ type: 'text', text: 'no structured' }] }));
         // @ts-expect-error runtime treats undefined structuredContent as absent
-        server.registerTool('obj-undefined', { outputSchema }, () => ({ content: [], structuredContent: undefined }));
+        checked.registerTool('obj-undefined', { outputSchema }, () => ({ content: [], structuredContent: undefined }));
         // @ts-expect-error isError: false is a success and is validated
-        server.registerTool('obj-false-error', { outputSchema }, () => ({ content: [], isError: false }));
+        checked.registerTool('obj-false-error', { outputSchema }, () => ({ content: [], isError: false }));
     });
 
     it('works with inputSchema, sync and async handlers', () => {
@@ -66,7 +82,7 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
             structuredContent: { doubled: n * 2 }
         }));
         // @ts-expect-error wrong type with an inputSchema present too
-        server.registerTool('async-bad', { inputSchema, outputSchema }, async ({ n }) => ({
+        checked.registerTool('async-bad', { inputSchema, outputSchema }, async ({ n }) => ({
             content: [],
             structuredContent: { doubled: `${n}` }
         }));
@@ -75,14 +91,14 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
     it('supports non-object output roots (SEP-2106)', () => {
         server.registerTool('arr', { outputSchema: z.array(z.number()) }, () => ({ content: [], structuredContent: [1, 2] }));
         // @ts-expect-error array schema rejects a string
-        server.registerTool('arr-bad', { outputSchema: z.array(z.number()) }, () => ({ content: [], structuredContent: 'nope' }));
+        checked.registerTool('arr-bad', { outputSchema: z.array(z.number()) }, () => ({ content: [], structuredContent: 'nope' }));
         server.registerTool('str', { outputSchema: z.string() }, () => ({ content: [], structuredContent: 'ok' }));
         // @ts-expect-error string schema rejects a number
-        server.registerTool('str-bad', { outputSchema: z.string() }, () => ({ content: [], structuredContent: 1 }));
+        checked.registerTool('str-bad', { outputSchema: z.string() }, () => ({ content: [], structuredContent: 1 }));
         server.registerTool('nul', { outputSchema: z.null() }, () => ({ content: [], structuredContent: null }));
         server.registerTool('unk', { outputSchema: z.unknown() }, () => ({ content: [], structuredContent: null }));
         // @ts-expect-error an optional root still requires a defined value at runtime
-        server.registerTool('opt-undef', { outputSchema: z.string().optional() }, () => ({ content: [], structuredContent: undefined }));
+        checked.registerTool('opt-undef', { outputSchema: z.string().optional() }, () => ({ content: [], structuredContent: undefined }));
         server.registerTool('opt-val', { outputSchema: z.string().optional() }, () => ({ content: [], structuredContent: 'x' }));
     });
 
@@ -91,12 +107,12 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
         const withDefault = z.object({ n: z.number().default(0) });
         expectTypeOf<ToolStructuredContent<typeof withDefault>>().toEqualTypeOf<{ n: number }>();
         // @ts-expect-error the value is sent unparsed, so the default is never applied on the wire
-        server.registerTool('default-missing', { outputSchema: withDefault }, () => ({ content: [], structuredContent: {} }));
+        checked.registerTool('default-missing', { outputSchema: withDefault }, () => ({ content: [], structuredContent: {} }));
 
         // Coercion: input is unknown, output is number — a number satisfies both.
         expectTypeOf<ToolStructuredContent<z.ZodCoercedNumber>>().toEqualTypeOf<number>();
         // @ts-expect-error a string passes coercion at runtime but does not match the advertised schema
-        server.registerTool('coerce-str', { outputSchema: z.coerce.number() }, () => ({ content: [], structuredContent: '1' }));
+        checked.registerTool('coerce-str', { outputSchema: z.coerce.number() }, () => ({ content: [], structuredContent: '1' }));
 
         // Transforms: the runtime validates and sends the raw value; a string → number transform has
         // no value that is valid input AND matches the output-side schema.
@@ -120,7 +136,7 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
 
         // prettier-ignore
         // @ts-expect-error a bad success branch cannot hide behind a valid error branch
-        server.registerTool('mixed-bad', { inputSchema, outputSchema }, ({ ok }) => (ok ? { content: [], structuredContent: { data: 1 } } : { content: [], isError: true }));
+        checked.registerTool('mixed-bad', { inputSchema, outputSchema }, ({ ok }) => (ok ? { content: [], structuredContent: { data: 1 } } : { content: [], isError: true }));
     });
 
     it('lets typed successes omit content (the server sends structuredContent as JSON text)', () => {
@@ -154,30 +170,31 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
         expectTypeOf<ToolResultFor<undefined>>().toEqualTypeOf<CallToolResult>();
         // A schema that is only possibly present stays broad when spelled out explicitly...
         expectTypeOf<ToolResultFor<z.ZodString | undefined>>().toEqualTypeOf<CallToolResult>();
-        // ...but `outputSchema?:` absorbs `| undefined` at the call site, so registerTool checks it as present.
+        // ...and registerTool takes it with any result.
         const maybe = (on: boolean): z.ZodObject<{ a: z.ZodString }> | undefined => (on ? z.object({ a: z.string() }) : undefined);
         server.registerTool('maybe', { outputSchema: maybe(false) }, () => ({ content: [], structuredContent: { a: 'x' } }));
-        // @ts-expect-error possibly-absent schema is checked as if present
-        server.registerTool('maybe-bad', { outputSchema: maybe(false) }, () => ({ content: [], structuredContent: 42 }));
+        const maybeSchema = maybe(false);
+        const unchecked: ToolCallback<undefined, typeof maybeSchema> = () => ({ content: [], structuredContent: 42 });
+        server.registerTool('maybe-unchecked', { outputSchema: maybeSchema }, unchecked);
     });
 
     it('is provider-agnostic (any StandardSchemaWithJSON)', () => {
         const objectOut = {} as StandardSchemaWithJSON<{ answer: string }, { answer: string }>;
         server.registerTool('std', { outputSchema: objectOut }, () => ({ content: [], structuredContent: { answer: 'ok' } }));
         // @ts-expect-error provider-agnostic: wrong field type
-        server.registerTool('std-bad', { outputSchema: objectOut }, () => ({ content: [], structuredContent: { answer: 1 } }));
+        checked.registerTool('std-bad', { outputSchema: objectOut }, () => ({ content: [], structuredContent: { answer: 1 } }));
     });
 
     it('works with ArkType and Valibot output schemas', () => {
         const ark = type({ result: 'string' });
         server.registerTool('ark', { outputSchema: ark }, () => ({ content: [], structuredContent: { result: 'ok' } }));
         // @ts-expect-error ArkType: wrong field type
-        server.registerTool('ark-bad', { outputSchema: ark }, () => ({ content: [], structuredContent: { result: 1 } }));
+        checked.registerTool('ark-bad', { outputSchema: ark }, () => ({ content: [], structuredContent: { result: 1 } }));
 
         const valibot = toStandardJsonSchema(v.object({ result: v.string() }));
         server.registerTool('valibot', { outputSchema: valibot }, () => ({ content: [], structuredContent: { result: 'ok' } }));
         // @ts-expect-error Valibot: missing required field
-        server.registerTool('valibot-bad', { outputSchema: valibot }, () => ({ content: [], structuredContent: {} }));
+        checked.registerTool('valibot-bad', { outputSchema: valibot }, () => ({ content: [], structuredContent: {} }));
     });
 
     it('covers the deprecated raw-shape overload', () => {
@@ -188,17 +205,15 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
             return { content: [], structuredContent: { result: String(n) } };
         });
         // @ts-expect-error raw output shape: wrong field type
-        server.registerTool('raw-bad', { inputSchema, outputSchema }, ({ n }) => ({ content: [], structuredContent: { result: n } }));
+        checked.registerTool('raw-bad', { inputSchema, outputSchema }, ({ n }) => ({ content: [], structuredContent: { result: n } }));
         // Raw input shape with a Standard Schema output.
         server.registerTool('raw-in-std-out', { inputSchema, outputSchema: z.array(z.number()) }, ({ n }) => ({
             content: [],
             structuredContent: [n]
         }));
+        // prettier-ignore
         // @ts-expect-error raw input shape with a Standard Schema output: wrong root
-        server.registerTool('raw-in-std-out-bad', { inputSchema, outputSchema: z.array(z.number()) }, ({ n }) => ({
-            content: [],
-            structuredContent: n
-        }));
+        checked.registerTool('raw-in-std-out-bad', { inputSchema, outputSchema: z.array(z.number()) }, ({ n }) => ({ content: [], structuredContent: n }));
         server.registerTool('raw-err', { inputSchema, outputSchema }, () => ({ content: [], isError: true }));
     });
 
@@ -247,7 +262,7 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
         // A typed fromJsonSchema<T> is checked like any other schema.
         const typed = fromJsonSchema<{ a: number }>({ type: 'object' });
         // @ts-expect-error typed JSON Schema output: wrong field type
-        server.registerTool('json-typed-bad', { outputSchema: typed }, () => ({ content: [], structuredContent: { a: 'x' } }));
+        checked.registerTool('json-typed-bad', { outputSchema: typed }, () => ({ content: [], structuredContent: { a: 'x' } }));
     });
 
     it('types standalone callbacks via ToolCallback<Input, Output>', () => {
@@ -261,17 +276,43 @@ describe('registerTool: structuredContent is typed from outputSchema', () => {
         // @ts-expect-error standalone callback: wrong structuredContent
         const bad: ToolCallback<typeof inputSchema, typeof outputSchema> = () => ({ content: [], structuredContent: { hits: 'x' } });
         void bad;
-        // A result typed as plain CallToolResult no longer fits a tool with an outputSchema (documented break).
+        // A result typed as plain CallToolResult does not fit the opt-in type.
         // prettier-ignore
         // @ts-expect-error CallToolResult has optional, untyped structuredContent
-        server.registerTool('widened', { inputSchema, outputSchema }, async (): Promise<CallToolResult> => ({ content: [], structuredContent: { hits: 1 } }));
+        checked.registerTool('widened', { inputSchema, outputSchema }, async (): Promise<CallToolResult> => ({ content: [], structuredContent: { hits: 1 } }));
         // Branded outputs require branded values.
         const branded = z.object({ id: z.string().brand<'Id'>() });
         // @ts-expect-error a plain string is not a branded Id
-        server.registerTool('brand', { outputSchema: branded }, () => ({ content: [], structuredContent: { id: 'x' } }));
+        checked.registerTool('brand', { outputSchema: branded }, () => ({ content: [], structuredContent: { id: 'x' } }));
         // The one-argument form stays broad (unchanged for existing annotations).
         const broad: ToolCallback<typeof inputSchema> = () => ({ content: [], structuredContent: 'anything' });
         void broad;
+    });
+});
+
+describe('registerTool: callbacks that compiled on 2.4.0 still compile', () => {
+    const inputSchema = z.object({ city: z.string() });
+    const outputSchema = z.object({ sky: z.enum(['clear', 'cloudy']) });
+
+    it('accepts results that are not checked against outputSchema', () => {
+        const helper = (data: Record<string, unknown>): CallToolResult => ({ content: [], structuredContent: data });
+        const failed = (text: string) => ({ content: [{ type: 'text' as const, text }], isError: true });
+        const wider = {} as { sky: string };
+        const broad: ToolCallback<typeof inputSchema> = () => helper({});
+
+        server.registerTool('annotated', { inputSchema, outputSchema }, async (): Promise<CallToolResult> => helper({ sky: 'clear' }));
+        server.registerTool('helper', { inputSchema, outputSchema }, () => helper({ sky: 'clear' }));
+        server.registerTool('inferred-error', { inputSchema, outputSchema }, ({ city }) => failed(city));
+        server.registerTool('wider', { inputSchema, outputSchema }, () => ({ content: [], structuredContent: wider }));
+        server.registerTool('broad', { inputSchema, outputSchema }, broad);
+    });
+
+    it('accepts generic wrappers and reads the raw-shape overload from Parameters<>', () => {
+        const define = <I extends StandardSchemaWithJSON, O extends StandardSchemaWithJSON>(i: I, o: O, cb: ToolCallback<I>) =>
+            server.registerTool('generic', { inputSchema: i, outputSchema: o }, cb);
+        void define;
+        const config: Parameters<McpServer['registerTool']>[1] = { inputSchema: { city: z.string() } };
+        void config;
     });
 });
 
