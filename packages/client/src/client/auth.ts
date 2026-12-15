@@ -882,8 +882,16 @@ export function applyBasicAuth(clientId: string, clientSecret: string | undefine
         throw new Error('client_secret_basic authentication requires a client_secret');
     }
 
-    const credentials = btoa(`${clientId}:${clientSecret}`);
+    // RFC 6749 Section 2.3.1: form-encode each half before joining them with ':'. The token
+    // endpoint decodes the header, splits on the first ':' and form-decodes each half, so an
+    // unencoded ':' or '+' in a credential would otherwise be split or turned into a space.
+    const credentials = btoa(`${formEncode(clientId)}:${formEncode(clientSecret)}`);
     headers.set('Authorization', `Basic ${credentials}`);
+}
+
+/** application/x-www-form-urlencoded encoding of one value (RFC 6749 Section 2.3.1). */
+function formEncode(value: string): string {
+    return new URLSearchParams([['value', value]]).toString().slice('value='.length);
 }
 
 /**
