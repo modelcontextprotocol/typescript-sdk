@@ -4053,6 +4053,64 @@ describe('work that outlives its request', () => {
             expect(onUnsubscribe).toHaveBeenCalledOnce();
         });
 
+        it('applies again a termination whose end, begun by recovery, its request dropped, and settled() waits for that end', async () => {
+            const { events, post, store, handle, id, onUnsubscribe } = await heldRefresh();
+            await handle.terminate(revoked(), { subscriptionId: id });
+            await vi.advanceTimersByTimeAsync(2000);
+            // An emit's recovery gives up on the refresh and ends the subscription; the runtime drops the end's store read with that request.
+            store.hold('get');
+            await handle.emit({ data: { n: 1 } });
+            let resolved = false;
+            const done = events.settled().then(() => (resolved = true));
+            await settle();
+            expect(resolved).toBe(false);
+            expect(await store.get(id)).toBeDefined();
+
+            // Past the stranded limit, the recovery settled() runs ends it again.
+            await vi.advanceTimersByTimeAsync(2000);
+            await done;
+            expect(await store.get(id)).toBeUndefined();
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+            expect(post.deliveries().filter(request => bodyOf(request).type === 'terminated')).toHaveLength(1);
+        });
+
+        it('lets the onUnsubscribe of a termination recovery applies await settled()', async () => {
+            const { events, post, handle, id, onUnsubscribe } = await heldRefresh();
+            let inner = false;
+            onUnsubscribe.mockImplementation(async () => {
+                await events.settled();
+                inner = true;
+            });
+            await handle.terminate(revoked(), { subscriptionId: id });
+            await vi.advanceTimersByTimeAsync(2000);
+            let outer = false;
+            const done = events.settled().then(() => (outer = true));
+            await post.until(2);
+            // Both resolve while the fake clock moves at most 500 ms, well under the 1000 ms stranded limit.
+            await vi.waitFor(() => expect({ inner, outer }).toEqual({ inner: true, outer: true }), { timeout: 500, interval: 10 });
+            await done;
+        });
+
+        it('gives up on a termination recovery applies once its end makes no progress twice, so settled() resolves', async () => {
+            const { events, store, handle, id, onUnsubscribe, onerror } = await heldRefresh();
+            await handle.terminate(revoked(), { subscriptionId: id });
+            await vi.advanceTimersByTimeAsync(2000);
+            // The store never answers a read again.
+            vi.spyOn(store, 'get').mockImplementation(() => new Promise(() => {}));
+            let resolved = false;
+            void events.settled().then(() => (resolved = true));
+            await vi.advanceTimersByTimeAsync(3000);
+            expect(resolved).toBe(false);
+            await vi.advanceTimersByTimeAsync(2000);
+            await settle();
+            expect(resolved).toBe(true);
+            expect(onUnsubscribe).not.toHaveBeenCalled();
+            expect(onerror.mock.calls.map(([error]) => (error as Error).message)).toEqual([
+                `webhook subscription ${id}: gave up on an events/subscribe request unanswered for 1000 ms`,
+                `webhook subscription ${id}: gave up on a termination that recovery applied, after two attempts made no progress for 1000 ms`
+            ]);
+        });
+
         it('frees the maxSubscriptions place of a create once recovery gives up on it', async () => {
             const store = new GatedStore();
             const { events, hook } = replica({ webhookStore: store, maxSubscriptions: 1, onerror: vi.fn() });
@@ -4081,6 +4139,7 @@ describe('work that outlives its request', () => {
             await handle.terminate(revoked(), { subscriptionId: id });
             await handle.emit({ data: { n: 1 } });
             for (let i = 0; i < 4; i++) await retry();
+            await events.settled();
 
             expect(await store.get(id)).toBeUndefined();
             expect(onUnsubscribe).toHaveBeenCalledOnce();
@@ -4130,7 +4189,6 @@ describe('work that outlives its request', () => {
             expect(errorOf(await refresh)).toEqual(REVOKED);
             expect(await store.get(id)).toBeUndefined();
             expect(onUnsubscribe).toHaveBeenCalledOnce();
-            await events.settled();
             await post.until(2);
             expect(post.deliveries().map(request => bodyOf(request).type)).toEqual(['terminated']);
         });

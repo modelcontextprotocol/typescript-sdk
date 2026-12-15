@@ -425,8 +425,10 @@ export class EventsExtension implements ServerExtension {
 
     /**
      * Waits for every webhook fan-out pass, and every replay of a new emit-only subscription, started so far to run,
-     * and for every event POST and `gap` or `terminated` body to be acknowledged, refused (410 or 413) or abandoned after
-     * its last retry, or handed to `webhookRetryQueue` once that call settles, including work started while it waits.
+     * for every termination applied for a subscribe or refresh given up on after 60 seconds to have its delete answered
+     * or be given up on, and for every event POST and `gap` or `terminated` body to be acknowledged, refused (410 or
+     * 413) or abandoned after its last retry, or handed to `webhookRetryQueue` once that call settles, including work
+     * started while it waits.
      * A POST or `webhookRetryQueue` call unanswered more than 60 seconds after it started, or a pass or replay that has
      * made no progress for more than 60 seconds, such as one the host dropped when the request that started it ended,
      * counts as failed the next time webhook delivery is used; a waiting `settled()` looks once a second. It does not

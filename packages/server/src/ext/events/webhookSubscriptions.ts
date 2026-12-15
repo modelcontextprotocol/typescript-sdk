@@ -106,6 +106,15 @@ interface Subscribing {
     ending?: Promise<boolean>;
 }
 
+// A termination recovery applies for a subscribe request it gave up on, when its latest attempt began, and whether it was begun once more.
+interface RecoveryEnd {
+    readonly id: string;
+    readonly name: string;
+    readonly error: EventsError;
+    startedAt: number;
+    rerun?: boolean;
+}
+
 type Queues = Map<string, Promise<unknown>>;
 
 // One emit for a fan-out pass: the event and the positions after and before it, `null` for a type without replay.
@@ -215,6 +224,8 @@ export class WebhookSubscriptions implements SubscriptionSource {
     readonly #drops = new Map<string, Drops>();
     // Event types whose last pass failed for good, so the next pass to run gives every subscription it reaches a gap.
     readonly #failedPasses = new Set<string>();
+    // Terminations recovery applies, until an attempt's delete is answered; one whose attempt has not got that far past the stranded limit is begun once more, as Cloudflare Workers drop a finished request's continuations, then given up on.
+    readonly #recoveryEnds = new Set<RecoveryEnd>();
     // The settled() calls waiting, each on a promise made in its caller's request, which every change wakes.
     readonly #waiters = new Set<() => void>();
     // When stranded passes were last looked for.
@@ -361,10 +372,10 @@ export class WebhookSubscriptions implements SubscriptionSource {
         await Promise.all([...ids].map(id => this.#end(id, name, error)));
     }
 
-    // Resolves once every fan-out pass and create-time replay queued so far has run, or was given up on as stranded, and the engine is not busy, waiting for work queued meanwhile too, or once `signal` aborts; subscription tasks are not waited on, so a hook may await it.
+    // Resolves once every fan-out pass and create-time replay queued so far has run, or was given up on as stranded, every termination recovery applies has had its delete answered or was given up on, and the engine is not busy, waiting for work queued meanwhile too, or once `signal` aborts; subscription tasks are not waited on, so a hook may await it.
     async settled(signal?: AbortSignal): Promise<void> {
         this.#recover();
-        while (signal?.aborted !== true && (this.#types.size > 0 || this.#engine.busy)) {
+        while (signal?.aborted !== true && (this.#types.size > 0 || this.#recoveryEnds.size > 0 || this.#engine.busy)) {
             await this.#change(signal);
             this.#recover();
         }
@@ -445,6 +456,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
         this.#watched.clear();
         this.#subscribing.clear();
         this.#starting.clear();
+        this.#recoveryEnds.clear();
         this.#pending.clear();
         this.#failedPasses.clear();
         for (const drops of this.#drops.values()) clearTimeout(drops.timer);
@@ -754,9 +766,10 @@ export class WebhookSubscriptions implements SubscriptionSource {
         if (watched !== undefined) this.#arm(watched, record.expiresAt);
     }
 
-    // onUnsubscribe runs only after a delete that removed the record, so once per subscription; resolves to whether it did.
-    async #expire(record: WebhookSubscriptionRecord): Promise<boolean> {
+    // onUnsubscribe runs only after a delete that removed the record, so once per subscription; resolves to whether it did, and `answered` hears at once that the delete was answered.
+    async #expire(record: WebhookSubscriptionRecord, answered?: () => void): Promise<boolean> {
         const deleted = await this.#deps.store.delete(record.id);
+        answered?.();
         const watched = this.#watched.get(record.id);
         this.#release(record.id);
         if (deleted) await this.#unsubscribed(record, watched);
@@ -764,14 +777,14 @@ export class WebhookSubscriptions implements SubscriptionSource {
     }
 
     // Ends one subscription of event type `name` with `error`: delete, a `terminated` envelope, onUnsubscribe.
-    async #end(id: string, name: string, error: EventsError): Promise<void> {
+    async #end(id: string, name: string, error: EventsError, answered?: () => void): Promise<void> {
         const inFlight = [...this.#subscribing].filter(subscribing => subscribing.id === id && subscribing.name === name);
         // A subscribe in flight applies the termination itself, so it never stores what this ended; once recovery gave up on one, or one was told of an earlier end, this applies it and tells them all, as those behind cannot run first.
         if (inFlight.length > 0 && inFlight.every(subscribing => subscribing.abandoned !== true && subscribing.ending === undefined)) {
             for (const subscribing of inFlight) subscribing.terminated ??= error;
             return;
         }
-        const ending = this.#endNow(id, name, error);
+        const ending = this.#endNow(id, name, error, answered);
         const removed = ending.catch(() => false);
         for (const subscribing of inFlight) {
             subscribing.terminated ??= error;
@@ -781,11 +794,11 @@ export class WebhookSubscriptions implements SubscriptionSource {
         await ending;
     }
 
-    // Resolves to whether it removed the record.
-    async #endNow(id: string, name: string, error: EventsError): Promise<boolean> {
+    // Resolves to whether it removed the record; `answered` hears at once that its delete was answered.
+    async #endNow(id: string, name: string, error: EventsError, answered?: () => void): Promise<boolean> {
         const record = await this.#deps.store.get(id);
         if (record?.name !== name) return false;
-        return isExpired(record) ? this.#expire(record) : this.#endStored(record, error);
+        return isExpired(record) ? this.#expire(record, answered) : this.#endStored(record, error, answered);
     }
 
     // A termination that reached this refresh ends `record`, and the refresh answers with its error; after one applied without it, a refresh whose own write (`written`) brought the record back only deletes it once that end removed the record.
@@ -796,9 +809,11 @@ export class WebhookSubscriptions implements SubscriptionSource {
         throw terminated;
     }
 
-    // Only the process whose delete removed the record sends the envelope and runs onUnsubscribe; resolves to whether it did.
-    async #endStored(record: WebhookSubscriptionRecord, error: EventsError): Promise<boolean> {
-        if (!(await this.#deps.store.delete(record.id))) return false;
+    // Only the process whose delete removed the record sends the envelope and runs onUnsubscribe; resolves to whether it did, and `answered` hears at once that the delete was answered.
+    async #endStored(record: WebhookSubscriptionRecord, error: EventsError, answered?: () => void): Promise<boolean> {
+        const deleted = await this.#deps.store.delete(record.id);
+        answered?.();
+        if (!deleted) return false;
         const watched = this.#watched.get(record.id);
         // Forget first: forget() stops the control bodies queued before it.
         this.#release(record.id);
@@ -859,6 +874,20 @@ export class WebhookSubscriptions implements SubscriptionSource {
         const now = Date.now();
         if (!recoveryDue(this.#recoveredAt, now)) return;
         this.#recoveredAt = now;
+        for (const end of this.#recoveryEnds) {
+            if (now - end.startedAt <= this.#strandedAfterMs) continue;
+            if (end.rerun !== true) {
+                end.rerun = true;
+                this.#applyRecoveryEnd(end);
+                continue;
+            }
+            this.#recoveryEnds.delete(end);
+            this.#deps.report(
+                new Error(
+                    `webhook subscription ${end.id}: gave up on a termination that recovery applied, after two attempts made no progress for ${this.#strandedAfterMs} ms`
+                )
+            );
+        }
         for (const subscribing of this.#subscribing) {
             if (now - subscribing.startedAt <= this.#strandedAfterMs) continue;
             this.#starting.delete(subscribing);
@@ -870,9 +899,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
                 )
             );
             const parked = subscribing.ending === undefined ? takeTermination(subscribing) : undefined;
-            if (parked !== undefined) {
-                this.#end(subscribing.id, subscribing.name, parked).catch((error: unknown) => this.#deps.report(error));
-            }
+            if (parked !== undefined) this.#applyRecoveryEnd({ id: subscribing.id, name: subscribing.name, error: parked, startedAt: now });
         }
         for (const [name, queue] of this.#types) {
             const task = queue.running;
@@ -884,6 +911,19 @@ export class WebhookSubscriptions implements SubscriptionSource {
             );
             this.#finish(name, task);
         }
+    }
+
+    // One attempt of `end`, counted until its delete is answered, so an onUnsubscribe that awaits settled() does not wait for itself; a failure is reported. Another attempt is safe: only a delete that removes the record sends `terminated` and runs onUnsubscribe.
+    #applyRecoveryEnd(end: RecoveryEnd): void {
+        this.#recoveryEnds.add(end);
+        end.startedAt = Date.now();
+        const answered = (): void => {
+            this.#recoveryEnds.delete(end);
+            this.#wake();
+        };
+        this.#end(end.id, end.name, end.error, answered)
+            .catch((error: unknown) => this.#deps.report(error))
+            .finally(answered);
     }
 
     // One store listing delivers the pass; a failed store read lists again after a wait, skipping the subscriptions already reached; the last failure throws, and the type's next pass gives every subscription it reaches a gap, as the cap does. A pass recovery gave up on stops at its next step.
