@@ -4000,8 +4000,21 @@ describe('work that outlives its request', () => {
             return { post, store, handle, id, put, refresh, onUnsubscribe };
         }
 
+        // Ids derive in microtasks, so a subscribe the test does not await is in flight before its next step; the real digest finishes on Node's thread pool, after the fake clock may have moved on.
+        function deriveIdsInMicrotasks(): void {
+            const digest = vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementation(
+                async (_algorithm, data) =>
+                    Uint8Array.from(
+                        createHash('sha256')
+                            .update(data as Uint8Array)
+                            .digest()
+                    ).buffer
+            );
+            onTestFinished(() => digest.mockRestore());
+        }
+
         it('lets a termination end the subscription once recovery gives up on the refresh, and the refresh, should it resume, stores nothing', async () => {
-            const { post, store, handle, id, write, refresh, onUnsubscribe, onerror } = await heldRefresh();
+            const { events, post, store, handle, id, write, refresh, onUnsubscribe, onerror } = await heldRefresh();
             await vi.advanceTimersByTimeAsync(2000);
 
             await handle.terminate(revoked(), { subscriptionId: id });
@@ -4020,7 +4033,7 @@ describe('work that outlives its request', () => {
             expect(errorOf(await refresh)).toEqual(REVOKED);
             expect(await store.get(id)).toBeUndefined();
             expect(onUnsubscribe).toHaveBeenCalledOnce();
-            await settle();
+            await events.settled();
             expect(post.deliveries()).toHaveLength(1);
         });
 
@@ -4056,7 +4069,8 @@ describe('work that outlives its request', () => {
         });
 
         it('applies a termination at once while retries wait behind a refresh recovery gave up on', async () => {
-            const { post, store, handle, alice, id, onUnsubscribe } = await heldRefresh();
+            deriveIdsInMicrotasks();
+            const { events, post, store, handle, alice, id, onUnsubscribe } = await heldRefresh();
             // The subscriber retries every 500 ms; each retry waits behind the held refresh, and recovery gives up on each in turn.
             const retry = async () => {
                 await vi.advanceTimersByTimeAsync(500);
@@ -4074,16 +4088,7 @@ describe('work that outlives its request', () => {
         });
 
         it('ends a subscription another replica created again while a retry told of an earlier end waited behind a refresh recovery gave up on', async () => {
-            // Ids derive in microtasks, so the retry is in flight before terminate(); the real digest finishes on Node's thread pool, after the fake clock may have moved on.
-            const digest = vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementation(
-                async (_algorithm, data) =>
-                    Uint8Array.from(
-                        createHash('sha256')
-                            .update(data as Uint8Array)
-                            .digest()
-                    ).buffer
-            );
-            onTestFinished(() => digest.mockRestore());
+            deriveIdsInMicrotasks();
             const store = new SteppedStore();
             const a = replica({ webhookStore: store, onerror: vi.fn() });
             const b = replica({ webhookStore: store });
@@ -4125,6 +4130,7 @@ describe('work that outlives its request', () => {
             expect(errorOf(await refresh)).toEqual(REVOKED);
             expect(await store.get(id)).toBeUndefined();
             expect(onUnsubscribe).toHaveBeenCalledOnce();
+            await events.settled();
             await post.until(2);
             expect(post.deliveries().map(request => bodyOf(request).type)).toEqual(['terminated']);
         });
@@ -4184,7 +4190,8 @@ describe('work that outlives its request', () => {
             put.answer();
             expect(errorOf(await creating)).toEqual(REVOKED);
             await a.events.settled();
-            expect(a.post.deliveries().filter(request => request.url === OTHER_HOOK)).toEqual([]);
+            // An attempt already being signed when the create forgot the id still reaches the sender, with its signal aborted.
+            expect(a.post.deliveries().filter(request => request.url === OTHER_HOOK && !request.signal.aborted)).toEqual([]);
             expect(b.post.deliveries().map(request => [request.url, bodyOf(request).type])).toEqual([[OTHER_HOOK, 'terminated']]);
         });
     });
