@@ -123,6 +123,16 @@ const handler = createMcpHandler(buildServer, { bus: redisBus });
 
 Now `handler.notify.resourceUpdated(uri)` on any node publishes through the shared bus, and every node delivers the notification to its own open subscription streams.
 
+## Turn off listen streams on a serverless host
+
+A `subscriptions/listen` stream stays open until the client closes it, so on a host that limits request duration each one runs until the platform ends the invocation. `McpServer` advertises `listChanged: true` by default, which invites clients to open one. Set it to `false` in your factory.
+
+```ts source="../../examples/guides/serving/sessions-state-scaling.examples.ts#serverless_noListen"
+const server = new McpServer({ name: 'notes', version: '1.0.0' }, { capabilities: { tools: { listChanged: false } } });
+```
+
+Do the same for `prompts` and `resources` if you or an extension such as skills registers any, and leave `resources.subscribe` unset. The handler now completes a `subscriptions/listen` request at once, and clients receive no change notifications.
+
 ## Recap
 
 - `createMcpHandler` builds a fresh server per request and holds nothing between requests, so stateless nodes scale behind any load balancer with no session affinity.
@@ -130,3 +140,4 @@ Now `handler.notify.resourceUpdated(uri)` on any node publishes through the shar
 - A sessionful deployment keeps one transport per session and routes every request to it by that header; it closes idle sessions, caps how many are open, and answers unknown ids with a `404`.
 - An `eventStore` makes a dropped SSE stream resumable: the client reconnects with `Last-Event-ID` and the transport replays what it missed.
 - `subscriptions/listen` scales across nodes by handing every node's `createMcpHandler` the same `ServerEventBus`.
+- On a serverless host, `listChanged: false` keeps `subscriptions/listen` from holding an invocation open.
