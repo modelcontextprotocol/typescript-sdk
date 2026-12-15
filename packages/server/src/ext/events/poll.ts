@@ -10,6 +10,7 @@ import { leaseKey, LeaseTable } from './leases';
 import type { RegisteredEvent } from './registry';
 import type { EventContext, EventInput, EventResult } from './types';
 import type { SubscriptionValidator } from './validation';
+import { abortQuietly } from './webhookEngine';
 
 // The page a poll gives when the client asks for none, and every push `check` run's `ctx.maxEvents`.
 export const DEFAULT_MAX_EVENTS = 100;
@@ -21,7 +22,7 @@ const UNTIMED_REPORT_INTERVAL_MS = 60_000;
 // Carries the registration whose onSubscribe ran, so onUnsubscribe pairs with it after a removal or re-registration.
 interface PollLease extends Lease {
     readonly entry: RegisteredEvent;
-    // Aborts when the subscription ends; onSubscribe's `ctx.signal`.
+    // Aborts when the subscription ends, unless another Cloudflare Workers request than the lease's first poll ends it; onSubscribe's `ctx.signal`.
     readonly ended: AbortController;
     // Until onSubscribe succeeds; a termination meanwhile leaves onUnsubscribe to the start, as push and webhook do.
     starting: boolean;
@@ -226,7 +227,7 @@ export class PollSource implements SubscriptionSource {
         this.#leases.forEach(name, lease => {
             if (lease.terminated !== undefined || (subscriptionId !== undefined && lease.subscriptionId !== subscriptionId)) return;
             lease.terminated = error;
-            if (lease.starting) lease.ended.abort();
+            if (lease.starting) abortQuietly(lease.ended);
             else ended.push(lease);
         });
         await Promise.all(ended.map(lease => this.#unsubscribe(lease)));
@@ -280,7 +281,7 @@ export class PollSource implements SubscriptionSource {
             mode: 'poll',
             signal: lease.ended.signal
         });
-        // A termination meanwhile answers as itself, here and to a poll waiting on this start, not as the abort it caused in a hook that honours `ctx.signal`; onUnsubscribe runs only if the hook succeeded.
+        // A termination meanwhile answers as itself, here and to a poll waiting on this start, not as the abort it may cause in a hook that honours `ctx.signal`; onUnsubscribe runs only if the hook succeeded.
         const starting = (async () => {
             try {
                 await entry.definition.onSubscribe?.(ctx, args);
@@ -305,10 +306,11 @@ export class PollSource implements SubscriptionSource {
         return { lease, created };
     }
 
+    // `ended` was made in the request of the lease's first poll, which may not be this one, so the hook gets a signal made here.
     async #unsubscribe(lease: PollLease): Promise<void> {
         const { name, subscriptionId, principal, args, entry, ended } = lease;
-        ended.abort();
-        const ctx = makeContext({ name, subscriptionId, principal, mode: 'poll', signal: ended.signal });
+        abortQuietly(ended);
+        const ctx = makeContext({ name, subscriptionId, principal, mode: 'poll', signal: AbortSignal.abort() });
         try {
             await entry.definition.onUnsubscribe?.(ctx, args);
         } catch (error) {

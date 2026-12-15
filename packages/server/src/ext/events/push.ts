@@ -24,6 +24,7 @@ import { checkedEvents, checkedSelection, DEFAULT_MAX_EVENTS, selectEvent } from
 import type { RegisteredEvent } from './registry';
 import type { CheckContext, EventContext, EventResult } from './types';
 import type { SubscriptionValidator } from './validation';
+import { abortQuietly } from './webhookEngine';
 
 // The shortest heartbeat granted, whatever the client suggests.
 const HEARTBEAT_FLOOR_MS = 5000;
@@ -65,7 +66,7 @@ interface PushStream {
     // Ends the current wait for room, and the drain epoch the stream already waits on, so a wait that times out leaves nothing behind.
     wake?: () => void;
     epoch?: Promise<void>;
-    // Aborts when the stream ends; the `signal` of every callback's ctx.
+    // Aborts when the stream ends, unless another Cloudflare Workers request than the stream's ends it; the `signal` of every callback's ctx but onUnsubscribe's.
     readonly ended: AbortController;
     readonly ctx: CheckContext;
     // A check type's stream opened with a cursor and `maxAgeMs`: the request's receipt time less `maxAgeMs`, before which no `check` run of it delivers an event.
@@ -239,7 +240,7 @@ export class StreamSet implements SubscriptionSource {
         this.#deps.validator.assertCapacity(principal);
         const stream = this.#create(entry, principal, args, params, ctx, flow, entry.kind === 'check' ? floor : undefined);
         const result = { _meta: { [SUBSCRIPTION_ID_META_KEY]: ctx.mcpReq.id } };
-        // A termination meanwhile answers as itself, not as the abort it caused in a hook that honours `ctx.signal`.
+        // A termination meanwhile answers as itself, not as the abort it may cause in a hook that honours `ctx.signal`.
         try {
             await entry.definition.onSubscribe?.(stream.ctx, args);
         } catch (error) {
@@ -428,7 +429,8 @@ export class StreamSet implements SubscriptionSource {
             stream.waiting += 1;
             if (stream.waiting >= maxEvents) stream.fullSince ??= Date.now();
         }
-        const queuedAfterEnd = stream.ended.signal.aborted;
+        // Ended, read without `stream.ended`, whose signal throws in a Cloudflare Workers request other than the stream's.
+        const queuedAfterEnd = !this.#streams.has(stream);
         // A failed write means the client is gone.
         stream.queue = stream.queue
             .then(async () => {
@@ -471,7 +473,7 @@ export class StreamSet implements SubscriptionSource {
 
     // Whether a frame still goes out once the stream has ended: `terminated` does; a heartbeat does not; an event or error queued before a server-side end (terminate(), remove(), a schema change, a terminal `check`) does, unless the end was the client's cancellation or an abandon.
     #writesAfterEnd(stream: PushStream, method: string, queuedAfterEnd: boolean): boolean {
-        if (!stream.ended.signal.aborted || method === EVENTS_TERMINATED_NOTIFICATION) return true;
+        if (this.#streams.has(stream) || method === EVENTS_TERMINATED_NOTIFICATION) return true;
         return method !== EVENTS_HEARTBEAT_NOTIFICATION && !queuedAfterEnd && !stream.dropping;
     }
 
@@ -495,7 +497,7 @@ export class StreamSet implements SubscriptionSource {
             const now = Date.now();
             stream.overSince ??= now;
             const left = stream.overSince + stream.grant - now;
-            if (left <= 0 || stream.ended.signal.aborted) {
+            if (left <= 0 || !this.#streams.has(stream)) {
                 this.#dropStalled(stream);
                 return false;
             }
@@ -520,7 +522,7 @@ export class StreamSet implements SubscriptionSource {
     // Ends a stream once. A live one sends `terminated` for an error after the frames queued before it and resolves once onUnsubscribe ran, and `open` returns once those frames are written; one not yet live is only marked, for `open` to act on; one whose client is over the bound, now or as its last frames go out (#room), is abandoned at once instead of waiting for room.
     #end(stream: PushStream, error?: EventsError): Promise<void> {
         if (!this.#streams.delete(stream)) return Promise.resolve();
-        stream.ended.abort();
+        abortQuietly(stream.ended);
         clearTimeout(stream.heartbeat);
         clearTimeout(stream.checkTimer);
         const { flow } = stream;
@@ -548,9 +550,10 @@ export class StreamSet implements SubscriptionSource {
         await this.#unsubscribe(stream);
     }
 
+    // A termination may run this in another request than the stream's, whose `ended` it cannot read, so the hook gets a signal made here.
     async #unsubscribe(stream: PushStream): Promise<void> {
         try {
-            await stream.entry.definition.onUnsubscribe?.(stream.ctx, stream.args);
+            await stream.entry.definition.onUnsubscribe?.(makeContext({ ...stream.ctx, signal: AbortSignal.abort() }), stream.args);
         } catch (error) {
             this.#deps.report(error);
         }

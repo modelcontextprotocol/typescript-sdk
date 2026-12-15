@@ -4,8 +4,9 @@
  * Verifies the MCP server package works in Cloudflare Workers
  * WITHOUT nodejs_compat, using runtime shims for cross-platform compatibility.
  * It also checks that `ctx.waitUntil(events.settled())` keeps a webhook retry
- * running after the response, which workerd cancels without it, and that work
- * an ended request left behind does not block webhook delivery in later requests.
+ * running after the response, which workerd cancels without it, that work
+ * an ended request left behind does not block webhook delivery in later requests,
+ * and that a later request can end poll and push subscriptions.
  */
 
 import type { ChildProcess } from 'node:child_process';
@@ -431,9 +432,10 @@ describe('Cloudflare Workers compatibility (no nodejs_compat)', () => {
             // `/events-mcp` serves a second events extension, `delivery`, whose webhooks go to the
             // receiver; `/emit?n=<n>` emits a `note` to it, and `&wait=1` passes `settled()` to `waitUntil`.
             // `/late-mcp` serves a third, `late`, for work an ended request left behind: see `/late/*` below.
+            // `/leases-mcp` serves a fourth, `leases`, for poll and push subscriptions ended in a later request: see `/leases/*` below.
             const serverSource = `
 import { createMcpHandler, McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
-import { EventsExtension, InMemoryWebhookSubscriptionStore } from '@modelcontextprotocol/server/ext/events';
+import { EventsError, EventsExtension, InMemoryWebhookSubscriptionStore } from '@modelcontextprotocol/server/ext/events';
 import { memorySkillFiles, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 import { z } from 'zod';
 
@@ -506,6 +508,25 @@ function noteSettled(label, within) {
     );
 }
 
+// Poll leases lapse 2 s after their last poll. The hooks log to /leases/log; an onSubscribe with \`hold: true\` waits for /leases/release?k=<k>.
+const leaseLog = [];
+const held = {};
+const leases = new EventsExtension({ pollSubscriptionTtlMs: 2000 });
+const lease = leases.registerEvent('lease', {
+    inputSchema: z.object({ k: z.string(), hold: z.boolean().optional() }),
+    payloadSchema: z.object({ n: z.number() }),
+    check: () => ({ events: [], cursor: 'c0' }),
+    onSubscribe: (ctx, args) => {
+        leaseLog.push('subscribe ' + args.k);
+        if (args.hold) return new Promise(resolve => (held[args.k] = resolve));
+    },
+    // Reads its signal, which throws in a request other than the one that made it.
+    onUnsubscribe: (ctx, args) => {
+        leaseLog.push('unsubscribe ' + args.k + ' ' + ctx.signal.aborted);
+    }
+});
+const leasesHandler = createMcpHandler(() => new McpServer({ name: 'leases-server', version: '1.0.0' }, { extensions: [leases] }));
+
 // A stateless transport serves one request: connect a new pair for each.
 async function connectPair(withSkills) {
     const server = new McpServer({ name: "test-server", version: "${SERVER_VERSION_NONCE}" });
@@ -557,6 +578,25 @@ export default {
         }
         if (pathname === '/late/log') {
             return new Response(JSON.stringify(settledLog), { headers: { 'content-type': 'application/json' } });
+        }
+        if (pathname === '/leases-mcp') {
+            return leasesHandler.fetch(request);
+        }
+        if (pathname === '/leases/log') {
+            return new Response(JSON.stringify(leaseLog), { headers: { 'content-type': 'application/json' } });
+        }
+        // Terminates every subscription of \`lease\`, answering 500 with the error should terminate() reject.
+        if (pathname === '/leases/terminate') {
+            try {
+                await lease.terminate(new EventsError('forbidden', 'Access revoked'));
+                return new Response(null, { status: 204 });
+            } catch (error) {
+                return new Response(String(error), { status: 500 });
+            }
+        }
+        if (pathname === '/leases/release') {
+            held[searchParams.get('k')]?.();
+            return new Response(null, { status: 204 });
         }
         const transport = await connectPair(pathname === '/skills');
         return transport.handleRequest(request);
@@ -803,6 +843,63 @@ export default {
             expect(statusesOf('/hooks/b', 'event')).toEqual([503, 200]);
             // The stranded pass lost n=21, so the next pass gave the subscription a gap.
             expect(statusesOf('/hooks/b', 'gap')).toEqual([503, 200]);
+        }, 30_000);
+    });
+
+    // workerd ties an AbortController to the request that made it: abort() or a read of its signal throws in any other request.
+    describe('poll and push subscriptions ended in a later request', () => {
+        const poll = (args: Record<string, unknown>) => eventsRequest('/leases-mcp', 'events/poll', { name: 'lease', arguments: args });
+
+        async function leaseLog(): Promise<string[]> {
+            const response = await fetch(`http://127.0.0.1:${port}/leases/log`);
+            return (await response.json()) as string[];
+        }
+
+        async function terminate(): Promise<void> {
+            const response = await fetch(`http://127.0.0.1:${port}/leases/terminate`);
+            expect([response.status, await response.text()]).toEqual([204, '']);
+        }
+
+        it("runs a lapsed poll lease's onUnsubscribe when a later request expires it", async () => {
+            await poll({ k: 'lapsed' });
+            // Past the 2 s TTL; the runtime dropped the lease's timer with the poll's request, so the next count of the leases expires it.
+            await new Promise(resolve => setTimeout(resolve, 2500));
+            await poll({ k: 'later' });
+            expect(await leaseLog()).toContain('unsubscribe lapsed true');
+        }, 30_000);
+
+        it('terminate() ends every poll lease, one whose onSubscribe still runs included', async () => {
+            await poll({ k: 'live' });
+            const starting = poll({ k: 'starting', hold: true });
+            // Awaited below; this keeps a failure before then from leaving its rejection unhandled.
+            starting.catch(() => {});
+            await vi.waitFor(async () => expect(await leaseLog()).toContain('subscribe starting'), { timeout: 5000, interval: 100 });
+            await terminate();
+            expect(await leaseLog()).toContain('unsubscribe live true');
+
+            await fetch(`http://127.0.0.1:${port}/leases/release?k=starting`);
+            await expect(starting).rejects.toMatchObject({ code: -32_024 });
+            expect(await leaseLog()).toContain('unsubscribe starting true');
+        }, 30_000);
+
+        it('terminate() ends a push stream with its terminated notification', async () => {
+            const client = new Client({ name: 'events-client', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
+            await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/leases-mcp`)));
+            const methods: string[] = [];
+            client.fallbackNotificationHandler = async notification => {
+                methods.push(notification.method);
+            };
+            try {
+                const streaming = client.request({ method: 'events/stream', params: { name: 'lease', arguments: { k: 'push' } } }, Loose);
+                streaming.catch(() => {});
+                await vi.waitFor(() => expect(methods).toContain('notifications/events/active'), { timeout: 5000 });
+                await terminate();
+                await streaming;
+                expect(methods).toContain('notifications/events/terminated');
+                expect(await leaseLog()).toContain('unsubscribe push true');
+            } finally {
+                await client.close();
+            }
         }, 30_000);
     });
 });
