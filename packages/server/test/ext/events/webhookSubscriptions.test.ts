@@ -234,6 +234,51 @@ class FailingStore extends InMemoryWebhookSubscriptionStore {
     }
 }
 
+// A store whose next put waits for `write()` before it writes (or `fail()`, when it rejects without writing) and for `answer()` before it resolves, and whose next get can be made to fail.
+class SteppedStore extends InMemoryWebhookSubscriptionStore {
+    #put: { reached(): void; write: Promise<void>; answer: Promise<void> } | undefined;
+    #failGet = false;
+
+    holdPut(): { reached: Promise<void>; write(): void; fail(): void; answer(): void } {
+        let reached!: () => void;
+        let write!: () => void;
+        let fail!: () => void;
+        let answer!: () => void;
+        const arrived = new Promise<void>(resolve => (reached = resolve));
+        this.#put = {
+            reached,
+            write: new Promise<void>((resolve, reject) => {
+                write = resolve;
+                fail = () => reject(new Error('store put failed'));
+            }),
+            answer: new Promise<void>(resolve => (answer = resolve))
+        };
+        return { reached: arrived, write, fail, answer };
+    }
+
+    failNextGet(): void {
+        this.#failGet = true;
+    }
+
+    override async get(id: string): Promise<WebhookSubscriptionRecord | undefined> {
+        if (this.#failGet) {
+            this.#failGet = false;
+            throw new Error('store get failed');
+        }
+        return super.get(id);
+    }
+
+    override async put(record: WebhookSubscriptionRecord): Promise<void> {
+        const held = this.#put;
+        this.#put = undefined;
+        if (held === undefined) return super.put(record);
+        held.reached();
+        await held.write;
+        await super.put(record);
+        await held.answer;
+    }
+}
+
 // A store whose listings wait `pace` ms before each record they yield, as a slow remote store does.
 class SlowStore extends InMemoryWebhookSubscriptionStore {
     pace = 0;
@@ -3729,9 +3774,10 @@ describe('work that outlives its request', () => {
                 .filter(request => request.url === url)
                 .map(request => bodyOf(request).eventId ?? bodyOf(request).type);
         expect(to(HOOK)).toEqual(['first', 'next']);
-        expect(onerror).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ message: expect.stringMatching(/^webhook fan-out of 'e': gave up on the replay of subscription /) })
-        );
+        expect(onerror.mock.calls.map(([error]) => (error as Error).message)).toEqual([
+            expect.stringMatching(/^webhook subscription sub_[\w-]+: gave up on an events\/subscribe request unanswered for 60000 ms$/),
+            expect.stringMatching(/^webhook fan-out of 'e': gave up on the replay of subscription /)
+        ]);
 
         // Its late completion delivers no replay; the next acknowledged event to it brings a gap.
         write.release();
@@ -3919,6 +3965,227 @@ describe('work that outlives its request', () => {
             'queue unavailable',
             expect.stringMatching(/: abandoned event evt_1 after 2 failed attempts$/)
         ]);
+    });
+
+    describe('a subscribe request cut off mid-request', () => {
+        // A subscription whose refresh waits forever on its store write, as the runtime drops a request cut off mid-await; recovery gives up on it after 1 s.
+        async function heldRefresh() {
+            const onUnsubscribe = vi.fn();
+            const onerror = vi.fn();
+            const store = new GatedStore();
+            const { events, post, hook } = replica({ webhookStore: store, onerror });
+            hook.strandAfter(1000);
+            const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P, onUnsubscribe });
+            const alice = client(events);
+            const { id } = subscribed(await alice.subscribe());
+            const write = store.hold('put');
+            const refresh = alice.subscribe();
+            await write.reached;
+            return { events, post, store, handle, alice, id, write, refresh, onUnsubscribe, onerror };
+        }
+
+        // A subscription whose refresh's next store write waits for the test before it writes and before it answers; recovery gives up on that refresh after 1 s.
+        async function steppedRefresh() {
+            const onUnsubscribe = vi.fn();
+            const store = new SteppedStore();
+            const { events, post, hook } = replica({ webhookStore: store, onerror: vi.fn() });
+            hook.strandAfter(1000);
+            const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P, onUnsubscribe });
+            const alice = client(events);
+            const { id } = subscribed(await alice.subscribe());
+            const put = store.holdPut();
+            const refresh = alice.subscribe();
+            await put.reached;
+            await vi.advanceTimersByTimeAsync(2000);
+            return { post, store, handle, id, put, refresh, onUnsubscribe };
+        }
+
+        it('lets a termination end the subscription once recovery gives up on the refresh, and the refresh, should it resume, stores nothing', async () => {
+            const { post, store, handle, id, write, refresh, onUnsubscribe, onerror } = await heldRefresh();
+            await vi.advanceTimersByTimeAsync(2000);
+
+            await handle.terminate(revoked(), { subscriptionId: id });
+            expect(await store.get(id)).toBeUndefined();
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+            await post.until(2);
+            expect(bodyOf(post.requests[1]!)).toEqual({ type: 'terminated', error: REVOKED });
+            expect(onerror).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({
+                    message: `webhook subscription ${id}: gave up on an events/subscribe request unanswered for 1000 ms`
+                })
+            );
+
+            // On Node.js the write may land after all: the refresh removes the record it brought back and answers with the termination.
+            write.release();
+            expect(errorOf(await refresh)).toEqual(REVOKED);
+            expect(await store.get(id)).toBeUndefined();
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+            await settle();
+            expect(post.deliveries()).toHaveLength(1);
+        });
+
+        it('applies a termination that reached the refresh before recovery gave up on it', async () => {
+            const { events, post, store, handle, id, onUnsubscribe } = await heldRefresh();
+            await handle.terminate(revoked(), { subscriptionId: id });
+            // The refresh was to apply it.
+            expect(await store.get(id)).toBeDefined();
+            expect(onUnsubscribe).not.toHaveBeenCalled();
+
+            await vi.advanceTimersByTimeAsync(2000);
+            await events.settled();
+            await post.until(2);
+            await settle();
+            expect(bodyOf(post.requests[1]!)).toEqual({ type: 'terminated', error: REVOKED });
+            expect(await store.get(id)).toBeUndefined();
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+        });
+
+        it('frees the maxSubscriptions place of a create once recovery gives up on it', async () => {
+            const store = new GatedStore();
+            const { events, hook } = replica({ webhookStore: store, maxSubscriptions: 1, onerror: vi.fn() });
+            hook.strandAfter(1000);
+            events.registerEvent('t', { payloadSchema: P, check: () => ({ events: [], cursor: 'c0' }) });
+            const alice = client(events);
+            const write = store.hold('put');
+            void alice.subscribe({ name: 't' });
+            await write.reached;
+            expect(errorOf(await alice.subscribe({ name: 't', url: OTHER_HOOK }))).toMatchObject({ code: -32_025 });
+
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(subscribed(await alice.subscribe({ name: 't', url: OTHER_HOOK })).id).toMatch(SUB_ID);
+        });
+
+        it('applies a termination at once while retries wait behind a refresh recovery gave up on', async () => {
+            const { post, store, handle, alice, id, onUnsubscribe } = await heldRefresh();
+            // The subscriber retries every 500 ms; each retry waits behind the held refresh, and recovery gives up on each in turn.
+            const retry = async () => {
+                await vi.advanceTimersByTimeAsync(500);
+                void alice.subscribe();
+            };
+            for (let i = 0; i < 4; i++) await retry();
+            await vi.advanceTimersByTimeAsync(200);
+            await handle.terminate(revoked(), { subscriptionId: id });
+            await handle.emit({ data: { n: 1 } });
+            for (let i = 0; i < 4; i++) await retry();
+
+            expect(await store.get(id)).toBeUndefined();
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+            expect(post.deliveries().map(request => bodyOf(request).type ?? 'event')).toEqual(['terminated']);
+        });
+
+        it('ends a subscription another replica created again while a retry told of an earlier end waited behind a refresh recovery gave up on', async () => {
+            // Ids derive in microtasks, so the retry is in flight before terminate(); the real digest finishes on Node's thread pool, after the fake clock may have moved on.
+            const digest = vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementation(
+                async (_algorithm, data) =>
+                    Uint8Array.from(
+                        createHash('sha256')
+                            .update(data as Uint8Array)
+                            .digest()
+                    ).buffer
+            );
+            onTestFinished(() => digest.mockRestore());
+            const store = new SteppedStore();
+            const a = replica({ webhookStore: store, onerror: vi.fn() });
+            const b = replica({ webhookStore: store });
+            a.hook.strandAfter(1000);
+            const onUnsubscribe = vi.fn();
+            const onSubscribe = vi.fn();
+            const handle = a.events.registerEvent('e', { emitOnly: true, payloadSchema: P, onUnsubscribe });
+            b.events.registerEvent('e', { emitOnly: true, payloadSchema: P, onSubscribe });
+            const alice = client(a.events);
+            const { id } = subscribed(await alice.subscribe());
+            // A refresh whose write waits for the test, and a retry behind it.
+            const put = store.holdPut();
+            const stuck = alice.subscribe();
+            await put.reached;
+            await vi.advanceTimersByTimeAsync(500);
+            const retry = alice.subscribe();
+            await vi.advanceTimersByTimeAsync(1600);
+            await handle.terminate(revoked(), { subscriptionId: id });
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+
+            // The subscriber subscribes again through the other replica, then the stuck write fails and the retry runs.
+            subscribed(await client(b.events).subscribe());
+            expect(onSubscribe).toHaveBeenCalledOnce();
+            put.fail();
+            expect(errorOf(await stuck)).toMatchObject({ code: -32_603 });
+            expect(errorOf(await retry)).toEqual(REVOKED);
+            expect(await store.get(id)).toBeUndefined();
+            expect(onUnsubscribe).toHaveBeenCalledTimes(2);
+            await a.post.until(3);
+            expect(a.post.deliveries().map(request => bodyOf(request).type)).toEqual(['terminated', 'terminated']);
+        });
+
+        it('lets a refresh that resumes end the subscription itself when the termination applied without it failed', async () => {
+            const { post, store, handle, id, put, refresh, onUnsubscribe } = await steppedRefresh();
+            store.failNextGet();
+            await expect(handle.terminate(revoked(), { subscriptionId: id })).rejects.toThrow('store get failed');
+            put.write();
+            put.answer();
+            expect(errorOf(await refresh)).toEqual(REVOKED);
+            expect(await store.get(id)).toBeUndefined();
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+            await post.until(2);
+            expect(post.deliveries().map(request => bodyOf(request).type)).toEqual(['terminated']);
+        });
+
+        it("lets a create that resumes after a termination ended its stored record run no second onUnsubscribe, nor stop that termination's retries", async () => {
+            let terminations = 0;
+            const respond = echo(() => (terminations++ === 0 ? { status: 503, body: '' } : { status: 200, body: '' }));
+            const store = new SteppedStore();
+            const { events, post, hook } = replica({ webhookStore: store, webhookRetryDelaysMs: [100], respond, onerror: vi.fn() });
+            hook.strandAfter(1000);
+            const onUnsubscribe = vi.fn();
+            const handle = events.registerEvent('t', { payloadSchema: P, check: () => ({ events: [], cursor: 'c0' }), onUnsubscribe });
+            // The create's write lands, and its answer waits for the test.
+            const put = store.holdPut();
+            const creating = client(events).subscribe({ name: 't' });
+            await put.reached;
+            put.write();
+            await vi.advanceTimersByTimeAsync(2000);
+            const [record] = await stored(store, 't');
+            await handle.terminate(revoked(), { subscriptionId: record!.id });
+            expect(await stored(store, 't')).toEqual([]);
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+            await post.until(2);
+
+            // The termination's first POST was refused; the create resuming leaves its retry alone.
+            put.answer();
+            expect(errorOf(await creating)).toEqual(REVOKED);
+            expect(onUnsubscribe).toHaveBeenCalledOnce();
+            await vi.advanceTimersByTimeAsync(100);
+            await settle();
+            expect(post.deliveries().map(request => bodyOf(request).type)).toEqual(['terminated', 'terminated']);
+        });
+
+        it("drops a create's replay when another replica ended its stored record before the termination parked on that create", async () => {
+            const store = new SteppedStore();
+            const a = replica({ webhookStore: store });
+            const b = replica({ webhookStore: store });
+            const handle = a.events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+            const other = b.events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+            const alice = client(a.events);
+            const { cursor: start } = subscribed(await alice.subscribe());
+            await handle.emit({ eventId: 'first', data: { n: 1 } });
+            await a.events.settled();
+            // A create that replays `first`: its write lands, and its answer waits for the test.
+            const put = store.holdPut();
+            const creating = alice.subscribe({ url: OTHER_HOOK, cursor: start });
+            await put.reached;
+            put.write();
+            await settle();
+            const id = idOf(['u1', OTHER_HOOK, 'e', {}]);
+            await handle.terminate(revoked(), { subscriptionId: id });
+            await other.terminate(revoked(), { subscriptionId: id });
+            expect(await store.get(id)).toBeUndefined();
+            await b.post.until(1);
+
+            put.answer();
+            expect(errorOf(await creating)).toEqual(REVOKED);
+            await a.events.settled();
+            expect(a.post.deliveries().filter(request => request.url === OTHER_HOOK)).toEqual([]);
+            expect(b.post.deliveries().map(request => [request.url, bodyOf(request).type])).toEqual([[OTHER_HOOK, 'terminated']]);
+        });
     });
 });
 

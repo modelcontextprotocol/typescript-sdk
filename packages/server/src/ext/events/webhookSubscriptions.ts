@@ -98,8 +98,12 @@ interface Subscribing {
     readonly principal: string;
     // Aborts when the client cancels the request.
     readonly signal: AbortSignal;
-    // A termination that reached it meanwhile, which the request applies before or after its write.
+    // Recovery gives up on it (`abandoned`) STRANDED_AFTER_MS after this, whether it was cut off (Cloudflare Workers never resume such a request) or is only that slow.
+    readonly startedAt: number;
+    abandoned?: boolean;
+    // A termination that reached it meanwhile: parked for the request to apply before or after its write, or, once `ending` is set, applied without it; `ending` resolves to whether such an end in this process removed the record.
     terminated?: EventsError;
+    ending?: Promise<boolean>;
 }
 
 type Queues = Map<string, Promise<unknown>>;
@@ -265,7 +269,13 @@ export class WebhookSubscriptions implements SubscriptionSource {
         // validate('webhook', …) refuses a request without a principal.
         const id = await subscriptionIdOf(valid.principal!, url, valid.entry.name, params.arguments ?? {});
         const ttl = grantMs(params.ttlMs, this.#deps.webhookTtlMs);
-        const subscribing: Subscribing = { id, name: valid.entry.name, principal: valid.principal!, signal: ctx.mcpReq.signal };
+        const subscribing: Subscribing = {
+            id,
+            name: valid.entry.name,
+            principal: valid.principal!,
+            signal: ctx.mcpReq.signal,
+            startedAt: Date.now()
+        };
         this.#subscribing.add(subscribing);
         try {
             return await enqueue(this.#byId, id, async () => {
@@ -276,9 +286,11 @@ export class WebhookSubscriptions implements SubscriptionSource {
             });
         } finally {
             this.#subscribing.delete(subscribing);
-            // A termination this request did not apply, because it failed or answered first, is applied now.
+            // A termination this request did not apply, because it failed or answered first, is applied now, unless it was applied without it.
             const left = takeTermination(subscribing);
-            if (left !== undefined) await this.#end(id, subscribing.name, left).catch((error: unknown) => this.#deps.report(error));
+            if (left !== undefined && subscribing.ending === undefined) {
+                await this.#end(id, subscribing.name, left).catch((error: unknown) => this.#deps.report(error));
+            }
         }
     }
 
@@ -496,6 +508,9 @@ export class WebhookSubscriptions implements SubscriptionSource {
                 createdAt: now
             };
             let start: Batch;
+            // `endedHere`: an end in this process removed the record; `gone`: the record was gone, so whichever end removed it ran onUnsubscribe.
+            let endedHere = false;
+            let gone = false;
             try {
                 start =
                     entry.kind === 'check'
@@ -503,13 +518,15 @@ export class WebhookSubscriptions implements SubscriptionSource {
                         : await this.#startEmitOnly(record, watched, from, params.maxAgeMs, subscribing);
                 const terminated = takeTermination(subscribing);
                 if (terminated !== undefined) {
-                    await this.#deps.store.delete(id);
+                    endedHere = (await subscribing.ending) === true;
+                    gone = !(await this.#deps.store.delete(id));
                     throw terminated;
                 }
             } catch (error) {
                 watched.ended.abort();
-                this.#engine.forget(id);
-                await this.#unsubscribed(record, watched);
+                // That end owns this process's delivery state for the id, its `terminated` body included.
+                if (!endedHere) this.#engine.forget(id);
+                if (!gone) await this.#unsubscribed(record, watched);
                 throw error;
             }
             this.#watched.set(id, watched);
@@ -604,9 +621,9 @@ export class WebhookSubscriptions implements SubscriptionSource {
         const rotated =
             secret === record.secret ? {} : { secret, previousSecret: { secret: record.secret, expiresAt: now + ROTATION_GRACE_MS } };
         const refreshed: WebhookSubscriptionRecord = { ...record, ...rotated, expiresAt: now + ttl };
-        await this.#endIfTerminated(subscribing, record);
+        await this.#endIfTerminated(subscribing, record, false);
         await this.#deps.store.put(refreshed);
-        await this.#endIfTerminated(subscribing, refreshed);
+        await this.#endIfTerminated(subscribing, refreshed, true);
         // Read before resume(), so a suspension shows as `active: false` on the refresh that ends it.
         const deliveryStatus = this.#engine.status(id);
         const from = params.cursor ?? null;
@@ -737,49 +754,57 @@ export class WebhookSubscriptions implements SubscriptionSource {
         if (watched !== undefined) this.#arm(watched, record.expiresAt);
     }
 
-    // onUnsubscribe runs only after a delete that removed the record, so once per subscription.
-    async #expire(record: WebhookSubscriptionRecord): Promise<void> {
+    // onUnsubscribe runs only after a delete that removed the record, so once per subscription; resolves to whether it did.
+    async #expire(record: WebhookSubscriptionRecord): Promise<boolean> {
         const deleted = await this.#deps.store.delete(record.id);
         const watched = this.#watched.get(record.id);
         this.#release(record.id);
         if (deleted) await this.#unsubscribed(record, watched);
+        return deleted;
     }
 
     // Ends one subscription of event type `name` with `error`: delete, a `terminated` envelope, onUnsubscribe.
     async #end(id: string, name: string, error: EventsError): Promise<void> {
-        // A subscribe in flight for it applies the termination itself, so it never stores what this ended.
-        let deferred = false;
-        for (const subscribing of this.#subscribing) {
-            if (subscribing.id !== id || subscribing.name !== name) continue;
-            subscribing.terminated ??= error;
-            deferred = true;
-        }
-        if (deferred) return;
-        const record = await this.#deps.store.get(id);
-        if (record?.name !== name) return;
-        if (isExpired(record)) {
-            await this.#expire(record);
+        const inFlight = [...this.#subscribing].filter(subscribing => subscribing.id === id && subscribing.name === name);
+        // A subscribe in flight applies the termination itself, so it never stores what this ended; once recovery gave up on one, or one was told of an earlier end, this applies it and tells them all, as those behind cannot run first.
+        if (inFlight.length > 0 && inFlight.every(subscribing => subscribing.abandoned !== true && subscribing.ending === undefined)) {
+            for (const subscribing of inFlight) subscribing.terminated ??= error;
             return;
         }
-        await this.#endStored(record, error);
+        const ending = this.#endNow(id, name, error);
+        const removed = ending.catch(() => false);
+        for (const subscribing of inFlight) {
+            subscribing.terminated ??= error;
+            const before = subscribing.ending;
+            subscribing.ending = Promise.all([before, removed]).then(([earlier, now]) => earlier === true || now);
+        }
+        await ending;
     }
 
-    // A termination that reached this refresh ends `record`, and the refresh answers with its error.
-    async #endIfTerminated(subscribing: Subscribing, record: WebhookSubscriptionRecord): Promise<void> {
+    // Resolves to whether it removed the record.
+    async #endNow(id: string, name: string, error: EventsError): Promise<boolean> {
+        const record = await this.#deps.store.get(id);
+        if (record?.name !== name) return false;
+        return isExpired(record) ? this.#expire(record) : this.#endStored(record, error);
+    }
+
+    // A termination that reached this refresh ends `record`, and the refresh answers with its error; after one applied without it, a refresh whose own write (`written`) brought the record back only deletes it once that end removed the record.
+    async #endIfTerminated(subscribing: Subscribing, record: WebhookSubscriptionRecord, written: boolean): Promise<void> {
         const terminated = takeTermination(subscribing);
         if (terminated === undefined) return;
-        await this.#endStored(record, terminated);
+        await (written && (await subscribing.ending) === true ? this.#deps.store.delete(record.id) : this.#endStored(record, terminated));
         throw terminated;
     }
 
-    // Only the process whose delete removed the record sends the envelope and runs onUnsubscribe.
-    async #endStored(record: WebhookSubscriptionRecord, error: EventsError): Promise<void> {
-        if (!(await this.#deps.store.delete(record.id))) return;
+    // Only the process whose delete removed the record sends the envelope and runs onUnsubscribe; resolves to whether it did.
+    async #endStored(record: WebhookSubscriptionRecord, error: EventsError): Promise<boolean> {
+        if (!(await this.#deps.store.delete(record.id))) return false;
         const watched = this.#watched.get(record.id);
         // Forget first: forget() stops the control bodies queued before it.
         this.#release(record.id);
         void this.#engine.sendControl(record, { type: 'terminated', error: errorObject(error) });
         await this.#unsubscribed(record, watched);
+        return true;
     }
 
     // Stops what this process runs for the subscription and drops its delivery state.
@@ -829,11 +854,26 @@ export class WebhookSubscriptions implements SubscriptionSource {
         return makeContext({ name: record.name, subscriptionId: record.id, principal: record.principal, mode: 'webhook', signal });
     }
 
-    // Starts the type's next task past one that made no progress for more than STRANDED_AFTER_MS, as Cloudflare Workers drop a finished request's I/O and timers unsettled; what that task held is marked lost. At most once a second.
+    // Starts the type's next task past one that made no progress for more than STRANDED_AFTER_MS, as Cloudflare Workers drop a finished request's I/O and timers unsettled; what that task held is marked lost. A subscribe request unanswered that long, cut off or only slow, stops counting toward `maxSubscriptions`, and terminations stop waiting for it and the requests behind it. At most once a second.
     #recover(): void {
         const now = Date.now();
         if (!recoveryDue(this.#recoveredAt, now)) return;
         this.#recoveredAt = now;
+        for (const subscribing of this.#subscribing) {
+            if (now - subscribing.startedAt <= this.#strandedAfterMs) continue;
+            this.#starting.delete(subscribing);
+            if (subscribing.abandoned === true) continue;
+            subscribing.abandoned = true;
+            this.#deps.report(
+                new Error(
+                    `webhook subscription ${subscribing.id}: gave up on an events/subscribe request unanswered for ${this.#strandedAfterMs} ms`
+                )
+            );
+            const parked = subscribing.ending === undefined ? takeTermination(subscribing) : undefined;
+            if (parked !== undefined) {
+                this.#end(subscribing.id, subscribing.name, parked).catch((error: unknown) => this.#deps.report(error));
+            }
+        }
         for (const [name, queue] of this.#types) {
             const task = queue.running;
             if (task === undefined || now - task.progressAt! <= this.#strandedAfterMs) continue;
