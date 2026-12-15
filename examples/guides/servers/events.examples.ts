@@ -356,7 +356,14 @@ async function redeliverWebhook(redelivery: WebhookRedelivery): Promise<void> {
 
 // With no webhook subscription to the type, settled() resolves; a redelivery whose subscription is gone is dropped.
 await reportQuake({ region: 'Kanto', magnitude: 6.1 }, { getRemainingTimeInMillis: () => 30_000 });
-await redeliverWebhook({ subscriptionId: 'gone', createdAt: 0, webhookId: 'msg_gone', body: '{}', attempts: 1, delayMs: 1000 });
+await redeliverWebhook({
+    subscriptionId: 'gone',
+    createdAt: 0,
+    webhookId: 'msg_gone',
+    body: '{"eventId":"evt_gone"}',
+    attempts: 1,
+    delayMs: 1000
+});
 claim(queued.length === 0, 'nothing failed, so nothing may reach the queue');
 
 for (const extension of [webhookEvents, replicated, serverless])
