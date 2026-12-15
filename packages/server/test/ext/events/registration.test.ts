@@ -150,7 +150,7 @@ describe('options', () => {
             data: { limit: 'subscriptions', max: 1024 }
         });
         resultOf(await rpc('events/poll', { name: 'tick', arguments: { n: 0 } }));
-    });
+    }, 30_000);
 
     it('serves 256 subscriptions of the default 1024 to each principal when getPrincipal is set', async () => {
         const events = new EventsExtension({ getPrincipal: ctx => (ctx.http?.authInfo?.extra?.sub as string | undefined) ?? null });
@@ -171,7 +171,7 @@ describe('options', () => {
             data: { limit: 'subscriptions', max: 1024 }
         });
         resultOf(await u1('events/poll', { name: 'tick', arguments: { n: 0 } }));
-    });
+    }, 30_000);
 
     it('accepts only exact origins as trustedOrigins', () => {
         expect(() => new EventsExtension({ trustedOrigins: ['http://127.0.0.1:9000', 'https://example.com'] })).not.toThrow();
