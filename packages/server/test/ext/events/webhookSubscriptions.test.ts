@@ -4154,7 +4154,8 @@ describe('work that outlives its request', () => {
             expect(errorOf(await creating)).toEqual(REVOKED);
             expect(onUnsubscribe).toHaveBeenCalledOnce();
             await vi.advanceTimersByTimeAsync(100);
-            await settle();
+            // The retry signs off the fake clock: wait for its POST (after the verification and the refused first).
+            await post.until(3);
             expect(post.deliveries().map(request => bodyOf(request).type)).toEqual(['terminated', 'terminated']);
         });
 
