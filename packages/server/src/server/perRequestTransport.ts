@@ -427,7 +427,7 @@ export class PerRequestHTTPServerTransport implements Transport {
                 }
             },
             // Sized in bytes from a high-water mark of 0, so `desiredSize` is minus the bytes the client has not read.
-            new ByteLengthQueuingStrategy({ highWaterMark: 0 })
+            { highWaterMark: 0, size: chunk => chunk?.byteLength ?? 0 }
         );
         this._sse = { controller, encoder: new TextEncoder(), closed: false };
         this._sse.keepAliveTimer = armSseKeepAlive(this._keepAliveMs, () => this.writeCommentFrame('keepalive'));
