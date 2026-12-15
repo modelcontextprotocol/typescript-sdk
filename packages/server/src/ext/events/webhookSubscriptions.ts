@@ -376,7 +376,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
         return this.#engine.redeliver(redelivery);
     }
 
-    // Resolves at the next change, at the abort of `signal`, or after RECOVER_EVERY_MS: recovery then runs, and the caller's request holds a timer of its own, as Cloudflare Workers cancel a request left waiting with none.
+    // Resolves at the next change, at the abort of `signal`, or after RECOVER_EVERY_MS, when recovery runs. The caller holds this timer of its own, not unref'd: Cloudflare Workers cancel a request left waiting with none, and Node.js would exit before the retries it waits on.
     async #change(signal: AbortSignal | undefined): Promise<void> {
         let wake!: () => void;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -384,7 +384,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
             await new Promise<void>(resolve => {
                 wake = resolve;
                 this.#waiters.add(wake);
-                timer = unref(setTimeout(wake, RECOVER_EVERY_MS));
+                timer = setTimeout(wake, RECOVER_EVERY_MS);
                 signal?.addEventListener('abort', wake, { once: true });
             });
         } finally {

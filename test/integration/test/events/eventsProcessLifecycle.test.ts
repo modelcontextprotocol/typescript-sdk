@@ -343,6 +343,27 @@ describe.skipIf(process.platform === 'win32')('webhook delivery across frozen, t
         ]);
     });
 
+    it('settled() keeps a process with nothing else to run alive until its failed POST is retried', async () => {
+        const id = await subscribe('plain');
+        receiver.respond = (_webhookId, attempt) => (attempt === 1 ? 503 : 200);
+        // No IPC channel: the script exits once nothing keeps its event loop running.
+        const child = spawn(process.execPath, ['--import', 'tsx', 'eventsSettledProcess.ts'], {
+            cwd: FIXTURES_DIR,
+            stdio: ['ignore', 'pipe', 'inherit'],
+            env: { ...process.env, RECORD: JSON.stringify(await store.get(id)) }
+        });
+        children.add(child);
+        let stdout = '';
+        child.stdout!.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+        const code = await new Promise(resolve => child.once('close', resolve));
+        const [first] = receiver.received;
+        expect(receiver.received).toMatchObject([
+            { kind: 'event', name: 'plain', n: 1, status: 503 },
+            { kind: 'event', name: 'plain', n: 1, webhookId: first!.webhookId, status: 200 }
+        ]);
+        expect([stdout, code]).toEqual(['settled\n', 0]);
+    });
+
     it('a type with replay sends one gap per new instance; a type without replay sends none', async () => {
         await subscribe('note');
         await subscribe('plain');
