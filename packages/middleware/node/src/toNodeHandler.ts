@@ -200,7 +200,9 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
             abort.signal.addEventListener('abort', () => resolve(), { once: true });
         });
         try {
-            for await (const chunk of cancelOnAbort(response.body, abort.signal)) {
+            // Only a session's streams can be reopened; cancelling a stateless one early closes its server under a running handler.
+            const body = response.headers.has('mcp-session-id') ? cancelOnAbort(response.body, abort.signal) : response.body;
+            for await (const chunk of body) {
                 if (abort.signal.aborted) {
                     break;
                 }

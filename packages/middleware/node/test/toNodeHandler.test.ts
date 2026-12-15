@@ -287,6 +287,25 @@ describe('toNodeHandler', () => {
         }
     });
 
+    it('does not close a stateless server before its handler has sent anything when the client left early', async () => {
+        const outcome = vi.fn();
+        const handler = createMcpHandler(() => {
+            const server = new McpServer({ name: 'stateless', version: '1.0.0' }, { capabilities: { logging: {} } });
+            server.registerTool('work', {}, async ctx => {
+                await new Promise(resolve => setTimeout(resolve, 10));
+                await ctx.mcpReq.log('info', 'working').then(() => outcome('sent'), outcome);
+                return { content: [] };
+            });
+            return server;
+        });
+
+        const { req, res } = nodeRequestResponse({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'work' } });
+        res.destroyed = true;
+        await toNodeHandler(handler)(req, res);
+
+        await vi.waitFor(() => expect(outcome).toHaveBeenCalledExactlyOnceWith('sent'));
+    });
+
     it('does not park on backpressure when the response was already destroyed before the adapter listened', async () => {
         // 'close' fired during async middleware BEFORE toNodeHandler registered
         // its listener — `res.destroyed` is the entry-time witness. The
