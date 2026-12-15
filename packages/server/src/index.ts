@@ -40,6 +40,7 @@ export type {
     ToolStructuredContent
 } from './server/mcp';
 export { McpServer, ResourceTemplate } from './server/mcp';
+export type { ToolErrorContext, ToolErrorHandler } from './server/toolError';
 // Runtime-neutral Bearer authentication for web-standard hosts; the Express
 // middleware in @modelcontextprotocol/express adapts the same core.
 export type { BearerAuthOptions, OAuthTokenVerifier, VerifyBearerTokenOptions } from './server/middleware/bearerAuth';

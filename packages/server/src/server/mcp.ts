@@ -57,6 +57,8 @@ import type { ScopeChallengeHandler } from './scopeChallenge';
 import { supportsScopeChallengeResolver } from './scopeChallenge';
 import type { ServerOptions } from './server';
 import { Server } from './server';
+import type { ToolErrorHandler } from './toolError';
+import { resolveToolErrorResult } from './toolError';
 
 // Counts array elements and object members in `value`, stopping once the running total passes `max`.
 function toolInputElementCount(value: unknown, max: number): number {
@@ -120,6 +122,8 @@ export type McpServerOptions = ServerOptions & {
      * A number of at least 1; unset or `Infinity` means no limit.
      */
     maxToolInputElements?: number;
+    /** Called when a `tools/call` handler throws, before the error is converted into a tool error result. */
+    onToolError?: ToolErrorHandler;
 };
 
 /**
@@ -142,6 +146,7 @@ export class McpServer {
     public readonly server: Server;
 
     private readonly _maxToolInputElements: number | undefined;
+    private readonly _onToolError: ToolErrorHandler | undefined;
 
     private _registeredResources: { [uri: string]: RegisteredResource } = {};
     private _registeredResourceTemplates: {
@@ -181,6 +186,7 @@ export class McpServer {
         // Extensions are set up at the end of the constructor, where this McpServer exists to hand to them.
         this.server = new Server(serverInfo, options);
         this._maxToolInputElements = resolveMaxToolInputElements(options?.maxToolInputElements);
+        this._onToolError = options?.onToolError;
 
         // Per the MCP spec, a server that declares a primitive capability MUST respond to its
         // list method (potentially with an empty result) rather than "Method not found" — even
@@ -353,7 +359,11 @@ export class McpServer {
                 if (error instanceof ProtocolError && error.code === ProtocolErrorCode.UrlElicitationRequired) {
                     throw error; // Return the error to the caller without wrapping in CallToolResult
                 }
-                return this.createToolError(error instanceof Error ? error.message : String(error));
+                return resolveToolErrorResult(
+                    this._onToolError,
+                    { error, toolName: request.params.name, args: request.params.arguments, ctx },
+                    () => this.createToolError(error instanceof Error ? error.message : String(error))
+                );
             }
         });
 
