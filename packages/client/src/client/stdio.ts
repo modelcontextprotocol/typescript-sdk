@@ -313,6 +313,15 @@ export class StdioClientTransport implements Transport {
                     // ignore
                 }
             }
+
+            // If it exited, a process it started may still hold the inherited pipes: release our ends so 'close' fires.
+            if (processToClose.exitCode !== null || processToClose.signalCode !== null) {
+                processToClose.stdin?.destroy();
+                processToClose.stdout?.destroy();
+                processToClose.stderr?.destroy();
+                this._stderrStream?.end();
+                await Promise.race([closePromise, new Promise(resolve => setTimeout(resolve, 2000).unref())]);
+            }
         }
 
         this._readBuffer.clear();
