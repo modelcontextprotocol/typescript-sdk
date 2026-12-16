@@ -23,9 +23,9 @@
 
 import type { CancelTaskResult, CreateTaskResult, GetTaskResult, UpdateTaskResult } from '@modelcontextprotocol/core/ext/tasks';
 import {
-    cancelTaskParamsSchema,
-    getTaskParamsSchema,
-    inputResponsesSchema,
+    CancelTaskParamsSchema,
+    GetTaskParamsSchema,
+    InputResponsesSchema,
     TASKS_EXTENSION_ID
 } from '@modelcontextprotocol/core/ext/tasks';
 import type {
@@ -150,10 +150,10 @@ const notFound = (): never => {
  * reserved multi-round-trip name on the 2026-07-28 revision: the protocol
  * layer lifts it out of every client request's params before dispatch and
  * surfaces it at `ctx.mcpReq.inputResponses`. The wire schema
- * (`updateTaskParamsSchema`) keeps the field required; here it is optional
+ * (`UpdateTaskParamsSchema`) keeps the field required; here it is optional
  * and read back from the context.
  */
-const updateTaskHandlerParamsSchema = getTaskParamsSchema.extend({ inputResponses: inputResponsesSchema.optional() });
+const UpdateTaskHandlerParamsSchema = GetTaskParamsSchema.extend({ inputResponses: InputResponsesSchema.optional() });
 
 /**
  * Experimental: may change in a minor release while the extensions SEPs settle.
@@ -204,7 +204,7 @@ export class TasksExtension implements ServerExtension {
      * @experimental
      */
     setup(ctx: ServerExtensionContext): void {
-        ctx.setRequestHandler('tasks/get', { params: getTaskParamsSchema }, async (params, requestCtx): Promise<GetTaskResult> => {
+        ctx.setRequestHandler('tasks/get', { params: GetTaskParamsSchema }, async (params, requestCtx): Promise<GetTaskResult> => {
             requireModernRequest(requestCtx);
             requireTasksExtension(requestCtx, 'tasks/get');
             const task = await this.store.get(params.taskId, { principal: this.#principal(requestCtx) });
@@ -214,7 +214,7 @@ export class TasksExtension implements ServerExtension {
 
         ctx.setRequestHandler(
             'tasks/update',
-            { params: updateTaskHandlerParamsSchema },
+            { params: UpdateTaskHandlerParamsSchema },
             async (params, requestCtx): Promise<UpdateTaskResult> => {
                 requireModernRequest(requestCtx);
                 requireTasksExtension(requestCtx, 'tasks/update');
@@ -234,7 +234,7 @@ export class TasksExtension implements ServerExtension {
             }
         );
 
-        ctx.setRequestHandler('tasks/cancel', { params: cancelTaskParamsSchema }, async (params, requestCtx): Promise<CancelTaskResult> => {
+        ctx.setRequestHandler('tasks/cancel', { params: CancelTaskParamsSchema }, async (params, requestCtx): Promise<CancelTaskResult> => {
             requireModernRequest(requestCtx);
             requireTasksExtension(requestCtx, 'tasks/cancel');
             const found = await this.store.cancel(params.taskId, { principal: this.#principal(requestCtx) });

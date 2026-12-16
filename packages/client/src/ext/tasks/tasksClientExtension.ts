@@ -23,7 +23,7 @@
  */
 
 import type { CreateTaskResult, DetailedTask } from '@modelcontextprotocol/core/ext/tasks';
-import { createTaskResultSchema, detailedTaskSchema, TASKS_EXTENSION_ID } from '@modelcontextprotocol/core/ext/tasks';
+import { CreateTaskResultSchema, DetailedTaskSchema, TASKS_EXTENSION_ID } from '@modelcontextprotocol/core/ext/tasks';
 import type { CallToolRequestParams, CallToolResult, InputResponses, RequestOptions } from '@modelcontextprotocol/core-internal';
 import { CallToolResultSchema, CompatibilityCallToolResultSchema, SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
 import * as z from 'zod/v4';
@@ -78,8 +78,8 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
  * kind it knows, so the neutral `DetailedTask` shape is what `tasks/get`
  * answers arrive as; a task handle arrives raw, discriminator included.
  */
-const callToolOutcomeSchema = z.union([createTaskResultSchema, CompatibilityCallToolResultSchema]);
-const ackSchema = z.looseObject({});
+const CallToolOutcomeSchema = z.union([CreateTaskResultSchema, CompatibilityCallToolResultSchema]);
+const AckSchema = z.looseObject({});
 
 /**
  * Experimental: may change in a minor release while the extensions SEPs settle.
@@ -122,10 +122,10 @@ export class TasksClientExtension implements ClientExtension {
      */
     async callTool(params: CallToolRequestParams, options?: CallToolRequestOptions): Promise<CallToolOutcome> {
         const { result: raw, validateOutput } = await clientInternals.callToolSteps(this.client, params, options, sendOptions =>
-            this.client.request({ method: 'tools/call', params }, callToolOutcomeSchema, sendOptions)
+            this.client.request({ method: 'tools/call', params }, CallToolOutcomeSchema, sendOptions)
         );
         if ((raw as { resultType?: unknown }).resultType === 'task') {
-            const task = createTaskResultSchema.parse(raw);
+            const task = CreateTaskResultSchema.parse(raw);
             this.#outputChecks.set(task.taskId, validateOutput);
             return { kind: 'task', task };
         }
@@ -141,7 +141,7 @@ export class TasksClientExtension implements ClientExtension {
      * throws, as it does from `client.callTool`.
      */
     async get(taskId: string, options?: RequestOptions): Promise<DetailedTask> {
-        const task: DetailedTask = await this.client.request({ method: 'tasks/get', params: { taskId } }, detailedTaskSchema, options);
+        const task: DetailedTask = await this.client.request({ method: 'tasks/get', params: { taskId } }, DetailedTaskSchema, options);
         const check = this.#outputChecks.get(taskId);
         if (task.status === 'completed' && check !== undefined) {
             const result = CallToolResultSchema.safeParse(task.result);
@@ -155,12 +155,12 @@ export class TasksClientExtension implements ClientExtension {
 
     /** `tasks/update`: answers outstanding input requests. Partial answers are accepted. */
     async update(taskId: string, inputResponses: InputResponses, options?: RequestOptions): Promise<void> {
-        await this.client.request({ method: 'tasks/update', params: { taskId, inputResponses } }, ackSchema, options);
+        await this.client.request({ method: 'tasks/update', params: { taskId, inputResponses } }, AckSchema, options);
     }
 
     /** `tasks/cancel`: cooperative; resolves on acknowledgement, the task may still settle. */
     async cancel(taskId: string, options?: RequestOptions): Promise<void> {
-        await this.client.request({ method: 'tasks/cancel', params: { taskId } }, ackSchema, options);
+        await this.client.request({ method: 'tasks/cancel', params: { taskId } }, AckSchema, options);
     }
 
     /**

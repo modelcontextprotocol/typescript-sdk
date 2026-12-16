@@ -1,29 +1,29 @@
 import type * as z from 'zod/v4';
 
 import type {
-    cancelledTaskSchema,
-    cancelTaskParamsSchema,
-    cancelTaskRequestSchema,
-    cancelTaskResultSchema,
-    completedTaskSchema,
-    createTaskResultSchema,
-    detailedTaskSchema,
-    failedTaskSchema,
-    getTaskParamsSchema,
-    getTaskRequestSchema,
-    getTaskResultSchema,
-    inputRequestSchema,
-    inputRequestsSchema,
-    inputRequiredTaskSchema,
-    inputResponseSchema,
-    inputResponsesSchema,
-    taskSchema,
-    tasksExtensionCapabilitySchema,
-    taskStatusSchema,
-    updateTaskParamsSchema,
-    updateTaskRequestSchema,
-    updateTaskResultSchema,
-    workingTaskSchema
+    CancelledTaskSchema,
+    CancelTaskParamsSchema,
+    CancelTaskRequestSchema,
+    CancelTaskResultSchema,
+    CompletedTaskSchema,
+    CreateTaskResultSchema,
+    DetailedTaskSchema,
+    FailedTaskSchema,
+    GetTaskParamsSchema,
+    GetTaskRequestSchema,
+    GetTaskResultSchema,
+    InputRequestSchema,
+    InputRequestsSchema,
+    InputRequiredTaskSchema,
+    InputResponseSchema,
+    InputResponsesSchema,
+    TaskSchema,
+    TasksExtensionCapabilitySchema,
+    TaskStatusSchema,
+    UpdateTaskParamsSchema,
+    UpdateTaskRequestSchema,
+    UpdateTaskResultSchema,
+    WorkingTaskSchema
 } from './schemas';
 
 /**
@@ -33,7 +33,7 @@ import type {
  *
  * @experimental
  */
-export type TaskStatus = z.infer<typeof taskStatusSchema>;
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
 /**
  * A request embedded in a task for the client to fulfil: an elicitation,
@@ -43,7 +43,7 @@ export type TaskStatus = z.infer<typeof taskStatusSchema>;
  *
  * @experimental
  */
-export type TaskInputRequest = z.infer<typeof inputRequestSchema>;
+export type TaskInputRequest = z.infer<typeof InputRequestSchema>;
 /**
  * Input requests keyed by identifiers unique over the task's lifetime.
  *
@@ -51,7 +51,7 @@ export type TaskInputRequest = z.infer<typeof inputRequestSchema>;
  *
  * @experimental
  */
-export type TaskInputRequests = z.infer<typeof inputRequestsSchema>;
+export type TaskInputRequests = z.infer<typeof InputRequestsSchema>;
 /**
  * The bare result object answering one input request.
  *
@@ -59,7 +59,7 @@ export type TaskInputRequests = z.infer<typeof inputRequestsSchema>;
  *
  * @experimental
  */
-export type TaskInputResponse = z.infer<typeof inputResponseSchema>;
+export type TaskInputResponse = z.infer<typeof InputResponseSchema>;
 /**
  * Input responses keyed like the input requests they answer.
  *
@@ -67,7 +67,7 @@ export type TaskInputResponse = z.infer<typeof inputResponseSchema>;
  *
  * @experimental
  */
-export type TaskInputResponses = z.infer<typeof inputResponsesSchema>;
+export type TaskInputResponses = z.infer<typeof InputResponsesSchema>;
 
 /**
  * Data associated with a task.
@@ -76,7 +76,7 @@ export type TaskInputResponses = z.infer<typeof inputResponsesSchema>;
  *
  * @experimental
  */
-export type Task = z.infer<typeof taskSchema>;
+export type Task = z.infer<typeof TaskSchema>;
 /**
  * A task that is running.
  *
@@ -84,7 +84,7 @@ export type Task = z.infer<typeof taskSchema>;
  *
  * @experimental
  */
-export type WorkingTask = z.infer<typeof workingTaskSchema>;
+export type WorkingTask = z.infer<typeof WorkingTaskSchema>;
 /**
  * A task waiting for the client to answer `inputRequests` through `tasks/update`.
  *
@@ -92,7 +92,7 @@ export type WorkingTask = z.infer<typeof workingTaskSchema>;
  *
  * @experimental
  */
-export type InputRequiredTask = z.infer<typeof inputRequiredTaskSchema>;
+export type InputRequiredTask = z.infer<typeof InputRequiredTaskSchema>;
 /**
  * A finished task, with the original request's result inlined (`isError` tool results included).
  *
@@ -100,7 +100,7 @@ export type InputRequiredTask = z.infer<typeof inputRequiredTaskSchema>;
  *
  * @experimental
  */
-export type CompletedTask = z.infer<typeof completedTaskSchema>;
+export type CompletedTask = z.infer<typeof CompletedTaskSchema>;
 /**
  * A task that ended in a JSON-RPC error, inlined as `error`.
  *
@@ -108,7 +108,7 @@ export type CompletedTask = z.infer<typeof completedTaskSchema>;
  *
  * @experimental
  */
-export type FailedTask = z.infer<typeof failedTaskSchema>;
+export type FailedTask = z.infer<typeof FailedTaskSchema>;
 /**
  * A cancelled task.
  *
@@ -116,7 +116,7 @@ export type FailedTask = z.infer<typeof failedTaskSchema>;
  *
  * @experimental
  */
-export type CancelledTask = z.infer<typeof cancelledTaskSchema>;
+export type CancelledTask = z.infer<typeof CancelledTaskSchema>;
 /**
  * A task snapshot, discriminated on `status`.
  *
@@ -124,7 +124,7 @@ export type CancelledTask = z.infer<typeof cancelledTaskSchema>;
  *
  * @experimental
  */
-export type DetailedTask = z.infer<typeof detailedTaskSchema>;
+export type DetailedTask = z.infer<typeof DetailedTaskSchema>;
 
 /**
  * The task handle a request answers with: flat `Result & Task`, `resultType: "task"`.
@@ -133,7 +133,7 @@ export type DetailedTask = z.infer<typeof detailedTaskSchema>;
  *
  * @experimental
  */
-export type CreateTaskResult = z.infer<typeof createTaskResultSchema>;
+export type CreateTaskResult = z.infer<typeof CreateTaskResultSchema>;
 
 /**
  * `tasks/get` params.
@@ -142,7 +142,7 @@ export type CreateTaskResult = z.infer<typeof createTaskResultSchema>;
  *
  * @experimental
  */
-export type GetTaskParams = z.infer<typeof getTaskParamsSchema>;
+export type GetTaskParams = z.infer<typeof GetTaskParamsSchema>;
 /**
  * `tasks/get` request.
  *
@@ -150,7 +150,7 @@ export type GetTaskParams = z.infer<typeof getTaskParamsSchema>;
  *
  * @experimental
  */
-export type GetTaskRequest = z.infer<typeof getTaskRequestSchema>;
+export type GetTaskRequest = z.infer<typeof GetTaskRequestSchema>;
 /**
  * `tasks/get` result: a `DetailedTask` with `resultType: "complete"`.
  *
@@ -158,7 +158,7 @@ export type GetTaskRequest = z.infer<typeof getTaskRequestSchema>;
  *
  * @experimental
  */
-export type GetTaskResult = z.infer<typeof getTaskResultSchema>;
+export type GetTaskResult = z.infer<typeof GetTaskResultSchema>;
 /**
  * `tasks/update` params.
  *
@@ -166,7 +166,7 @@ export type GetTaskResult = z.infer<typeof getTaskResultSchema>;
  *
  * @experimental
  */
-export type UpdateTaskParams = z.infer<typeof updateTaskParamsSchema>;
+export type UpdateTaskParams = z.infer<typeof UpdateTaskParamsSchema>;
 /**
  * `tasks/update` request.
  *
@@ -174,7 +174,7 @@ export type UpdateTaskParams = z.infer<typeof updateTaskParamsSchema>;
  *
  * @experimental
  */
-export type UpdateTaskRequest = z.infer<typeof updateTaskRequestSchema>;
+export type UpdateTaskRequest = z.infer<typeof UpdateTaskRequestSchema>;
 /**
  * `tasks/update` result: an empty ack.
  *
@@ -182,7 +182,7 @@ export type UpdateTaskRequest = z.infer<typeof updateTaskRequestSchema>;
  *
  * @experimental
  */
-export type UpdateTaskResult = z.infer<typeof updateTaskResultSchema>;
+export type UpdateTaskResult = z.infer<typeof UpdateTaskResultSchema>;
 /**
  * `tasks/cancel` params.
  *
@@ -190,7 +190,7 @@ export type UpdateTaskResult = z.infer<typeof updateTaskResultSchema>;
  *
  * @experimental
  */
-export type CancelTaskParams = z.infer<typeof cancelTaskParamsSchema>;
+export type CancelTaskParams = z.infer<typeof CancelTaskParamsSchema>;
 /**
  * `tasks/cancel` request.
  *
@@ -198,7 +198,7 @@ export type CancelTaskParams = z.infer<typeof cancelTaskParamsSchema>;
  *
  * @experimental
  */
-export type CancelTaskRequest = z.infer<typeof cancelTaskRequestSchema>;
+export type CancelTaskRequest = z.infer<typeof CancelTaskRequestSchema>;
 /**
  * `tasks/cancel` result: an empty ack.
  *
@@ -206,7 +206,7 @@ export type CancelTaskRequest = z.infer<typeof cancelTaskRequestSchema>;
  *
  * @experimental
  */
-export type CancelTaskResult = z.infer<typeof cancelTaskResultSchema>;
+export type CancelTaskResult = z.infer<typeof CancelTaskResultSchema>;
 
 /**
  * The capability a peer declares under `capabilities.extensions["io.modelcontextprotocol/tasks"]`.
@@ -215,4 +215,4 @@ export type CancelTaskResult = z.infer<typeof cancelTaskResultSchema>;
  *
  * @experimental
  */
-export type TasksExtensionCapability = z.infer<typeof tasksExtensionCapabilitySchema>;
+export type TasksExtensionCapability = z.infer<typeof TasksExtensionCapabilitySchema>;

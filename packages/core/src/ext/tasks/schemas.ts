@@ -18,9 +18,9 @@ import { TASK_STATUSES } from './constants';
  *
  * @experimental
  */
-export const taskStatusSchema = z.enum(TASK_STATUSES);
+export const TaskStatusSchema = z.enum(TASK_STATUSES);
 
-const metaSchema = z.record(z.string(), z.unknown());
+const MetaSchema = z.record(z.string(), z.unknown());
 
 /**
  * An embedded (de-JSON-RPC'd) input request: an elicitation, sampling, or
@@ -30,7 +30,7 @@ const metaSchema = z.record(z.string(), z.unknown());
  *
  * @experimental
  */
-export const inputRequestSchema = z.looseObject({
+export const InputRequestSchema = z.looseObject({
     method: z.string(),
     params: z.record(z.string(), z.unknown()).optional()
 });
@@ -42,7 +42,7 @@ export const inputRequestSchema = z.looseObject({
  *
  * @experimental
  */
-export const inputResponseSchema = z.record(z.string(), z.unknown());
+export const InputResponseSchema = z.record(z.string(), z.unknown());
 
 /**
  * `InputRequests` — keyed by identifiers unique over the task's lifetime.
@@ -51,7 +51,7 @@ export const inputResponseSchema = z.record(z.string(), z.unknown());
  *
  * @experimental
  */
-export const inputRequestsSchema = z.record(z.string(), inputRequestSchema);
+export const InputRequestsSchema = z.record(z.string(), InputRequestSchema);
 
 /**
  * `InputResponses` — keys correspond to outstanding inputRequest keys.
@@ -60,11 +60,11 @@ export const inputRequestsSchema = z.record(z.string(), inputRequestSchema);
  *
  * @experimental
  */
-export const inputResponsesSchema = z.record(z.string(), inputResponseSchema);
+export const InputResponsesSchema = z.record(z.string(), InputResponseSchema);
 
 const taskShape = {
     taskId: z.string(),
-    status: taskStatusSchema,
+    status: TaskStatusSchema,
     statusMessage: z.string().optional(),
     createdAt: z.string(),
     lastUpdatedAt: z.string(),
@@ -79,7 +79,7 @@ const taskShape = {
  *
  * @experimental
  */
-export const taskSchema = z.looseObject(taskShape);
+export const TaskSchema = z.looseObject(taskShape);
 
 /**
  * `WorkingTask`
@@ -88,7 +88,7 @@ export const taskSchema = z.looseObject(taskShape);
  *
  * @experimental
  */
-export const workingTaskSchema = z.looseObject({
+export const WorkingTaskSchema = z.looseObject({
     ...taskShape,
     status: z.literal('working')
 });
@@ -100,10 +100,10 @@ export const workingTaskSchema = z.looseObject({
  *
  * @experimental
  */
-export const inputRequiredTaskSchema = z.looseObject({
+export const InputRequiredTaskSchema = z.looseObject({
     ...taskShape,
     status: z.literal('input_required'),
-    inputRequests: inputRequestsSchema
+    inputRequests: InputRequestsSchema
 });
 
 /**
@@ -113,7 +113,7 @@ export const inputRequiredTaskSchema = z.looseObject({
  *
  * @experimental
  */
-export const completedTaskSchema = z.looseObject({
+export const CompletedTaskSchema = z.looseObject({
     ...taskShape,
     status: z.literal('completed'),
     result: z.record(z.string(), z.unknown())
@@ -126,7 +126,7 @@ export const completedTaskSchema = z.looseObject({
  *
  * @experimental
  */
-export const failedTaskSchema = z.looseObject({
+export const FailedTaskSchema = z.looseObject({
     ...taskShape,
     status: z.literal('failed'),
     error: z.looseObject({ code: z.number(), message: z.string(), data: z.unknown().optional() })
@@ -139,7 +139,7 @@ export const failedTaskSchema = z.looseObject({
  *
  * @experimental
  */
-export const cancelledTaskSchema = z.looseObject({
+export const CancelledTaskSchema = z.looseObject({
     ...taskShape,
     status: z.literal('cancelled')
 });
@@ -151,12 +151,12 @@ export const cancelledTaskSchema = z.looseObject({
  *
  * @experimental
  */
-export const detailedTaskSchema = z.discriminatedUnion('status', [
-    workingTaskSchema,
-    inputRequiredTaskSchema,
-    completedTaskSchema,
-    failedTaskSchema,
-    cancelledTaskSchema
+export const DetailedTaskSchema = z.discriminatedUnion('status', [
+    WorkingTaskSchema,
+    InputRequiredTaskSchema,
+    CompletedTaskSchema,
+    FailedTaskSchema,
+    CancelledTaskSchema
 ]);
 
 /**
@@ -166,15 +166,15 @@ export const detailedTaskSchema = z.discriminatedUnion('status', [
  *
  * @experimental
  */
-export const createTaskResultSchema = z.looseObject({
+export const CreateTaskResultSchema = z.looseObject({
     ...taskShape,
     resultType: z.literal('task'),
-    _meta: metaSchema.optional()
+    _meta: MetaSchema.optional()
 });
 
 const completeResultShape = {
     resultType: z.literal('complete'),
-    _meta: metaSchema.optional()
+    _meta: MetaSchema.optional()
 };
 
 /**
@@ -184,12 +184,12 @@ const completeResultShape = {
  *
  * @experimental
  */
-export const getTaskResultSchema = z.discriminatedUnion('status', [
-    workingTaskSchema.extend(completeResultShape),
-    inputRequiredTaskSchema.extend(completeResultShape),
-    completedTaskSchema.extend(completeResultShape),
-    failedTaskSchema.extend(completeResultShape),
-    cancelledTaskSchema.extend(completeResultShape)
+export const GetTaskResultSchema = z.discriminatedUnion('status', [
+    WorkingTaskSchema.extend(completeResultShape),
+    InputRequiredTaskSchema.extend(completeResultShape),
+    CompletedTaskSchema.extend(completeResultShape),
+    FailedTaskSchema.extend(completeResultShape),
+    CancelledTaskSchema.extend(completeResultShape)
 ]);
 
 /**
@@ -199,7 +199,7 @@ export const getTaskResultSchema = z.discriminatedUnion('status', [
  *
  * @experimental
  */
-export const updateTaskResultSchema = z.looseObject(completeResultShape);
+export const UpdateTaskResultSchema = z.looseObject(completeResultShape);
 
 /**
  * `CancelTaskResult` — empty ack with `resultType: "complete"` (MUST).
@@ -208,9 +208,9 @@ export const updateTaskResultSchema = z.looseObject(completeResultShape);
  *
  * @experimental
  */
-export const cancelTaskResultSchema = z.looseObject(completeResultShape);
+export const CancelTaskResultSchema = z.looseObject(completeResultShape);
 
-const requestIdSchema = z.union([z.string(), z.int()]);
+const RequestIdSchema = z.union([z.string(), z.int()]);
 
 /**
  * `tasks/get` params (`_meta` carries the modern per-request envelope).
@@ -219,9 +219,9 @@ const requestIdSchema = z.union([z.string(), z.int()]);
  *
  * @experimental
  */
-export const getTaskParamsSchema = z.looseObject({
+export const GetTaskParamsSchema = z.looseObject({
     taskId: z.string(),
-    _meta: metaSchema.optional()
+    _meta: MetaSchema.optional()
 });
 
 /**
@@ -231,11 +231,11 @@ export const getTaskParamsSchema = z.looseObject({
  *
  * @experimental
  */
-export const getTaskRequestSchema = z.looseObject({
+export const GetTaskRequestSchema = z.looseObject({
     jsonrpc: z.literal('2.0'),
-    id: requestIdSchema,
+    id: RequestIdSchema,
     method: z.literal('tasks/get'),
-    params: getTaskParamsSchema
+    params: GetTaskParamsSchema
 });
 
 /**
@@ -245,10 +245,10 @@ export const getTaskRequestSchema = z.looseObject({
  *
  * @experimental
  */
-export const updateTaskParamsSchema = z.looseObject({
+export const UpdateTaskParamsSchema = z.looseObject({
     taskId: z.string(),
-    inputResponses: inputResponsesSchema,
-    _meta: metaSchema.optional()
+    inputResponses: InputResponsesSchema,
+    _meta: MetaSchema.optional()
 });
 
 /**
@@ -258,11 +258,11 @@ export const updateTaskParamsSchema = z.looseObject({
  *
  * @experimental
  */
-export const updateTaskRequestSchema = z.looseObject({
+export const UpdateTaskRequestSchema = z.looseObject({
     jsonrpc: z.literal('2.0'),
-    id: requestIdSchema,
+    id: RequestIdSchema,
     method: z.literal('tasks/update'),
-    params: updateTaskParamsSchema
+    params: UpdateTaskParamsSchema
 });
 
 /**
@@ -272,9 +272,9 @@ export const updateTaskRequestSchema = z.looseObject({
  *
  * @experimental
  */
-export const cancelTaskParamsSchema = z.looseObject({
+export const CancelTaskParamsSchema = z.looseObject({
     taskId: z.string(),
-    _meta: metaSchema.optional()
+    _meta: MetaSchema.optional()
 });
 
 /**
@@ -284,11 +284,11 @@ export const cancelTaskParamsSchema = z.looseObject({
  *
  * @experimental
  */
-export const cancelTaskRequestSchema = z.looseObject({
+export const CancelTaskRequestSchema = z.looseObject({
     jsonrpc: z.literal('2.0'),
-    id: requestIdSchema,
+    id: RequestIdSchema,
     method: z.literal('tasks/cancel'),
-    params: cancelTaskParamsSchema
+    params: CancelTaskParamsSchema
 });
 
 /**
@@ -298,4 +298,4 @@ export const cancelTaskRequestSchema = z.looseObject({
  *
  * @experimental
  */
-export const tasksExtensionCapabilitySchema = z.strictObject({});
+export const TasksExtensionCapabilitySchema = z.strictObject({});
