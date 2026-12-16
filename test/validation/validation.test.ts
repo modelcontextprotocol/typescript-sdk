@@ -6,6 +6,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Ajv } from 'ajv';
 import { vi } from 'vitest';
 
 import { AjvJsonSchemaValidator } from '../../src/validation/ajv-provider.js';
@@ -528,6 +529,44 @@ describe('JSON Schema Validators', () => {
                 expect(typeof result.errorMessage).toBe('string');
             });
         });
+    });
+});
+
+describe('AjvJsonSchemaValidator compilation', () => {
+    // A client gets new but equal schema objects from every tools/list response.
+    // Ajv caches by object identity, so each one used to be compiled and kept (#2605).
+    it('compiles equal schemas without $id once', () => {
+        const ajv = new Ajv();
+        const compile = vi.spyOn(ajv, 'compile');
+        const provider = new AjvJsonSchemaValidator(ajv);
+        const schema = (): JsonSchemaType => ({ type: 'object', properties: { a: { type: 'string' } }, required: ['a'] });
+
+        for (let i = 0; i < 3; i++) {
+            const validator = provider.getValidator(schema());
+            expect(validator({ a: 'x' }).valid).toBe(true);
+            expect(validator({}).valid).toBe(false);
+        }
+        expect(compile).toHaveBeenCalledTimes(1);
+    });
+
+    it('follows a schema object that was changed', () => {
+        const provider = new AjvJsonSchemaValidator();
+        const schema: JsonSchemaType = { type: 'string' };
+        provider.getValidator(schema);
+        schema.type = 'number';
+
+        expect(provider.getValidator(schema)(1).valid).toBe(true);
+        expect(provider.getValidator({ type: 'number' })(1).valid).toBe(true);
+    });
+
+    it('keeps different schemas apart', () => {
+        const provider = new AjvJsonSchemaValidator();
+
+        const isString = provider.getValidator({ type: 'string' });
+        const isNumber = provider.getValidator({ type: 'number' });
+
+        expect([isString('x').valid, isString(1).valid]).toEqual([true, false]);
+        expect([isNumber('x').valid, isNumber(1).valid]).toEqual([false, true]);
     });
 });
 

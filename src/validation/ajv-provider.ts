@@ -4,6 +4,7 @@
 
 import Ajv from 'ajv';
 import _addFormats from 'ajv-formats';
+import type { ValidateFunction } from 'ajv';
 import type { JsonSchemaType, JsonSchemaValidator, JsonSchemaValidatorResult, jsonSchemaValidator } from './types.js';
 
 function createDefaultAjvInstance(): Ajv {
@@ -35,6 +36,8 @@ function createDefaultAjvInstance(): Ajv {
  */
 export class AjvJsonSchemaValidator implements jsonSchemaValidator {
     private _ajv: Ajv;
+    // Ajv caches by object identity and never releases a compiled schema, so equal schemas are shared here.
+    private _compiled = new Map<string, ValidateFunction>();
 
     /**
      * Create an AJV validator
@@ -65,16 +68,13 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
      *
      * The validator is compiled once and can be reused multiple times.
      * If the schema has an $id, it will be cached by AJV automatically.
+     * Other schemas are cached by their content.
      *
      * @param schema - Standard JSON Schema object
      * @returns A validator function that validates input data
      */
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
-        // Check if schema has $id and is already compiled/cached
-        const ajvValidator =
-            '$id' in schema && typeof schema.$id === 'string'
-                ? (this._ajv.getSchema(schema.$id) ?? this._ajv.compile(schema))
-                : this._ajv.compile(schema);
+        const ajvValidator = this._compile(schema);
 
         return (input: unknown): JsonSchemaValidatorResult<T> => {
             const valid = ajvValidator(input);
@@ -93,5 +93,19 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
                 };
             }
         };
+    }
+
+    private _compile(schema: JsonSchemaType): ValidateFunction {
+        if ('$id' in schema && typeof schema.$id === 'string') {
+            return this._ajv.getSchema(schema.$id) ?? this._ajv.compile(schema);
+        }
+        const key = JSON.stringify(schema);
+        let compiled = this._compiled.get(key);
+        if (!compiled) {
+            // A copy, because Ajv would return the old validator for an object changed since its last compile.
+            compiled = this._ajv.compile(JSON.parse(key));
+            this._compiled.set(key, compiled);
+        }
+        return compiled;
     }
 }
