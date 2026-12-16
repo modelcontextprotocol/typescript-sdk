@@ -9,7 +9,7 @@ import type { SkillSource, SkillWarning } from '../../../src/ext/skills/index';
 import { memorySkillFiles, SkillCatalogError, skillEntry, SkillsExtension } from '../../../src/ext/skills/index';
 import type { ServerExtension } from '../../../src/server/extension';
 import { McpServer, ResourceTemplate } from '../../../src/server/mcp';
-import { GIT, GIT_SKILL_MD } from './fixtures';
+import { GIT_SKILL_MD } from './fixtures';
 import { errorOf, LEGACY, newServer, resultOf } from './harness';
 
 const digest = `sha256:${'a'.repeat(64)}`;
@@ -313,6 +313,30 @@ describe('setup', () => {
         );
         new SkillsExtension({ source: sourceOf() }).attach(mcp);
         expect(await resultOf(mcp, 'skills/list')).toMatchObject({ skills: [gitWorkflow] });
+    });
+
+    it('attach refuses to replace a handler the server already has for a skills method, changing nothing', async () => {
+        const mcp = newServer();
+        mcp.server.setRequestHandler('skills/list', { params: ListSkillsRequestParamsSchema }, () => ({ skills: [] }));
+        const extension = new SkillsExtension({ source: sourceOf() });
+        expect(() => extension.attach(mcp)).toThrow('A request handler for skills/list already exists, which would be overridden');
+        expect(mcp.server.getCapabilities().extensions).toBeUndefined();
+        expect(await resultOf(mcp, 'skills/list')).toMatchObject({ skills: [] });
+        mcp.server.removeRequestHandler('skills/list');
+        extension.attach(mcp);
+        expect(await resultOf(mcp, 'skills/list')).toMatchObject({ skills: [gitWorkflow] });
+    });
+
+    it('attach refuses to replace a resources/directory/read handler when the source reads directories', () => {
+        const mcp = newServer();
+        mcp.server.setRequestHandler('resources/directory/read', { params: ReadResourceDirectoryRequestParamsSchema }, () => ({
+            resources: []
+        }));
+        const withDirectories = new SkillsExtension({ source: sourceOf({ readDirectory: async () => ({ resources: [] }) }) });
+        expect(() => withDirectories.attach(mcp)).toThrow(/resources\/directory\/read already exists/);
+        expect(mcp.server.getCapabilities().extensions).toBeUndefined();
+        new SkillsExtension({ source: sourceOf() }).attach(mcp);
+        expect(mcp.server.getCapabilities().extensions).toEqual({ 'io.modelcontextprotocol/skills': {} });
     });
 
     it('leaves no capability when attach fails on a taken template name', () => {
