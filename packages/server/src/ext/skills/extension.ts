@@ -60,6 +60,9 @@ function toContents(uri: string, result: SkillReadResult): ReadResourceResult['c
     return 'text' in result ? { uri, ...mimeType, text: result.text } : { uri, ...mimeType, blob: encodeBase64(result.bytes) };
 }
 
+// Servers a skills extension is set up on: one per server.
+const skillsServers = new WeakSet<McpServer>();
+
 const ONE_PER_SERVER =
     'another skills extension is already attached to this server; attach one per server ' +
     '(to serve several folders or sources, combine them behind one SkillFiles adapter or SkillSource)';
@@ -144,6 +147,7 @@ export class SkillsExtension implements ServerExtension {
             );
         }
         this.#attached.add(mcp);
+        skillsServers.add(mcp);
         afterSetup.get(this)?.(mcp);
     }
 
@@ -162,7 +166,7 @@ export class SkillsExtension implements ServerExtension {
         if (this.#attached.has(mcp)) return;
         if (mcp.isConnected()) throw new Error('attach skills before connecting the server');
         const server = mcp.server;
-        if (server.getCapabilities().extensions?.[SKILLS_EXTENSION_ID] !== undefined) throw new Error(ONE_PER_SERVER);
+        if (skillsServers.has(mcp)) throw new Error(ONE_PER_SERVER);
         // Check before changing anything, so a refused attach leaves the server as it was.
         server.assertCanSetRequestHandler(SKILLS_LIST_METHOD);
         server.assertCanSetRequestHandler(SKILLS_GET_METHOD);

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { SkillSource, SkillWarning } from '../../../src/ext/skills/index';
 import { memorySkillFiles, SkillCatalogError, skillEntry, SkillsExtension } from '../../../src/ext/skills/index';
 import type { ServerExtension } from '../../../src/server/extension';
-import { ResourceTemplate } from '../../../src/server/mcp';
+import { McpServer, ResourceTemplate } from '../../../src/server/mcp';
 import { GIT, GIT_SKILL_MD } from './fixtures';
 import { errorOf, LEGACY, newServer, resultOf } from './harness';
 
@@ -304,6 +304,15 @@ describe('setup', () => {
         const mcp = newServer(skills);
         expect(() => skills.attach(mcp)).not.toThrow();
         expect(mcp.server.getCapabilities().extensions).toEqual({ [skills.id]: {} });
+    });
+
+    it('attach still serves a server whose capabilities option already names the extension', async () => {
+        const mcp = new McpServer(
+            { name: 'skills-test', version: '1.0.0' },
+            { capabilities: { extensions: { 'io.modelcontextprotocol/skills': {} } } }
+        );
+        new SkillsExtension({ source: sourceOf() }).attach(mcp);
+        expect(await resultOf(mcp, 'skills/list')).toMatchObject({ skills: [gitWorkflow] });
     });
 
     it('leaves no capability when attach fails on a taken template name', () => {
