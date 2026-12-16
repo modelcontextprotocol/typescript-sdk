@@ -2693,7 +2693,8 @@ export class Client extends Protocol<ClientContext> {
         }
 
         const validator = compiled !== undefined && compiled.ok ? compiled.validator : undefined;
-        return { result, validateOutput: result => this._assertToolOutput(params.name, validator, result) };
+        // Bound, not a closure: a task keeps this check, which must not keep the call's arguments alive.
+        return { result, validateOutput: this._assertToolOutput.bind(this, params.name, validator) };
     }
 
     /** Throws when `result` does not satisfy the tool's output schema; `validator` is `undefined` for a tool without one. */
