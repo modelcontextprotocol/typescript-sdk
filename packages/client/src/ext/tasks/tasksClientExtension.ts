@@ -29,7 +29,7 @@ import { CallToolResultSchema, CompatibilityCallToolResultSchema, SdkError, SdkE
 import * as z from 'zod/v4';
 
 import type { CallToolRequestOptions, Client } from '../../client/client';
-import { callToolWith } from '../../client/client';
+import { clientInternals } from '../../client/client';
 import type { ClientExtension, ClientExtensionContext } from '../../client/extension';
 
 /**
@@ -118,7 +118,7 @@ export class TasksClientExtension implements ClientExtension {
      * {@link waitFor} on this instance sees it completed.
      */
     async callTool(params: CallToolRequestParams, options?: CallToolRequestOptions): Promise<CallToolOutcome> {
-        const { result: raw, validateOutput } = await callToolWith(this.client, params, options, sendOptions =>
+        const { result: raw, validateOutput } = await clientInternals.callToolSteps(this.client, params, options, sendOptions =>
             this.client.request({ method: 'tools/call', params }, callToolOutcomeSchema, sendOptions)
         );
         if ((raw as { resultType?: unknown }).resultType === 'task') {
@@ -158,7 +158,6 @@ export class TasksClientExtension implements ClientExtension {
     /** `tasks/cancel`: cooperative; resolves on acknowledgement, the task may still settle. */
     async cancel(taskId: string, options?: RequestOptions): Promise<void> {
         await this.client.request({ method: 'tasks/cancel', params: { taskId } }, ackSchema, options);
-        this.#outputChecks.delete(taskId);
     }
 
     /**

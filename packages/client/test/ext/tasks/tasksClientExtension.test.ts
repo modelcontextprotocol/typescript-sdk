@@ -208,6 +208,14 @@ describe('TasksClientExtension', () => {
         await good.client.close();
     });
 
+    it('still checks the final result of a task that completes after tasks/cancel', async () => {
+        const { client, tasks } = await scriptedServer([{ status: 'completed', result: { content: [], structuredContent: { n: 'one' } } }]);
+        await tasks.callTool({ name: 'slow', arguments: {} }, { toolDefinition: counted('slow') });
+        await tasks.cancel('t-1');
+        await expect(tasks.get('t-1')).rejects.toThrow(/does not match the tool's output schema/);
+        await client.close();
+    });
+
     it('refuses a failed task whose error is not a JSON-RPC error object', async () => {
         const { client, tasks } = await scriptedServer([{ status: 'failed', error: { reason: 'nope' } }]);
         await expect(tasks.get('t-1')).rejects.toThrow();

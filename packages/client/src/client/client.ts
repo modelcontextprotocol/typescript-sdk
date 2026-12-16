@@ -496,6 +496,13 @@ export const clientInternals: {
         params: ReadResourceRequest['params'],
         options?: CacheableRequestOptions
     ): Promise<{ result: ReadResourceResult; cached: boolean }>;
+    /** `Client.callTool`'s steps around the caller's own `tools/call` send, which may receive another result kind. */
+    callToolSteps<R>(
+        client: Client,
+        params: CallToolRequest['params'],
+        options: CallToolRequestOptions | undefined,
+        send: (options: CallToolRequestOptions | undefined) => Promise<R>
+    ): Promise<{ result: R; validateOutput: (result: CallToolResult) => void }>;
 } = {
     openStream: (client, request, handlers, options) => client['_openStream'](request, handlers, options),
     onClose: (client, listener) => {
@@ -505,7 +512,8 @@ export const clientInternals: {
     enforceStrictCapabilities: client => client['_enforceStrictCapabilities'],
     logger: client => instanceLogger(client),
     walkPages: (client, method, fetchPage, items) => client['_walkPages'](method, fetchPage, items),
-    readResource: (client, params, options) => client['_readResource'](params, options)
+    readResource: (client, params, options) => client['_readResource'](params, options),
+    callToolSteps: (client, params, options, send) => client['_callToolSteps'](params, options, send)
 };
 
 /**
@@ -600,33 +608,7 @@ type OutputSchemaCompileResult =
  * });
  * ```
  */
-let callToolSteps: <R>(
-    client: Client,
-    params: CallToolRequest['params'],
-    options: CallToolRequestOptions | undefined,
-    send: (options: CallToolRequestOptions | undefined) => Promise<R>
-) => Promise<{ result: R; validateOutput: (result: CallToolResult) => void }>;
-
-/**
- * Package-internal: `Client.callTool`'s steps around a caller's own
- * `tools/call` send, for an extension that receives another result kind. The
- * caller applies `validateOutput` to the result that is the tool's output.
- */
-export function callToolWith<R>(
-    client: Client,
-    params: CallToolRequest['params'],
-    options: CallToolRequestOptions | undefined,
-    send: (options: CallToolRequestOptions | undefined) => Promise<R>
-): Promise<{ result: R; validateOutput: (result: CallToolResult) => void }> {
-    return callToolSteps(client, params, options, send);
-}
-
 export class Client extends Protocol<ClientContext> {
-    static {
-        // Reaches the private steps for `callToolWith`, so no public method is needed.
-        callToolSteps = (client, params, options, send) => client._callToolSteps(params, options, send);
-    }
-
     private _serverCapabilities?: ServerCapabilities;
     private _serverVersion?: Implementation;
     private _capabilities: ClientCapabilities;
