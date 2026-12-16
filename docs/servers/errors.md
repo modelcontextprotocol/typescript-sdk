@@ -147,7 +147,7 @@ Pick by audience. The model drives `tools/call`, so a failure it can recover fro
 
 The handler decides which channel exists:
 
-- A tool handler produces only tool errors. The SDK converts every exception it throws — including a thrown `ProtocolError` — into an `isError: true` result. `UrlElicitationRequiredError` and `MissingRequiredClientCapabilityError` are the two exceptions. On 2025-11-25 the first propagates as a JSON-RPC error so the host can open the URL — see [Elicitation](./elicitation.md); on 2026-07-28 the second tells the client which capability to declare. Throwing `UrlElicitationRequiredError` on 2026-07-28 is a server bug and answers `-32603`: return `inputRequired.elicitUrl(...)` there.
+- A tool handler produces only tool errors. The SDK converts every exception it throws — including a thrown `ProtocolError` — into an `isError: true` result. `UrlElicitationRequiredError` and `MissingRequiredClientCapabilityError` are the two exceptions. On 2025-11-25 the first propagates as a JSON-RPC error so the host can open the URL — see [Elicitation](./elicitation.md); on 2026-07-28 the second tells the client which capability to declare. Throwing `UrlElicitationRequiredError` on 2026-07-28 is a server bug and answers `-32603`: return `inputRequired({ inputRequests: { signin: inputRequired.elicitUrl(...) } })` there.
 - A resource, prompt, or completion callback produces only protocol errors. Throw a `ProtocolError`.
 
 ## Use the typed error subclasses
@@ -175,7 +175,7 @@ The error carries the requested URI in `data` and the code the spec mandates for
 
 Three more subclasses cover the other structured protocol errors:
 
-- `UrlElicitationRequiredError(elicitations)` — `-32042`; a tool handler can propagate it on 2025-11-25. On 2026-07-28 return `inputRequired.elicitUrl(...)` instead. See [Elicitation](./elicitation.md).
+- `UrlElicitationRequiredError(elicitations)` — `-32042`; a tool handler can propagate it on 2025-11-25. On 2026-07-28 return `inputRequired({ inputRequests: { signin: inputRequired.elicitUrl(...) } })` instead. See [Elicitation](./elicitation.md).
 - `UnsupportedProtocolVersionError({ supported, requested })` — `-32022`; `data.supported` lets the peer pick a version and retry.
 - `MissingRequiredClientCapabilityError({ requiredCapabilities })` — `-32021`; `data.requiredCapabilities` names exactly what the client must declare. A tool handler can propagate it on 2026-07-28, where over HTTP it is answered with status 400 unless the response stream is already open; on 2025-11-25 it becomes a tool error like any other throw.
 
