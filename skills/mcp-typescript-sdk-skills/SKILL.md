@@ -41,7 +41,7 @@ npm view @modelcontextprotocol/server@latest exports --json | grep -c '"./ext/sk
 node -e "import('@modelcontextprotocol/server/ext/skills').then(m => console.log('setup' in m.SkillsExtension.prototype))"
 ```
 
-If it prints `false`, write `skills.attach(server)` after constructing the server and before it connects, wherever the steps below pass `{ extensions: [skills] }`. A later release also keeps `attach`, deprecated, so this code keeps working after an upgrade; move it to `extensions` then.
+If it prints `false`, write `skills.attach(server)` after constructing the server and before it connects, wherever the steps below pass `{ extensions: [skills] }`. The first releases that take it in `extensions` also keep `attach`, deprecated; move to `extensions` when you upgrade, because a later minor release will remove `attach`.
 
 ## Serve skills
 
