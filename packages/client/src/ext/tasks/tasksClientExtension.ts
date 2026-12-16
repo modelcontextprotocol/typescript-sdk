@@ -70,6 +70,9 @@ export type TerminalTask = Extract<DetailedTask, { status: 'completed' | 'failed
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 
+// setTimeout fires at once for a longer delay.
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 /**
  * The `Client` consumes `resultType` before a caller schema runs for every
  * kind it knows, so the neutral `DetailedTask` shape is what `tasks/get`
@@ -173,7 +176,7 @@ export class TasksClientExtension implements ClientExtension {
             await options?.onUpdate?.(task);
             if (TERMINAL.has(task.status)) return task as TerminalTask;
             const delay = options?.pollIntervalMs ?? task.pollIntervalMs ?? options?.defaultPollIntervalMs ?? 1000;
-            await sleep(delay, options?.signal);
+            await sleep(Math.min(delay, MAX_TIMEOUT_MS), options?.signal);
         }
     }
 }

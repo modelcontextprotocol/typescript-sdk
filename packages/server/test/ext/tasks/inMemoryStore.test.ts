@@ -11,6 +11,18 @@ import { InMemoryTaskStore } from '../../../src/ext/tasks/index';
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 
 describe('InMemoryTaskStore', () => {
+    it('fail reports the error message as statusMessage, and requireInput with no requests resolves at once', async () => {
+        const store = new InMemoryTaskStore();
+        const task = await store.create({ ttlMs: null });
+        const handle = store.handle(task.taskId);
+        await handle.status('compiling');
+        await expect(handle.requireInput({})).resolves.toEqual({});
+        expect(await store.get(task.taskId)).toMatchObject({ status: 'working' });
+        await handle.fail({ code: -32_603, message: 'boom' });
+        expect(await store.get(task.taskId)).toMatchObject({ status: 'failed', statusMessage: 'boom', error: { message: 'boom' } });
+        store.close();
+    });
+
     it('creates durably and records context for the execution to pick up', async () => {
         const store = new InMemoryTaskStore({ createTaskId: () => 'fixed' });
         const task = await store.create({ ttlMs: null, pollIntervalMs: 50, context: { tool: 'greet' } });

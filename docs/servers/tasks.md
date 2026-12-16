@@ -37,8 +37,8 @@ import * as z from 'zod/v4';
 server.registerTool('send_report', { inputSchema: z.object({ to: z.string() }) }, async ({ to }, ctx) => {
     const task = await tasks.create(ctx, { ttlMs: 3_600_000 });
     const handle = store.handle(task.taskId);
-    // The work outlives the request: settle its failures on the task, not as an unhandled rejection.
-    void sendReport(handle, to).catch(error => handle.fail({ code: -32_603, message: String(error) }));
+    // The work outlives the request: settle its failure as the tool error a thrown exception would have been.
+    void sendReport(handle, to).catch(error => handle.complete({ content: [{ type: 'text', text: String(error) }], isError: true }));
     return task;
 });
 
@@ -94,7 +94,7 @@ How the work behind a task runs — a queue, a workflow engine, a durable-execut
 - `tasks/update`'s `inputResponses` shares its name with the multi-round-trip retry field: the protocol layer lifts it out of the params and the extension reads it back from `ctx.mcpReq.inputResponses`.
 - A plain `client.callTool` rejects `resultType: "task"`; the requester half of the extension is `TasksClientExtension` from `@modelcontextprotocol/client/ext/tasks` ([Tasks on the client](../clients/tasks.md)).
 - The wire schemas, types and constants live in `@modelcontextprotocol/core/ext/tasks`, for code that implements either side without the SDK's server or client. The server and client subpaths re-export the types and constants, not the schemas.
-- `notifications/tasks` over `subscriptions/listen` is not implemented (typescript-sdk#2569); polling only.
+- `notifications/tasks` over `subscriptions/listen` is not implemented (typescript-sdk#2569); polling only. A `subscriptions/listen` that names task ids is acknowledged without them, not refused with `-32021` when the client did not declare the extension.
 
 ## Recap
 

@@ -178,6 +178,17 @@ describe('TasksClientExtension', () => {
         await client.close();
     });
 
+    it('waitFor waits out a pollIntervalMs longer than setTimeout takes', async () => {
+        const { client, tasks, pollCount } = await scriptedServer([{ status: 'working', pollIntervalMs: 2_147_483_648 }]);
+        const controller = new AbortController();
+        const waiting = tasks.waitFor('t-1', { signal: controller.signal });
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(pollCount()).toBe(1);
+        controller.abort(new Error('stop polling'));
+        await expect(waiting).rejects.toThrow('stop polling');
+        await client.close();
+    });
+
     const counted = (name: string) => ({
         name,
         inputSchema: { type: 'object' as const },

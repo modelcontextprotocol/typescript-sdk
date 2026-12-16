@@ -64,8 +64,8 @@ async function bakeCake(handle: TaskHandle, layers: number): Promise<void> {
             structuredContent: { layers, frosting }
         });
     } catch (error) {
-        // A cancelled task ignores later writes; anything else is a real failure.
-        if (!handle.signal.aborted) await handle.fail({ code: -32_000, message: String(error) });
+        // A tool failure completes the task with isError; a cancelled task ignores the write.
+        await handle.complete({ content: [{ type: 'text', text: String(error) }], isError: true });
     }
 }
 

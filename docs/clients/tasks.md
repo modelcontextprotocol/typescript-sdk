@@ -42,7 +42,7 @@ if (outcome.kind === 'result') {
 
 ## Poll to the end
 
-`waitFor` polls `tasks/get` at the server's suggested `pollIntervalMs` until the task is terminal. Every snapshot passes through `onUpdate`, which is where an `input_required` task gets answered.
+`waitFor` polls `tasks/get` at the server's suggested `pollIntervalMs` until the task is terminal. Every snapshot passes through `onUpdate`, which is where an `input_required` task gets answered. A server may still list a request just after you answered it; a key is used once per task, so skip keys you have answered before asking the user again.
 
 ```ts
 const done = await tasks.waitFor(outcome.task.taskId, {

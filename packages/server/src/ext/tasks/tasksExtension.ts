@@ -15,7 +15,7 @@
  * server.registerTool('send_report', { inputSchema }, async (input, ctx) => {
  *     const task = await tasks.create(ctx, { ttlMs: 3_600_000 });
  *     const handle = store.handle(task.taskId);
- *     void runReport(handle, input).catch(error => handle.fail({ code: -32_603, message: String(error) }));
+ *     void runReport(handle, input).catch(error => handle.complete({ content: [{ type: 'text', text: String(error) }], isError: true }));
  *     return task;
  * });
  * ```

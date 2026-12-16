@@ -76,7 +76,7 @@ export interface TaskHandle {
     requireInput(requests: InputRequests): Promise<InputResponses>;
     /** Settles the task `completed` with the tool's result; a tool-level failure is a result with `isError: true`. */
     complete(result: CallToolResult): Promise<void>;
-    /** Settles the task `failed` with a JSON-RPC error; not for tool-level failures, which `complete`. */
+    /** Settles the task `failed` with a JSON-RPC error, whose message becomes `statusMessage`; not for tool-level failures, which `complete`. */
     fail(error: { code: number; message: string; data?: unknown }): Promise<void>;
 }
 
@@ -211,6 +211,7 @@ export class InMemoryTaskStore implements TaskStore {
             requireInput: requests => {
                 const current = live();
                 if (current === undefined) return Promise.reject(new Error(`Task "${taskId}" is no longer running`));
+                if (Object.keys(requests).length === 0) return Promise.resolve({});
                 if (current.pendingInput !== undefined) {
                     return Promise.reject(new Error(`Task "${taskId}" is already waiting for input`));
                 }
@@ -267,6 +268,7 @@ export class InMemoryTaskStore implements TaskStore {
                 if (current === undefined) return;
                 current.status = 'failed';
                 current.error = error;
+                current.statusMessage = error.message;
                 this.#settlePendingInput(current);
                 this.#touch(current);
             }
