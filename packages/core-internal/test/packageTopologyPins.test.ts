@@ -41,7 +41,16 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
         // kept off the root barrel so the extension surface stays opt-in and separately versioned;
         // './ext/events' is the client side of the Events extension (SEP-3415), './ext/tasks' of the
         // Tasks extension (SEP-2663); both are kept off it likewise.
-        exportKeys: ['.', './stdio', './ext/skills', './ext/events', './ext/tasks', './validators/ajv', './validators/cf-worker', './_shims']
+        exportKeys: [
+            '.',
+            './stdio',
+            './ext/skills',
+            './ext/events',
+            './ext/tasks',
+            './validators/ajv',
+            './validators/cf-worker',
+            './_shims'
+        ]
     },
     server: {
         name: '@modelcontextprotocol/server',
