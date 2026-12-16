@@ -70,6 +70,7 @@ import {
 import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/server/_shims';
 
 import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimOptions } from './legacyInputRequiredShim';
+import { legacyAdvertisedCapabilities } from './modernOnlyExtensions';
 import { defaultInstrumentation } from './openTelemetry';
 import { perRequestClassificationOf } from './perRequestTransport';
 
@@ -325,7 +326,7 @@ export class Server extends Protocol<ServerContext> {
         options?: ServerOptions
     ) {
         super(options);
-        if (options?.openTelemetry !== false) setProtocolInstrumentation(this, defaultInstrumentation());
+        if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._instructions = options?.instructions;
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
@@ -960,7 +961,7 @@ export class Server extends Protocol<ServerContext> {
 
         return {
             protocolVersion,
-            capabilities: this.getCapabilities(),
+            capabilities: legacyAdvertisedCapabilities(this, this.getCapabilities()),
             serverInfo: this._serverInfo,
             ...(this._instructions && { instructions: this._instructions })
         };
