@@ -22,6 +22,27 @@ describe('applyBasicAuth (RFC 6749 §2.3.1)', () => {
         });
     });
 
+    it('keeps a colon in the client id recoverable', () => {
+        const headers = new Headers();
+
+        applyBasicAuth('client:id', 'secret', headers);
+
+        // The endpoint splits on the first raw colon, so an unencoded id colon
+        // would corrupt both halves.
+        expect(decodeBasic(headers.get('Authorization')!)).toEqual({
+            id: 'client:id',
+            secret: 'secret'
+        });
+    });
+
+    it('form-encodes a literal percent sign', () => {
+        const headers = new Headers();
+
+        applyBasicAuth('cid', '50%off', headers);
+
+        expect(decodeBasic(headers.get('Authorization')!).secret).toBe('50%off');
+    });
+
     it('does not throw for a secret outside Latin-1', () => {
         const headers = new Headers();
 
