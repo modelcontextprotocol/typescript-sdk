@@ -147,7 +147,7 @@ Pick by audience. The model drives `tools/call`, so a failure it can recover fro
 
 The handler decides which channel exists:
 
-- A tool handler produces only tool errors. The SDK converts every exception it throws — including a thrown `ProtocolError` — into an `isError: true` result. `UrlElicitationRequiredError` and `MissingRequiredClientCapabilityError` are the two exceptions. On 2025-11-25 the first propagates as a JSON-RPC error so the host can open the URL — see [Elicitation](./elicitation.md); on 2026-07-28 the second tells the client which capability to declare.
+- A tool handler produces only tool errors. The SDK converts every exception it throws — including a thrown `ProtocolError` — into an `isError: true` result. `UrlElicitationRequiredError` and `MissingRequiredClientCapabilityError` are the two exceptions. On 2025-11-25 the first propagates as a JSON-RPC error so the host can open the URL — see [Elicitation](./elicitation.md); on 2026-07-28 the second tells the client which capability to declare. Throwing `UrlElicitationRequiredError` on 2026-07-28 is a server bug and answers `-32603`: return `inputRequired.elicitUrl(...)` there.
 - A resource, prompt, or completion callback produces only protocol errors. Throw a `ProtocolError`.
 
 ## Use the typed error subclasses
