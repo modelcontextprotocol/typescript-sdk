@@ -35,6 +35,7 @@ describe('mcpServerCardRouter', () => {
         expect(response.status).toBe(200);
         expect(response.headers['content-type']).toContain(SERVER_CARD_MEDIA_TYPE);
         expect(response.headers['access-control-allow-origin']).toBe('*');
+        expect(response.headers['access-control-expose-headers']).toBe('ETag');
         expect(response.headers['etag']).toMatch(/^"[0-9a-f]{64}"$/);
         expect(response.body).toEqual(card);
     });

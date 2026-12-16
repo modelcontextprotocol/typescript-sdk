@@ -337,7 +337,9 @@ async function documentResponse(
     }
 
     const body = JSON.stringify(document);
-    const headers: Record<string, string> = { 'Access-Control-Allow-Origin': '*' };
+    // ETag is not a CORS-safelisted response header: without exposing it a
+    // browser client cannot read the validator it needs for If-None-Match.
+    const headers: Record<string, string> = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'ETag' };
     const cacheControl = options.cacheControl ?? DEFAULT_CACHE_CONTROL;
     if (cacheControl !== false) {
         headers['Cache-Control'] = cacheControl;

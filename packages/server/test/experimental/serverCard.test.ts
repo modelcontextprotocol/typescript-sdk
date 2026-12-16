@@ -96,6 +96,7 @@ describe('serverCardResponse', () => {
         expect(response!.status).toBe(200);
         expect(response!.headers.get('Content-Type')).toBe(SERVER_CARD_MEDIA_TYPE);
         expect(response!.headers.get('Access-Control-Allow-Origin')).toBe('*');
+        expect(response!.headers.get('Access-Control-Expose-Headers')).toBe('ETag');
         expect(response!.headers.get('Cache-Control')).toBe('public, max-age=3600');
         expect(await response!.json()).toEqual(card);
     });
@@ -180,6 +181,7 @@ describe('serverCardResponse', () => {
             expect(response!.status).toBe(304);
             expect(response!.headers.get('ETag')).toBe(etag);
             expect(response!.headers.get('Access-Control-Allow-Origin')).toBe('*');
+            expect(response!.headers.get('Access-Control-Expose-Headers')).toBe('ETag');
             expect(response!.headers.get('Cache-Control')).toBe('public, max-age=3600');
             expect(await response!.text()).toBe('');
         }
