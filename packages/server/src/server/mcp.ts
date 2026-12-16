@@ -33,7 +33,7 @@ import {
     assertCompleteRequestResourceTemplate,
     assertValidCacheHint,
     attachCacheHintFallback,
-    guardLogger,
+    instanceLogger,
     isInputRequiredResult,
     normalizeRawShapeSchema,
     promptArgumentsFromStandardSchema,
@@ -41,6 +41,7 @@ import {
     ProtocolErrorCode,
     ResourceNotFoundError,
     scanXMcpHeaderDeclarations,
+    setInstanceLogger,
     standardSchemaToJsonSchema,
     TOOL_RESULT_FOREIGN_FAMILY_KEYS,
     UriTemplate,
@@ -148,7 +149,6 @@ export class McpServer {
     } = {};
     private _registeredTools: { [name: string]: RegisteredTool } = {};
     private _registeredPrompts: { [name: string]: RegisteredPrompt } = {};
-    private readonly _logger: SdkLogger;
 
     /** Per-tool JSON-converted `inputSchema`, filled on first use by `toolInputSchemaJson()`. */
     private _toolInputSchemaJson: { [name: string]: Record<string, unknown> } = {};
@@ -168,7 +168,7 @@ export class McpServer {
         if (tool.inputSchema === undefined) return EMPTY_OBJECT_JSON_SCHEMA;
         // A conversion failure returns `undefined` so it surfaces where it always has (`tools/list`).
         try {
-            const json = standardSchemaToJsonSchema(tool.inputSchema, 'input', this._logger);
+            const json = standardSchemaToJsonSchema(tool.inputSchema, 'input', instanceLogger(this));
             this._toolInputSchemaJson[name] = json;
             return json;
         } catch {
@@ -177,10 +177,9 @@ export class McpServer {
     }
 
     constructor(serverInfo: Implementation, options?: McpServerOptions) {
-        this._logger = guardLogger(options?.logger);
+        setInstanceLogger(this, options?.logger);
         // Extensions are set up at the end of the constructor, where this McpServer exists to hand to them.
-        const { extensions, ...serverOptions } = options ?? {};
-        this.server = new Server(serverInfo, serverOptions);
+        this.server = new Server(serverInfo, options);
         this._maxToolInputElements = resolveMaxToolInputElements(options?.maxToolInputElements);
 
         // Per the MCP spec, a server that declares a primitive capability MUST respond to its
@@ -198,7 +197,7 @@ export class McpServer {
             this.setPromptRequestHandlers();
         }
 
-        installServerExtensions(this, extensions ?? []);
+        installServerExtensions(this, options?.extensions ?? []);
     }
 
     /**
@@ -304,7 +303,7 @@ export class McpServer {
                             title: tool.title,
                             description: tool.description,
                             inputSchema: tool.inputSchema
-                                ? (convertListedInputSchema(name, tool.inputSchema, this._logger) as Tool['inputSchema'])
+                                ? (convertListedInputSchema(name, tool.inputSchema, instanceLogger(this)) as Tool['inputSchema'])
                                 : EMPTY_OBJECT_JSON_SCHEMA,
                             annotations: tool.annotations,
                             icons: tool.icons,
@@ -320,7 +319,7 @@ export class McpServer {
                             toolDefinition.outputSchema = standardSchemaToJsonSchema(
                                 tool.outputSchema,
                                 'output',
-                                this._logger
+                                instanceLogger(this)
                             ) as Tool['outputSchema'];
                         }
 
@@ -680,7 +679,9 @@ export class McpServer {
                             name,
                             title: prompt.title,
                             description: prompt.description,
-                            arguments: prompt.argsSchema ? promptArgumentsFromStandardSchema(prompt.argsSchema, this._logger) : undefined,
+                            arguments: prompt.argsSchema
+                                ? promptArgumentsFromStandardSchema(prompt.argsSchema, instanceLogger(this))
+                                : undefined,
                             icons: prompt.icons,
                             _meta: prompt._meta
                         };
@@ -974,13 +975,13 @@ export class McpServer {
         handler: AnyToolHandler<StandardSchemaWithJSON | undefined>
     ): RegisteredTool {
         // Validate tool name according to SEP specification
-        validateAndWarnToolName(name, this._logger);
+        validateAndWarnToolName(name, instanceLogger(this));
 
         // Track current handler for executor regeneration
         let currentHandler = handler;
 
         let outputSchemaJson: Record<string, unknown> | undefined;
-        const logger = this._logger;
+        const logger = instanceLogger(this);
         const registeredTool: RegisteredTool = {
             title,
             description,
@@ -1010,7 +1011,7 @@ export class McpServer {
                 // `_toolInputSchemaJson` slot rather than the original.
                 if (updates.name !== undefined && updates.name !== name) {
                     if (typeof updates.name === 'string') {
-                        validateAndWarnToolName(updates.name, this._logger);
+                        validateAndWarnToolName(updates.name, instanceLogger(this));
                     }
                     delete this._registeredTools[name];
                     delete this._toolInputSchemaJson[name];
@@ -1047,7 +1048,7 @@ export class McpServer {
 
                 if (updates.outputSchema !== undefined) {
                     registeredTool.outputSchema = updates.outputSchema;
-                    registeredTool.outputSchemaJson = convertOutputSchemaJson(updates.outputSchema, this._logger);
+                    registeredTool.outputSchemaJson = convertOutputSchemaJson(updates.outputSchema, instanceLogger(this));
                 }
                 if (updates.annotations !== undefined) registeredTool.annotations = updates.annotations;
                 if (updates.icons !== undefined) registeredTool.icons = updates.icons;
@@ -1067,21 +1068,6 @@ export class McpServer {
         return registeredTool;
     }
 
-    /** @deprecated Wrap with `z.object({...})` instead. Raw-shape form: `inputSchema`/`outputSchema` may be a plain `{ field: z.string() }` record; it is auto-wrapped with `z.object()`. */
-    registerTool<InputArgs extends ZodRawShape = never, OutputArgs extends ZodRawShape | StandardSchemaWithJSON | undefined = undefined>(
-        name: string,
-        config: {
-            title?: string;
-            description?: string;
-            inputSchema?: InputArgs;
-            outputSchema?: OutputArgs;
-            annotations?: ToolAnnotations;
-            icons?: Icon[];
-            scopeChallenge?: ScopeChallengeHandler;
-            _meta?: Record<string, unknown>;
-        } & RawShapeOverloadGate<InputArgs, OutputArgs>,
-        cb: LegacyToolCallback<[InputArgs] extends [never] ? undefined : InputArgs, OutputArgs>
-    ): RegisteredTool;
     /**
      * Registers a tool with a config object and callback.
      *
@@ -1108,10 +1094,7 @@ export class McpServer {
      * );
      * ```
      */
-    registerTool<
-        OutputArgs extends StandardSchemaWithJSON | undefined = undefined,
-        InputArgs extends StandardSchemaWithJSON | undefined = undefined
-    >(
+    registerTool<OutputArgs extends StandardSchemaWithJSON, InputArgs extends StandardSchemaWithJSON | undefined = undefined>(
         name: string,
         config: {
             title?: string;
@@ -1124,7 +1107,22 @@ export class McpServer {
             scopeChallenge?: ScopeChallengeHandler;
             _meta?: Record<string, unknown>;
         },
-        cb: ToolCallback<InputArgs, OutputArgs>
+        cb: ToolCallback<InputArgs> | ToolCallback<InputArgs, OutputArgs>
+    ): RegisteredTool;
+    /** @deprecated Wrap with `z.object({...})` instead. Raw-shape form: `inputSchema`/`outputSchema` may be a plain `{ field: z.string() }` record; it is auto-wrapped with `z.object()`. */
+    registerTool<InputArgs extends ZodRawShape, OutputArgs extends ZodRawShape | StandardSchemaWithJSON | undefined = undefined>(
+        name: string,
+        config: {
+            title?: string;
+            description?: string;
+            inputSchema?: InputArgs;
+            outputSchema?: OutputArgs;
+            annotations?: ToolAnnotations;
+            icons?: Icon[];
+            scopeChallenge?: ScopeChallengeHandler;
+            _meta?: Record<string, unknown>;
+        },
+        cb: LegacyToolCallback<InputArgs> | LegacyToolCallback<InputArgs, OutputArgs>
     ): RegisteredTool;
     registerTool(
         name: string,
@@ -1409,8 +1407,8 @@ export type InferRawShape<S extends ZodRawShape> = z.infer<z.ZodObject<S>>;
  * a valid input cannot be satisfied by accident. `undefined` is excluded because the runtime
  * treats `structuredContent: undefined` as absent; `null` is kept when the schema allows it.
  * A branded output (Zod `.brand()`) requires a branded value, as brands are meant to.
- * For a schema whose output type is `unknown` this is `unknown`, and `registerTool` does not
- * check the result at compile time (see {@linkcode ToolResultFor}).
+ * For a schema whose output type is `unknown` this is `unknown`, and the result is not checked
+ * at compile time (see {@linkcode ToolResultFor}).
  *
  * @typeParam Output - the tool's `outputSchema`: a Standard Schema or a {@linkcode ZodRawShape}.
  */
@@ -1454,8 +1452,7 @@ export type ToolErrorResult = CallToolResult & { isError: true };
  * ({@linkcode ToolResultWithStructuredContent}); `isError: true` results are unconstrained.
  * Without one, or with one whose output type is `unknown` (such as an untyped
  * `fromJsonSchema(...)`), any {@link CallToolResult} is allowed. A schema typed `S | undefined`
- * also allows any result here, but `registerTool`'s optional `outputSchema` property drops the
- * `undefined` when inferring, so a forwarded optional typed schema is checked as if present.
+ * also allows any result.
  * Input-required results are added by {@linkcode ToolCallback} and are never constrained.
  *
  * @typeParam Output - the tool's `outputSchema`: a Standard Schema, a {@linkcode ZodRawShape}, or `undefined`.
@@ -1479,15 +1476,6 @@ export type LegacyToolCallback<
       ) => ToolResultFor<Output> | InputRequiredResult | Promise<ToolResultFor<Output> | InputRequiredResult>
     : (ctx: ServerContext) => ToolResultFor<Output> | InputRequiredResult | Promise<ToolResultFor<Output> | InputRequiredResult>;
 
-/** Lets the deprecated raw-shape `registerTool` overload match only configs that use a raw shape; others fall through to the Standard Schema overload. */
-export type RawShapeOverloadGate<InputArgs, OutputArgs> = 0 extends (1 & InputArgs) | (1 & OutputArgs)
-    ? { readonly __standardSchemaOverload: never }
-    : [InputArgs] extends [never]
-      ? [OutputArgs] extends [StandardSchemaWithJSON | undefined]
-          ? { readonly __standardSchemaOverload: never }
-          : unknown
-      : unknown;
-
 /** {@linkcode PromptCallback} variant used when `argsSchema` is a {@linkcode ZodRawShape}. */
 export type LegacyPromptCallback<Args extends ZodRawShape | undefined> = Args extends ZodRawShape
     ? (
@@ -1507,9 +1495,9 @@ export type BaseToolCallback<
 /**
  * Callback for a tool handler registered with {@linkcode McpServer.registerTool}.
  *
- * `registerTool` passes the tool's `outputSchema` as `Output`, so for a typed schema a successful
- * result's `structuredContent` is checked at compile time (see {@linkcode ToolResultFor}).
- * Runtime validation still runs and remains authoritative.
+ * Pass the tool's `outputSchema` type as `Output` to check a successful result's
+ * `structuredContent` at compile time (see {@linkcode ToolResultFor}). Without it, any tool
+ * result is accepted. Runtime validation runs either way.
  */
 export type ToolCallback<
     Args extends StandardSchemaWithJSON | undefined = undefined,
