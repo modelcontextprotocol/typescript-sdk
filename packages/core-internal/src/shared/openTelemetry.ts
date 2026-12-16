@@ -54,7 +54,8 @@ type Side = 'client' | 'server';
 
 // MCP spans, duration histograms and `_meta` trace context through the global OpenTelemetry API.
 export function openTelemetryInstrumentation(scopeName: string): ProtocolInstrumentation {
-    const tracer = trace.getTracer(scopeName);
+    // Looked up per span: a cached tracer misses a provider that another copy of the API registers later.
+    const tracer = () => trace.getTracer(scopeName);
 
     // Recreated when the global meter provider changes: the metrics API has no proxy, so instruments from an earlier provider stay no-ops.
     let durations: Record<Side, Histogram> | undefined;
@@ -155,7 +156,7 @@ export function openTelemetryInstrumentation(scopeName: string): ProtocolInstrum
             const attributes = startAttributes(operation, operation.method, target, 'client');
             // Trace context the caller already put in `_meta` parents the span; otherwise the active context does.
             const parent = extract(context.active(), operation.carrier);
-            const span = tracer.startSpan(spanName(operation.method, target), { kind: SpanKind.CLIENT, attributes }, parent);
+            const span = tracer().startSpan(spanName(operation.method, target), { kind: SpanKind.CLIENT, attributes }, parent);
             const spanContext = trace.setSpan(parent, span);
             const injected: Record<string, string> = {};
             // Injected with the span's context active: some propagators (Sentry's) only inject the active context.
@@ -192,7 +193,7 @@ export function openTelemetryInstrumentation(scopeName: string): ProtocolInstrum
                 isSpanContextValid(ambient)
                     ? [{ context: ambient }]
                     : [];
-            const span = tracer.startSpan(spanName(method, target), { kind: SpanKind.SERVER, attributes, links }, parent);
+            const span = tracer().startSpan(spanName(method, target), { kind: SpanKind.SERVER, attributes, links }, parent);
             const spanContext = trace.setSpan(parent, span);
             const metricAttributes = pickMetricAttributes(attributes);
             const started = performance.now();

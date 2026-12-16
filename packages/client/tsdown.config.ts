@@ -11,7 +11,8 @@ export default defineConfig({
         'src/shimsBrowser.ts',
         'src/validators/ajv.ts',
         'src/validators/cfWorker.ts',
-        'src/ext/skills/index.ts'
+        'src/ext/skills/index.ts',
+        'src/ext/events/index.ts'
     ],
     format: ['esm', 'cjs'],
     fixedExtension: true,
@@ -29,10 +30,12 @@ export default defineConfig({
             paths: {
                 'fast-uri': ['../core-internal/src/validators/fastUriShim.d.ts'],
                 '@modelcontextprotocol/core/ext/skills': ['../core/src/ext/skills/index.ts'],
+                '@modelcontextprotocol/core/ext/events': ['../core/src/ext/events/index.ts'],
                 '@modelcontextprotocol/core/ext/tasks': ['../core/src/ext/tasks/index.ts'],
                 '@modelcontextprotocol/core-internal': ['../core-internal/src/index.ts'],
                 '@modelcontextprotocol/core-internal/public': ['../core-internal/src/exports/public/index.ts'],
                 '@modelcontextprotocol/core-internal/ext/skills': ['../core-internal/src/ext/skills/index.ts'],
+                '@modelcontextprotocol/core-internal/ext/events': ['../core-internal/src/ext/events/index.ts'],
                 '@modelcontextprotocol/core-internal/validators/ajv': ['../core-internal/src/validators/ajvProvider.ts'],
                 '@modelcontextprotocol/core-internal/validators/cfWorker': ['../core-internal/src/validators/cfWorkerProvider.ts']
             }
@@ -46,6 +49,7 @@ export default defineConfig({
         '@modelcontextprotocol/client/_shims',
         '@modelcontextprotocol/core/internal',
         '@modelcontextprotocol/core/ext/skills',
+        '@modelcontextprotocol/core/ext/events',
         '@modelcontextprotocol/core/ext/tasks'
     ]
 });

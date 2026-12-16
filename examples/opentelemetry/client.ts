@@ -34,7 +34,7 @@ const { transport, url, era } = parseExampleArgs();
 
 const client = new Client(
     { name: 'opentelemetry-example-client', version: '1.0.0' },
-    { versionNegotiation: { mode: era === 'modern' ? 'auto' : 'legacy' } }
+    { versionNegotiation: { mode: era === 'modern' ? 'auto' : 'legacy' }, openTelemetry: true }
 );
 
 await (transport === 'stdio'

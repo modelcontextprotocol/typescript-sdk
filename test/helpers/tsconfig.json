@@ -12,6 +12,9 @@
             "@modelcontextprotocol/core/ext/skills": [
                 "./node_modules/@modelcontextprotocol/core-internal/node_modules/@modelcontextprotocol/core/src/ext/skills/index.ts"
             ],
+            "@modelcontextprotocol/core/ext/events": [
+                "./node_modules/@modelcontextprotocol/core-internal/node_modules/@modelcontextprotocol/core/src/ext/events/index.ts"
+            ],
             "@modelcontextprotocol/core/ext/tasks": [
                 "./node_modules/@modelcontextprotocol/core-internal/node_modules/@modelcontextprotocol/core/src/ext/tasks/index.ts"
             ],
@@ -20,6 +23,9 @@
             ],
             "@modelcontextprotocol/core-internal/ext/skills": [
                 "./node_modules/@modelcontextprotocol/core-internal/src/ext/skills/index.ts"
+            ],
+            "@modelcontextprotocol/core-internal/ext/events": [
+                "./node_modules/@modelcontextprotocol/core-internal/src/ext/events/index.ts"
             ],
             "@modelcontextprotocol/vitest-config": ["./node_modules/@modelcontextprotocol/vitest-config/tsconfig.json"]
         }
