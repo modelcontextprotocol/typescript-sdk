@@ -1393,7 +1393,7 @@ describe.each(zodTestMatrix)('$zodVersionLabel', (entry: ZodMatrixEntry) => {
             const eventId = idMatch![1];
             expect(storedEvents.has(eventId)).toBe(true);
             const storedEvent = storedEvents.get(eventId);
-            expect(eventId.startsWith('_GET_stream')).toBe(true);
+            expect(eventId).toMatch(/^[0-9a-f-]{24}0{12}_/);
             expect(storedEvent?.message).toMatchObject(notification);
         });
 
@@ -3415,28 +3415,33 @@ describe('WebStandardStreamableHTTPServerTransport SSE keep-alive', () => {
         // the same stream id. The predecessor stream must be closed and its
         // timer cleared, not left orphaned; each timer is owned by its stream,
         // so a stale timer's failing write only ever clears itself.
+        let lastStreamId: StreamId = '';
         const eventStore: EventStore = {
-            async storeEvent(): Promise<EventId> {
+            async storeEvent(streamId: StreamId): Promise<EventId> {
+                lastStreamId = streamId;
                 return 'evt-1';
             },
             async replayEventsAfter(): Promise<StreamId> {
-                return 'stream-1';
+                return lastStreamId;
             }
         };
         const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID(), eventStore });
         await new McpServer({ name: 'test-server', version: '1.0.0' }).connect(transport);
         const initResponse = await transport.handleRequest(req('POST', { body: TEST_MESSAGES.initialize }));
         const sessionId = initResponse.headers.get('mcp-session-id') as string;
+        await initResponse.text();
+        await transport.send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
 
         const replayHeaders = { 'mcp-session-id': sessionId, 'mcp-protocol-version': '2025-11-25', 'Last-Event-ID': 'evt-1' };
         const first = await transport.handleRequest(req('GET', { headers: replayHeaders }));
         expect(first.status).toBe(200);
 
-        // Reconnect with the same Last-Event-ID — re-registers 'stream-1'
+        // Reconnect with the same Last-Event-ID — re-registers the same stream
         const second = await transport.handleRequest(req('GET', { headers: replayHeaders }));
         expect(second.status).toBe(200);
 
         // Exactly one keep-alive timer must remain armed (plus none orphaned)
+        await vi.advanceTimersByTimeAsync(0);
         expect(vi.getTimerCount()).toBe(1);
 
         // The live (second) stream still receives keep-alive frames
