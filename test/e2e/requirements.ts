@@ -16,6 +16,17 @@ const STATEFUL_TRANSPORTS = ['inMemory', 'stdio', 'streamableHttp', 'sse'] as co
 const SKILLS_SPEC =
     'https://github.com/modelcontextprotocol/ext-skills/blob/c1aa87e4c381c82b99aa37471d0eae4ab50f9985/specification/stable/skills.mdx?plain=1#';
 
+/** The Events extension (SEP-3415) at the commit the SDK implements; entries append `#<section-anchor>`. */
+const EVENTS_SPEC =
+    'https://github.com/modelcontextprotocol/modelcontextprotocol/blob/60b15c16f2e7265ea34ac51099dc5be62f734692/seps/3415-events-extension.md';
+
+/** The cells every Events requirement runs on. */
+const EVENTS_CELLS = {
+    addedInSpecVersion: '2026-07-28',
+    transports: ['entryModern'],
+    note: "Events is served only on 2026-07-28, and entryModern is the arm whose client the harness pins to that revision; the other arms' 2026-07-28 cells connect a client that negotiates 2025-11-25 by default"
+} as const;
+
 export const REQUIREMENTS: Record<string, Requirement> = {
     // Extensions (SEP-3371 SDK extension points)
     'extensions:registration:duplicate-id': {
@@ -711,6 +722,22 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior: "Registering a tool whose name violates the spec's tool-naming conventions emits a warning; registration still succeeds."
     },
+    'mcpserver:tool:missing-client-capability-error': {
+        source: 'https://modelcontextprotocol.io/specification/draft/basic#_meta',
+        behavior:
+            'On 2026-07-28, a tool that throws MissingRequiredClientCapabilityError answers tools/call with JSON-RPC error -32021 and its requiredCapabilities, not an isError tool result.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        supersedes: ['typescript:mcpserver:tool:missing-client-capability-error:legacy'],
+        note: 'entryModern is the arm that serves 2026-07-28 requests.'
+    },
+    'typescript:mcpserver:tool:missing-client-capability-error:legacy': {
+        source: 'sdk',
+        behavior:
+            'On 2025-11-25, which does not define -32021, a tool that throws MissingRequiredClientCapabilityError answers with an isError tool result carrying the message, like any other throw.',
+        removedInSpecVersion: '2026-07-28',
+        supersededBy: 'mcpserver:tool:missing-client-capability-error'
+    },
     'mcpserver:tool:url-elicitation-error': {
         source: 'sdk',
         behavior:
@@ -783,6 +810,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/server/resources#resource-templates',
         behavior: 'Variables extracted from a templated resource URI reach the resource function as typed arguments.'
     },
+    'typescript:resources:read:template-encoded-literal': {
+        source: 'sdk',
+        behavior:
+            'A resource template with spaces or non-ASCII characters in a fixed URI segment serves URIs that spell them as written or percent-encoded.'
+    },
     'resources:read:text': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/server/resources#reading-resources',
         behavior: 'resources/read returns text contents carrying uri, mimeType, and the text.'
@@ -833,6 +865,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'mcpserver:resource:metadata-override': {
         source: 'sdk',
         behavior: 'Per-resource metadata from a template list callback overrides template-level metadata field-by-field.'
+    },
+    'typescript:mcpserver:resource:normalized-uri': {
+        source: 'sdk',
+        behavior:
+            'A static resource whose URI changes under URL normalization is listed as registered and can be read by either spelling, ahead of a matching template.'
     },
     'mcpserver:resource:read-throws-surfaced': {
         source: 'sdk',
@@ -2084,12 +2121,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             'When the SSE response body stream errors during read, transport.onerror is invoked with an Error that preserves the original thrown error (as the instance itself or via .cause), not a string-interpolated wrapper that discards its type and stack.',
         transports: ['streamableHttp'],
-        note: 'Session-id continuity testing requires the per-session host (validates session recovery/GET stream behavior).',
-        knownFailures: [
-            {
-                note: 'src/client/streamableHttp.ts error-wrapping code: SSE body-stream errors wrapped as new Error(`SSE stream disconnected: ...`) with no .cause, losing original instance/stack.'
-            }
-        ]
+        note: 'Session-id continuity testing requires the per-session host (validates session recovery/GET stream behavior).'
     },
 
     // Client auth
@@ -2208,6 +2240,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'client-auth:pkce:s256': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-code-protection',
         behavior: 'The authorization request includes a PKCE S256 code challenge and the token request includes the matching verifier.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the HTTP hosting/auth layer and OAuth client; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
+    },
+    'typescript:client-auth:authorize:single-prompt': {
+        source: 'https://www.rfc-editor.org/rfc/rfc6749#section-3.1',
+        behavior:
+            'When the advertised authorization endpoint already has a prompt, the authorization URL carries prompt once: consent when the client adds it for offline_access, otherwise the advertised value.',
         transports: ['streamableHttp'],
         note: 'This exercises the HTTP hosting/auth layer and OAuth client; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
@@ -2709,6 +2748,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'This exercises the HTTP hosting layer; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
+    'hosting:express:allowlist-ignores-case': {
+        source: 'https://www.rfc-editor.org/rfc/rfc9110#section-4.2.3',
+        behavior: 'Hostnames in the allowedHosts and allowedOrigins options of createMcpExpressApp() match regardless of case.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the Express hosting layer; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
+    },
     'hosting:express:adapter-host-header-validation': {
         source: 'sdk',
         behavior:
@@ -2807,6 +2852,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
             'A POST whose body is not valid JSON is answered 400 by a createMcpHandler endpoint on both legs, with a JSON-RPC Parse-error (-32700) body: the entry classifier reads no envelope claim from a non-JSON body, so the stateless legacy fallback delegates the parse error and the modern-only strict path emits it itself.',
         transports: ['entryStateless', 'entryModern'],
         note: 'Runs on the createMcpHandler entry arms; the malformed body is POSTed through wired.fetch so the HTTP status and JSON-RPC error code are observed directly.'
+    },
+    'typescript:hosting:entry:tool-missing-capability-400': {
+        source: 'https://modelcontextprotocol.io/specification/draft/basic#_meta',
+        behavior:
+            'A tool that throws MissingRequiredClientCapabilityError is answered HTTP 400 by a createMcpHandler endpoint on a 2026-07-28 request, with the -32021 JSON-RPC error and its requiredCapabilities as the body.',
+        transports: ['entryModern'],
+        note: 'The spec ties the 400 to the 2026-07-28 error; the status is read through wired.fetch. A response whose stream is already open keeps its 200 and carries the error in-stream.'
     },
     'typescript:hosting:entry:legacy-accept-406': {
         source: 'sdk',
@@ -2973,6 +3025,10 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior:
             'A JSON-RPC error response surfaces on the requesting side as a ProtocolError carrying the wire error code (e.g. -32602) and message, distinguishable from SDK-side SdkErrors.'
+    },
+    'typescript:errors:notification-handler:cause': {
+        source: 'sdk',
+        behavior: 'An error thrown by a notification handler reaches onerror as the cause of the reported error.'
     },
     'errors:http:sdkhttperror-status': {
         source: 'sdk',
@@ -3445,7 +3501,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'skills:capability:declared': {
         source: `${SKILLS_SPEC}L35-L65`,
         behavior:
-            "A server with skills attached declares extensions['io.modelcontextprotocol/skills'] next to the resources capability: { directoryRead: true } when the source implements directory reads, {} otherwise. SkillsClient.supported and .directoryRead reflect the declaration."
+            "A server serving skills declares extensions['io.modelcontextprotocol/skills'] next to the resources capability: { directoryRead: true } when the source implements directory reads, {} otherwise. SkillsClient.supported and .directoryRead reflect the declaration."
     },
     'skills:client:requires-declaration': {
         source: `${SKILLS_SPEC}L67`,
@@ -3464,7 +3520,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'typescript:skills:resources:app-resource-first': {
         source: 'sdk',
         behavior:
-            'A resource the application registers before attaching the extension wins at its URI in resources/read, and is listed ahead of the skills in resources/list.'
+            'A fixed-URI resource the application registers on a server serving skills wins at its URI in resources/read, and is listed ahead of the skills in resources/list.'
     },
     'skills:list:entries': {
         source: `${SKILLS_SPEC}L139-L231`,
@@ -3651,14 +3707,26 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'typescript:skills:attach:rules': {
         source: 'sdk',
         behavior:
-            'Attaching the same skills extension to a server twice does nothing; attaching a second extension throws and leaves the server serving the first; attaching to a connected server throws.',
+            'The deprecated SkillsExtension.attach: attaching the same skills extension to a server twice does nothing; attaching a second extension throws and leaves the server serving the first; attaching to a connected server throws.',
         transports: ['inMemory'],
         note: 'local API; the transport plays no part'
+    },
+    'typescript:skills:extension:one-per-server': {
+        source: 'sdk',
+        behavior:
+            'A server takes one skills extension: passing two, or the same one twice, in extensions fails construction; a server with one serves its catalog.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'typescript:skills:extension:wrapped': {
+        source: 'sdk',
+        behavior:
+            "An extension that reuses the skills extension's id and calls its setup is advertised as the skills extension alone; its middleware wraps the skills methods, and a resource template it registers first matches ahead of the skills template."
     },
     'typescript:skills:catalog:reload-notifies': {
         source: 'sdk',
         behavior:
-            "SkillCatalog.reload() that adds or removes a skill, or changes a skill's description, reports listChanged: true and sends notifications/resources/list_changed through every connected server it is attached to; a reload that changes only file content reports listChanged: false and sends nothing.",
+            "SkillCatalog.reload() that adds or removes a skill, or changes a skill's description, reports listChanged: true and sends notifications/resources/list_changed through every connected server it is set up on; a reload that changes only file content reports listChanged: false and sends nothing.",
         transports: STATEFUL_TRANSPORTS,
         removedInSpecVersion: '2026-07-28',
         supersededBy: 'typescript:skills:catalog:reload-listen',
@@ -3672,6 +3740,260 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['entryModern'],
         supersedes: ['typescript:skills:catalog:reload-notifies'],
         note: 'Hosted by the test body via createMcpHandler so it can publish via handler.notify, as resources:listen:list-changed is.'
+    },
+
+    // Events extension (SEP-3415): served only on 2026-07-28.
+
+    'events:capability:declared': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#capability-negotiation`,
+        behavior:
+            "A server that offers Events declares extensions['io.modelcontextprotocol/events'] with a settings object; an absent or false listChanged means no list-change notifications."
+    },
+    'typescript:events:capability:empty': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior: "This SDK's server declares the Events capability as {}."
+    },
+    'events:fallback:method-not-found': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#capability-negotiation`,
+        behavior: 'A server without the extension answers events/* with -32601.'
+    },
+    'events:list:descriptors': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#listing-available-events`,
+        behavior: 'events/list returns name, description, delivery, inputSchema, payloadSchema and _meta per event type.'
+    },
+    'events:list:delivery': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#delivery-modes`,
+        behavior: 'delivery is a non-empty subset of poll, push, webhook.'
+    },
+    'typescript:events:delivery:inferred': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior:
+            'delivery is computed from the configuration: poll and push unless the definition turns them off, webhook only when webhook delivery is configured and the definition does not turn it off; a definition that turns off every mode the server offers throws TypeError.'
+    },
+    'events:poll:bootstrap': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#poll-based-delivery`,
+        behavior: 'A poll with cursor: null returns no events and a fresh cursor.'
+    },
+    'events:poll:replay': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#poll-based-delivery`,
+        behavior: 'A poll with a cursor returns the events after it with hasMore and nextPollMs.'
+    },
+    'events:poll:has-more': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#poll-based-delivery`,
+        behavior: 'maxEvents caps a batch, sets hasMore and an intermediate cursor.'
+    },
+    'events:poll:truncated': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#cursor-lifecycle`,
+        behavior: 'A cursor past retention yields truncated: true and a fresh cursor, never an error.'
+    },
+    'events:poll:errors': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#error-handling`,
+        behavior: 'Unknown name -32023, bad arguments -32602, mode not offered -32026.'
+    },
+    'events:cursor:absent-is-null': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#cursor-lifecycle`,
+        behavior: 'An absent cursor is treated like null in requests and results.'
+    },
+    'events:cursor:max-age': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#cursor-lifecycle`,
+        behavior:
+            'With maxAgeMs, replay starts at the later of the cursor and now − maxAgeMs, with truncated: true when that floor passes the cursor; with cursor: null it is ignored.'
+    },
+    'typescript:events:emit-only:no-replay': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#cursor-lifecycle`,
+        behavior:
+            'An emit-only type registered with replay: false answers cursor: null and truncated: false to poll, push and webhook subscribers, and replays nothing for a cursor.'
+    },
+    'events:push:active-first': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#event-delivery`,
+        behavior: 'notifications/events/active is the first message on a stream, with the request id in _meta.'
+    },
+    'events:push:heartbeat-grant': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#lifecycle`,
+        behavior: 'The server grants heartbeatMs on every active and heartbeats within it.'
+    },
+    'events:push:delivery': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#event-delivery`,
+        behavior: 'Events arrive as notifications/events/event with a cursor.'
+    },
+    'events:push:terminated': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#subscription-termination`,
+        behavior: 'A server-ended stream sends notifications/events/terminated with the nested error.'
+    },
+    'events:push:cancel': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#lifecycle`,
+        behavior: 'Aborting the stream stops delivery and releases the subscription.'
+    },
+    'events:webhook:auth-required': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#subscription-identity`,
+        behavior: 'events/subscribe without a principal answers -32024.'
+    },
+    'events:webhook:https-required': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-security`,
+        behavior: 'A non-https callback answers -32602.'
+    },
+    'events:webhook:secret-format': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#subscribing-eventssubscribe`,
+        behavior: 'A secret that is not whsec_ + 24–64 bytes answers -32602.'
+    },
+    'events:webhook:identity': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#subscription-identity`,
+        behavior: 'The id is stable for (principal, url, name, arguments) across refreshes.'
+    },
+    'events:webhook:ttl': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#subscription-ttl`,
+        behavior:
+            "refreshBefore is at most the suggestion, except when clamped up to the server's floor, and at most the server cap; a server that does not grant no-expiry answers ttlMs: null with a finite refreshBefore."
+    },
+    'typescript:events:webhook:no-expiry-refused': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior: "This SDK's server never grants no-expiry: a ttlMs: null subscribe gets a finite refreshBefore within the cap."
+    },
+    'events:webhook:refresh': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#subscription-identity`,
+        behavior: 'A refresh resets the TTL and rotates the secret with dual signing.'
+    },
+    'events:webhook:unsubscribe': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#unsubscribing-eventsunsubscribe`,
+        behavior: 'Unsubscribe removes the subscription; an unknown key answers -32023.'
+    },
+    'events:webhook:verification': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-security`,
+        behavior: 'Delivery starts only after the endpoint echoes the challenge.'
+    },
+    'events:webhook:signature': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-security`,
+        behavior: 'Deliveries carry Standard Webhooks headers and X-MCP-Subscription-Id, signed over the raw body.'
+    },
+    'events:webhook:webhook-id': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-security`,
+        behavior: 'webhook-id is per message, reused on retries, and not the eventId.'
+    },
+    'events:webhook:final-statuses': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-event-delivery`,
+        behavior: '410 and 413 are not retried.'
+    },
+    'typescript:events:webhook:retry-schedule': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-event-delivery`,
+        behavior:
+            'A webhook POST that fails is attempted again after each wait in webhookRetryDelaysMs, under the same webhook-id, then abandoned.'
+    },
+    'typescript:events:webhook:settled': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-event-delivery`,
+        behavior: 'After await emit() and await events.settled(), every webhook POST the emit started has been answered.'
+    },
+    'typescript:events:webhook:redelivery': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-event-delivery`,
+        behavior:
+            'A webhook POST handed to webhookRetryQueue and passed to redeliver() reaches the receiver again under the same webhook-id.'
+    },
+    'events:webhook:terminated': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#subscription-termination`,
+        behavior: 'A server-ended webhook subscription receives a signed terminated body.'
+    },
+    'events:mcp-name': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#streamable-http-routing-headers`,
+        behavior: 'events/* requests that name an event carry Mcp-Name set to the event name; events/list carries none.'
+    },
+    'events:mcp-param': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#custom-headers-from-subscription-arguments`,
+        behavior: 'Annotated arguments are mirrored into Mcp-Param-*; a mismatch answers 400 / -32020.'
+    },
+    'events:client:gating': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#capability-negotiation`,
+        behavior: 'The client refuses events/* when the server did not declare the extension.'
+    },
+    'events:client:mode-selection': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#delivery-mode-selection`,
+        behavior: 'The client prefers webhook, then push, then poll among the modes it can use.'
+    },
+    'events:client:dedupe': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#event-occurrences`,
+        behavior: 'The client delivers each eventId once per subscription.'
+    },
+    'typescript:events:extensions:rules': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior:
+            "Two Events extensions in one server's extensions fail its construction; one EventsExtension serves every server constructed with it; an EventsClientExtension serves one client, and a second client constructed with it fails."
+    },
+    'typescript:events:definition:kinds': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior: 'registerEvent takes check or emitOnly: true, never both.'
+    },
+    'typescript:events:errors': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior: 'Events errors surface as EventsError with kind; no compatible mode is NoCompatibleDeliveryModeError.'
+    },
+    'typescript:events:store:replicas': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior: 'Two servers sharing a WebhookSubscriptionStore serve one subscription.'
+    },
+    'typescript:events:store:restart': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior:
+            "A server rebuilt over the same WebhookSubscriptionStore keeps delivering an emit-only type to a stored subscription, without a resubscribe or a new verification; a check type resumes at the subscription's next refresh, from the cursor the client supplies."
+    },
+    'typescript:events:trusted-origins': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior: 'trustedOrigins admits http: only for exact listed origins.'
+    },
+    'typescript:events:experimental:subpaths': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior:
+            'The experimental Events API is exported only from the ext/events subpaths (and server/ext/events/node); the @modelcontextprotocol/server and @modelcontextprotocol/client roots export none of it.'
+    },
+    'typescript:events:webhook:verify-request': {
+        ...EVENTS_CELLS,
+        source: `${EVENTS_SPEC}#webhook-security`,
+        behavior:
+            "verifyWebhookRequest() answers a server's verification challenge with a pending secret and verifies the signed event that follows."
     }
 } satisfies Record<string, Requirement>;
 

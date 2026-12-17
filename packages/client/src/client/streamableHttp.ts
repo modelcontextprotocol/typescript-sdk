@@ -742,7 +742,9 @@ export class StreamableHTTPClientTransport implements Transport {
             if (this._abortController?.signal.aborted || options.requestSignal?.aborted) return;
             this._startOrAuthSse(options).catch(error => {
                 if (this._abortController?.signal.aborted || options.requestSignal?.aborted) return;
-                this.onerror?.(new Error(`Failed to reconnect SSE stream: ${error instanceof Error ? error.message : String(error)}`));
+                this.onerror?.(
+                    new Error(`Failed to reconnect SSE stream: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+                );
                 try {
                     this._scheduleReconnection(options, attemptCount + 1);
                 } catch (scheduleError) {
@@ -868,7 +870,7 @@ export class StreamableHTTPClientTransport implements Transport {
                     return;
                 }
                 // Handle stream errors - likely a network disconnect
-                this.onerror?.(new Error(`SSE stream disconnected: ${error}`));
+                this.onerror?.(new Error(`SSE stream disconnected: ${error}`, { cause: error }));
 
                 // Attempt to reconnect if the stream disconnects unexpectedly and we aren't closing
                 // Reconnect if: already reconnectable (GET stream) OR received a priming event (POST stream with event ID)
@@ -889,7 +891,9 @@ export class StreamableHTTPClientTransport implements Transport {
                             0
                         );
                     } catch (error) {
-                        this.onerror?.(new Error(`Failed to reconnect: ${error instanceof Error ? error.message : String(error)}`));
+                        this.onerror?.(
+                            new Error(`Failed to reconnect: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+                        );
                         onRequestStreamEnd?.();
                     }
                 } else {
