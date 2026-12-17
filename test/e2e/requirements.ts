@@ -3666,6 +3666,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['inMemory'],
         note: 'local API; the transport plays no part'
     },
+    'typescript:skills:extension:wrapped': {
+        source: 'sdk',
+        behavior:
+            "An extension that reuses the skills extension's id and calls its setup is advertised as the skills extension alone; its middleware wraps the skills methods, and a resource template it registers first matches ahead of the skills template."
+    },
     'typescript:skills:catalog:reload-notifies': {
         source: 'sdk',
         behavior:

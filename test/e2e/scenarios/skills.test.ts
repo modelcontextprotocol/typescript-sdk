@@ -9,7 +9,8 @@
 
 import { Client, SdkError, SdkErrorCode, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { SkillsClient, SkillVerificationError } from '@modelcontextprotocol/client/ext/skills';
-import { createMcpHandler, McpServer, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import type { ServerExtension } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer, ProtocolErrorCode, ResourceTemplate } from '@modelcontextprotocol/server';
 import type { Skill, SkillCatalog, SkillCatalogOptions, SkillSource, SkillWarning } from '@modelcontextprotocol/server/ext/skills';
 import { memorySkillFiles, SkillCatalogError, skillEntry, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 import { expect, vi } from 'vitest';
@@ -41,7 +42,7 @@ function catalogOf(files: Record<string, string | Uint8Array>, options?: SkillCa
     return SkillsExtension.load(memorySkillFiles(files), { onWarning: quiet, ...options });
 }
 
-function serving(skills: SkillsExtension): () => McpServer {
+function serving(skills: ServerExtension): () => McpServer {
     return () => new McpServer({ name: 's', version: '0' }, { extensions: [skills] });
 }
 
@@ -925,6 +926,31 @@ verifies('typescript:skills:extension:one-per-server', async ({ transport }: Tes
 
     const { skills } = await new SkillsClient(client).list();
     expect(skills.map(entry => entry.uri)).toEqual(['skill://alpha/SKILL.md']);
+});
+
+verifies('typescript:skills:extension:wrapped', async ({ transport }: TestArgs) => {
+    const catalog = await catalogOf({ 'git-workflow/SKILL.md': GIT_MD, 'notes/SKILL.md': NOTES_MD });
+    const wrapper: ServerExtension = {
+        id: catalog.id,
+        setup(ctx) {
+            ctx.use('skills/list', async (request, requestCtx, next) => {
+                const result = await next(request, requestCtx);
+                return { ...result, skills: (result['skills'] as Skill[]).filter(entry => entry.uri === GIT) };
+            });
+            ctx.mcp.registerResource('reports', new ResourceTemplate('skill://reports/{id}', { list: undefined }), {}, uri => ({
+                contents: [{ uri: uri.href, text: 'app' }]
+            }));
+            return catalog.setup(ctx);
+        }
+    };
+    const client = newClient();
+    await using _ = await wire(transport, serving(wrapper), client, SKILLS_WIRE);
+
+    expect(client.getServerCapabilities()?.extensions).toEqual({ [EXTENSION]: { directoryRead: true } });
+    const { skills } = await new SkillsClient(client).list();
+    expect(skills.map(entry => entry.uri)).toEqual([GIT]);
+    expect(await client.readResource({ uri: GIT })).toMatchObject({ contents: [{ text: GIT_MD }] });
+    expect(await client.readResource({ uri: 'skill://reports/1' })).toMatchObject({ contents: [{ text: 'app' }] });
 });
 
 verifies('typescript:skills:catalog:reload-notifies', async ({ transport }: TestArgs) => {
