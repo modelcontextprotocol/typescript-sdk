@@ -16,6 +16,7 @@ import type { ServerContext, StandardSchemaWithJSON } from '@modelcontextprotoco
 import { scanXMcpHeaderDeclarations } from '@modelcontextprotocol/core-internal';
 import { EventsError } from '@modelcontextprotocol/core-internal/ext/events';
 
+import { markEventsServer } from '../../server/eventsNameHeader';
 import type { ServerExtension, ServerExtensionContext } from '../../server/extension';
 import { markModernOnlyExtension } from '../../server/modernOnlyExtensions';
 import { registerParamHeaderSource } from '../../server/paramHeaderSources';
@@ -350,6 +351,7 @@ export class EventsExtension implements ServerExtension {
                 return next(request, requestCtx);
             });
         }
+        markEventsServer(server);
         markModernOnlyExtension(server, EVENTS_EXTENSION_ID);
         markStreamingMethod(server, EVENTS_STREAM_METHOD);
         registerParamHeaderSource(ctx.mcp, NAMED_EVENT_METHODS, name => this.#registry.get(name)?.inputJson);

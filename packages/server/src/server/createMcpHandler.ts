@@ -62,6 +62,7 @@ import {
     validateStandardRequestHeaders
 } from '@modelcontextprotocol/core-internal';
 
+import { isEventsNameRejection, requiresEventsNameHeader } from './eventsNameHeader';
 import { invoke } from './invoke';
 import { createListenRouter, DEFAULT_MAX_SUBSCRIPTIONS } from './listenRouter';
 import { McpServer } from './mcp';
@@ -778,7 +779,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // `Mcp-Param-*` rung so a request that fails several rungs is
         // answered by the standard-header rung first.
         const stdHeaderRejection = validateStandardRequestHeaders({ httpMethod: request.method, ...standardHeadersOf(request) }, route);
-        if (stdHeaderRejection !== undefined) {
+        if (stdHeaderRejection !== undefined && !isEventsNameRejection(route.message.method, stdHeaderRejection)) {
             reportError(new Error(`Rejected inbound request (${stdHeaderRejection.cell}): ${stdHeaderRejection.message}`));
             return rejectionResponse(stdHeaderRejection, echoableRequestId(route.message));
         }
@@ -821,6 +822,13 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // The checks below read the instance, so async extension setups must have finished.
         await extensionsSettled(server);
         assertNotServing(server);
+
+        // Only an `events/*` `Mcp-Name` rejection gets this far, because it depends on the instance.
+        if (stdHeaderRejection !== undefined && requiresEventsNameHeader(server)) {
+            void product.close().catch(reportError);
+            reportError(new Error(`Rejected inbound request (${stdHeaderRejection.cell}): ${stdHeaderRejection.message}`));
+            return rejectionResponse(stdHeaderRejection, echoableRequestId(route.message));
+        }
 
         // Entry-handled `subscriptions/listen`: the router owns ack-first /
         // per-stream filtering / subscription-id stamping / keepalive /

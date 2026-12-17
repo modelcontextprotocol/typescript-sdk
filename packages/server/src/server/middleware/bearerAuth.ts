@@ -193,7 +193,8 @@ export async function verifyBearerToken(
 // Response.json() can ignore a replaced global Response.
 function errorResponse(error: OAuthError, { status, headers }: { status: number; headers?: Record<string, string> }): Response {
     const body = JSON.stringify(error.toResponseObject());
-    return new Response(body, { status, headers: { 'Content-Type': 'application/json', ...headers } });
+    // @hono/node-server 1.x loses later header edits unless it is given a Headers object.
+    return new Response(body, { status, headers: new Headers({ 'Content-Type': 'application/json', ...headers }) });
 }
 
 /**
