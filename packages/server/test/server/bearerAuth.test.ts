@@ -302,6 +302,17 @@ describe('hardening (review findings)', () => {
 });
 
 describe('with a replaced global Response', () => {
+    it('passes a Headers object to the constructor', () => {
+        const response = vi.fn(class {});
+        vi.stubGlobal('Response', response);
+        try {
+            bearerAuthChallengeResponse(new OAuthError(OAuthErrorCode.InvalidToken, 'x'));
+            expect(response).toHaveBeenCalledWith(expect.any(String), { status: 401, headers: expect.any(Headers) });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it.each([
         [new OAuthError(OAuthErrorCode.InvalidToken, 'x'), 401],
         [new OAuthError(OAuthErrorCode.InsufficientScope, 'x'), 403],

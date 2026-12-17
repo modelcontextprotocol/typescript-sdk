@@ -573,7 +573,13 @@ export class McpServer {
         // `href` is normalized, but resources are stored under their URI as it was registered.
         return (
             this._registeredResources[href] ??
-            Object.entries(this._registeredResources).find(([uri]) => URL.canParse(uri) && new URL(uri).href === href)?.[1]
+            Object.entries(this._registeredResources).find(([uri]) => {
+                try {
+                    return new URL(uri).href === href;
+                } catch {
+                    return false;
+                }
+            })?.[1]
         );
     }
 
