@@ -62,6 +62,7 @@ import {
     DiscoverResultSchema,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
+    isInputRequiredResult,
     isJSONRPCErrorResponse,
     isJSONRPCRequest,
     isModernProtocolVersion,
@@ -2699,7 +2700,8 @@ export class Client extends Protocol<ClientContext> {
 
     /** Throws when `result` does not satisfy the tool's output schema; `validator` is `undefined` for a tool without one. */
     private _assertToolOutput(toolName: string, validator: JsonSchemaValidator<unknown> | undefined, result: CallToolResult): void {
-        if (validator) {
+        // An input_required result is not the tool's output yet; validate the completed retry instead.
+        if (validator && !isInputRequiredResult(result)) {
             // If tool has outputSchema, it MUST return structuredContent (unless it's an error).
             // SEP-2106: presence is `=== undefined`, not falsy — `null`/`0`/`false`/`""` are legal
             // values and are validated below (so a falsy value against an object-typed schema still
