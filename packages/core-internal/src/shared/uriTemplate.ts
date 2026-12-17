@@ -7,6 +7,10 @@ const MAX_VARIABLE_LENGTH = 1_000_000; // 1MB
 const MAX_TEMPLATE_EXPRESSIONS = 10_000;
 const MAX_REGEX_LENGTH = 1_000_000; // 1MB
 
+// RFC 6570 section 2.3: a list with zero members is undefined.
+const isDefined = (value: string | string[] | undefined): value is string | string[] =>
+    value !== undefined && !(Array.isArray(value) && value.length === 0);
+
 export class UriTemplate {
     /**
      * Returns true if the given string contains any URI template expressions.
@@ -88,7 +92,7 @@ export class UriTemplate {
     }
 
     private getOperator(expr: string): string {
-        const operators = ['+', '#', '.', '/', '?', '&'];
+        const operators = ['+', '#', '.', '/', ';', '?', '&'];
         return operators.find(op => expr.startsWith(op)) || '';
     }
 
@@ -122,7 +126,7 @@ export class UriTemplate {
             const pairs = part.names
                 .map(name => {
                     const value = variables[name];
-                    if (value === undefined) return '';
+                    if (!isDefined(value)) return '';
                     const encoded = Array.isArray(value)
                         ? value.map(v => this.encodeValue(v, part.operator)).join(',')
                         : this.encodeValue(value.toString(), part.operator);
@@ -135,14 +139,27 @@ export class UriTemplate {
             return separator + pairs.join('&');
         }
 
+        if (part.operator === ';') {
+            return part.names
+                .map(name => {
+                    const value = variables[name];
+                    if (!isDefined(value)) return '';
+                    const encoded = (Array.isArray(value) ? value : [value]).map(v => this.encodeValue(v, part.operator));
+                    // Exploded, each list member becomes its own parameter.
+                    const values = part.exploded ? encoded : [encoded.join(',')];
+                    return values.map(v => (v ? `;${name}=${v}` : `;${name}`)).join('');
+                })
+                .join('');
+        }
+
         if (part.names.length > 1) {
-            const values = part.names.map(name => variables[name]).filter(v => v !== undefined);
+            const values = part.names.map(name => variables[name]).filter(v => isDefined(v));
             if (values.length === 0) return '';
             return values.map(v => (Array.isArray(v) ? v[0] : v)).join(',');
         }
 
         const value = variables[part.name];
-        if (value === undefined) return '';
+        if (!isDefined(value)) return '';
 
         const values = Array.isArray(value) ? value : [value];
         const encoded = values.map(v => this.encodeValue(v, part.operator));
@@ -227,6 +244,16 @@ export class UriTemplate {
             return patterns;
         }
 
+        if (part.operator === ';') {
+            for (const name of part.names) {
+                patterns.push({
+                    pattern: ';' + this.escapeRegExp(name) + '(?:=([^;/?#]*))?',
+                    name
+                });
+            }
+            return patterns;
+        }
+
         let pattern: string;
         const name = part.name;
 
@@ -286,7 +313,8 @@ export class UriTemplate {
         const result: Variables = {};
         for (const [i, name_] of names.entries()) {
             const { name, exploded } = name_!;
-            const value = match[i + 1]!;
+            // A `;` parameter expanded from an empty string has no `=` group.
+            const value = match[i + 1] ?? '';
             const cleanName = name.replace('*', '');
 
             result[cleanName] = exploded && value.includes(',') ? value.split(',') : value;

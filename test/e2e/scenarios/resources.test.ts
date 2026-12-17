@@ -266,6 +266,26 @@ verifies('typescript:resources:read:template-encoded-literal', async ({ transpor
     }
 });
 
+verifies('typescript:resources:read:template-path-style', async ({ transport }: TestArgs) => {
+    const makeServer = () => {
+        const s = new McpServer({ name: 's', version: '0' });
+        s.registerResource(
+            'doc',
+            new ResourceTemplate('file:///docs/{page}{;lang,version}', { list: undefined }),
+            {},
+            (uri, { page, lang, version }) => ({
+                contents: [{ uri: uri.href, text: `${page} in ${lang}, version ${version}` }]
+            })
+        );
+        return s;
+    };
+    const client = newClient();
+    await using _ = await wire(transport, makeServer, client);
+
+    const result = await client.readResource({ uri: 'file:///docs/intro;lang=en;version=2' });
+    expect(result.contents).toEqual([{ uri: 'file:///docs/intro;lang=en;version=2', text: 'intro in en, version 2' }]);
+});
+
 verifies('resources:list-changed', async ({ transport }: TestArgs) => {
     let server!: McpServer;
     const makeServer = () => {
