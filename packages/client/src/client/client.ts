@@ -87,6 +87,7 @@ import {
     SUPPORTED_MODERN_PROTOCOL_VERSIONS
 } from '@modelcontextprotocol/core-internal';
 
+import { currentEpoch, tokenTrackerOf } from './authEpoch';
 import type { ClientExtension } from './extension';
 import { installClientExtensions } from './extension';
 import { defaultInstrumentation } from './openTelemetry';
@@ -1827,6 +1828,7 @@ export class Client extends Protocol<ClientContext> {
         // when it observes the bump (the result still returns to the caller —
         // it just is not cached).
         const generation = this._cache.captureGeneration(method);
+        const epoch = tokenTrackerOf(this.transport)?.epoch();
         const fetchPage = (cursor: string | undefined): Promise<R> => {
             const params = cursor === undefined ? baseParams && { ...baseParams } : { ...baseParams, cursor };
             return this.request({ method, ...(params && { params }) }, options) as Promise<R>;
@@ -1844,7 +1846,7 @@ export class Client extends Protocol<ClientContext> {
         // while the freshness gate in `_serveFromCache` never serves it.
         // Page-1 carries the result-level `ttlMs`/`cacheScope` (`acc` IS the
         // mutated page-1 object).
-        await this._cache.write(method, acc, generation, this._freshness(acc));
+        await this._cache.write(method, acc, generation, this._freshness(acc), epoch);
         return acc;
     }
 
@@ -1917,7 +1919,10 @@ export class Client extends Protocol<ClientContext> {
         options: CacheableRequestOptions | undefined
     ): Promise<R | undefined> {
         if (options?.cacheMode === 'bypass' || options?.cacheMode === 'refresh') return undefined;
-        const hit = await this._cache.read(method, params).catch(error => void this._reportStoreError(error));
+        const tracker = tokenTrackerOf(this.transport);
+        const hit = await this._cache
+            .read(method, params, tracker && (() => currentEpoch(tracker, options)))
+            .catch(error => void this._reportStoreError(error));
         if (hit !== undefined) {
             // A pre-aborted caller signal must reject the same way it would on
             // the wire path (`Protocol.request()` wraps an already-aborted
@@ -2015,11 +2020,12 @@ export class Client extends Protocol<ClientContext> {
         // `write` skips so the now-stale body is not re-cached. Same guard as
         // the list verbs' `_listAllPages`, keyed by `{method, uri}`.
         const generation = this._cache.captureGeneration('resources/read', params.uri);
+        const epoch = tokenTrackerOf(this.transport)?.epoch();
         const result = await this.request({ method: 'resources/read', params }, options);
         if (options?.cacheMode !== 'bypass') {
             const freshness = this._freshness(result, params.uri);
             if (freshness.expiresAt > this._cache.now()) {
-                await this._cache.write('resources/read', result, generation, freshness);
+                await this._cache.write('resources/read', result, generation, freshness, epoch);
             } else if (options?.cacheMode === 'refresh') {
                 // ttl≤0 → drop any held positive-TTL entry so the next
                 // default-mode read fetches fresh — a `'refresh'` that
