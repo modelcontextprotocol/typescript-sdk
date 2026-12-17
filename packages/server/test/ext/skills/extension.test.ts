@@ -306,6 +306,29 @@ describe('setup', () => {
         expect(mcp.server.getCapabilities().extensions).toEqual({ [skills.id]: {} });
     });
 
+    it('attach keeps its rules while the entry in extensions waits behind an async setup', async () => {
+        const skills = new SkillsExtension({ source: sourceOf() });
+        const mcp = newServer({ id: 'com.example/slow', setup: async () => {} }, skills);
+        skills.attach(mcp);
+        const other = new SkillsExtension({ source: sourceOf({ list: async () => ({ skills: [] }) }) });
+        expect(() => other.attach(mcp)).toThrow(/another skills extension is already attached/);
+        expect(await resultOf(mcp, 'skills/list')).toMatchObject({ skills: [gitWorkflow] });
+    });
+
+    it('lets an app template registered before attach match first, unlike with extensions', async () => {
+        const skills = new SkillsExtension({ source: sourceOf() });
+        const attached = newServer();
+        const listed = newServer(skills);
+        for (const mcp of [attached, listed]) {
+            mcp.registerResource('reports', new ResourceTemplate('skill://reports/{id}', { list: undefined }), {}, uri => ({
+                contents: [{ uri: uri.href, text: 'app' }]
+            }));
+        }
+        skills.attach(attached);
+        expect(await resultOf(attached, 'resources/read', { uri: 'skill://reports/1' })).toMatchObject({ contents: [{ text: 'app' }] });
+        expect(await errorOf(listed, 'resources/read', { uri: 'skill://reports/1' })).toMatchObject({ code: -32_602 });
+    });
+
     it('attach still serves a server whose capabilities option already names the extension', async () => {
         const mcp = new McpServer(
             { name: 'skills-test', version: '1.0.0' },

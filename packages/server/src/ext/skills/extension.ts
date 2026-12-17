@@ -12,6 +12,7 @@ import {
 import type { CacheHint, ListResourcesResult, ReadResourceResult, ServerContext } from '@modelcontextprotocol/core-internal';
 import {
     assertValidCacheHint,
+    extensionStateOf,
     isModernProtocolVersion,
     ProtocolError,
     ProtocolErrorCode,
@@ -26,7 +27,6 @@ import {
 } from '@modelcontextprotocol/core-internal/ext/skills';
 
 import type { ServerExtension, ServerExtensionContext } from '../../server/extension';
-import { attachServerExtension } from '../../server/extension';
 import type { McpServer } from '../../server/mcp';
 import { ResourceTemplate } from '../../server/mcp';
 import type { Server } from '../../server/server';
@@ -67,7 +67,7 @@ const ONE_PER_SERVER =
     'another skills extension is already attached to this server; attach one per server ' +
     '(to serve several folders or sources, combine them behind one SkillFiles adapter or SkillSource)';
 
-// Runs after a successful `setup`, by extension (`SkillCatalog` tracks servers); off the class so no subclass hooks it.
+// Runs after a successful `setup` or `attach`, by extension (`SkillCatalog` tracks servers); off the class so no subclass hooks it.
 const afterSetup = new WeakMap<SkillsExtension, (mcp: McpServer) => void>();
 
 /**
@@ -114,18 +114,19 @@ export class SkillsExtension implements ServerExtension {
     }
 
     /**
-     * Serves these skills on the server being constructed: declares the
-     * capability, then registers the skill resource template and the skills
-     * methods. The server calls this for each entry in `extensions`.
+     * Serves these skills on the server being constructed: registers the skill
+     * resource template and the skills methods, and declares the
+     * capability. The server calls this for each entry in `extensions`.
      *
      * @experimental How an extension is wired to a server may change in a minor release while the extensions SEPs settle.
      */
     setup(ctx: ServerExtensionContext): void {
-        const mcp = ctx.mcp;
+        ctx.capability(this.#serve(ctx.mcp, ctx));
+    }
+
+    #serve(mcp: McpServer, ctx: Pick<ServerExtensionContext, 'setRequestHandler'>): Record<string, boolean> {
         const server = mcp.server;
         const directoryRead = this.#source.readDirectory !== undefined;
-        if (directoryRead) ctx.capability({ directoryRead: true });
-
         const list = this.#source.listResources === undefined ? undefined : (requestCtx: ServerContext) => this.#listResources(requestCtx);
         mcp.registerResource(
             SKILLS_EXTENSION_ID,
@@ -149,6 +150,7 @@ export class SkillsExtension implements ServerExtension {
         this.#attached.add(mcp);
         skillsServers.add(mcp);
         afterSetup.get(this)?.(mcp);
+        return directoryRead ? { directoryRead: true } : {};
     }
 
     /**
@@ -159,19 +161,25 @@ export class SkillsExtension implements ServerExtension {
      * already handles one of the skills methods.
      *
      * @deprecated Pass the extension in `extensions` instead:
-     * `new McpServer(info, { extensions: [skills] })`. `attach` will be
-     * removed in a later minor release.
+     * `new McpServer(info, { extensions: [skills] })`. If you register an
+     * overlapping resource template before `attach`, wrap this extension and
+     * register it before calling `setup`, or its read callback and
+     * `scopeChallenge` stop running. `attach` will be removed in a later minor release.
+     *
+     * @experimental How an extension is wired to a server may change in a minor release while the extensions SEPs settle.
      */
     attach(mcp: McpServer): void {
-        if (this.#attached.has(mcp)) return;
-        if (mcp.isConnected()) throw new Error('attach skills before connecting the server');
         const server = mcp.server;
-        if (skillsServers.has(mcp)) throw new Error(ONE_PER_SERVER);
+        // An entry in `extensions` counts even while its setup waits behind an async one.
+        const listed = extensionStateOf(server)?.extensions.find(({ id }) => id === SKILLS_EXTENSION_ID);
+        if (listed === this || this.#attached.has(mcp)) return;
+        if (mcp.isConnected()) throw new Error('attach skills before connecting the server');
+        if (listed !== undefined || skillsServers.has(mcp)) throw new Error(ONE_PER_SERVER);
         // Check before changing anything, so a refused attach leaves the server as it was.
         server.assertCanSetRequestHandler(SKILLS_LIST_METHOD);
         server.assertCanSetRequestHandler(SKILLS_GET_METHOD);
         if (this.#source.readDirectory !== undefined) server.assertCanSetRequestHandler(RESOURCES_DIRECTORY_READ_METHOD);
-        attachServerExtension(mcp, this);
+        server.registerCapabilities({ extensions: { [SKILLS_EXTENSION_ID]: this.#serve(mcp, server) } });
     }
 
     #cacheFields(server: Server): { ttlMs?: number; cacheScope?: 'public' | 'private' } {
