@@ -492,6 +492,10 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
         }
 
         const primingEventId = await this._eventStore.storeEvent(streamId, {} as JSONRPCMessage);
+        if (this._closed) {
+            // close() has already closed the controller, so enqueue() would throw.
+            return;
+        }
 
         let primingEvent = `id: ${primingEventId}\ndata: \n\n`;
         if (this._retryInterval !== undefined) {
@@ -900,6 +904,9 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
                 this.onerror?.(error as Error);
                 return this.createJsonErrorResponse(500, -32_603, 'Internal server error');
             }
+            if (this._closed) {
+                return this.createJsonErrorResponse(404, -32_001, 'Session not found');
+            }
             if (scopeChallengeResponse) {
                 return scopeChallengeResponse;
             }
@@ -1006,6 +1013,9 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
 
             // Write priming event if event store is configured (after mapping is set up)
             await this.writePrimingEvent(streamController!, encoder, streamId, clientProtocolVersion);
+            if (this._closed) {
+                return this.createJsonErrorResponse(404, -32_001, 'Session not found');
+            }
 
             // handle each message
             for (const message of messages) {
