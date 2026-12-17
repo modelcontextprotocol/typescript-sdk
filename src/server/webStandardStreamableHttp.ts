@@ -268,7 +268,7 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
     constructor(options: WebStandardStreamableHTTPServerTransportOptions = {}) {
         this.sessionIdGenerator = options.sessionIdGenerator;
         this._enableJsonResponse = options.enableJsonResponse ?? false;
-        this._eventStore = options.eventStore && sessionEventStore(options.eventStore, () => this.sessionId);
+        this._eventStore = options.eventStore ? sessionEventStore(options.eventStore, () => this.sessionId) : undefined;
         this._onsessioninitialized = options.onsessioninitialized;
         this._onsessionclosed = options.onsessionclosed;
         this._allowedHosts = options.allowedHosts;
