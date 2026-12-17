@@ -147,7 +147,9 @@ export class TasksClientExtension implements ClientExtension {
             const result = CallToolResultSchema.safeParse(task.result);
             if (!result.success)
                 throw new SdkError(SdkErrorCode.InvalidResult, `Task "${taskId}" completed with a result that is not a tool result`);
-            check(result.data);
+            // A completed task's result is the tool's output, whatever `resultType` it carries.
+            const { content, structuredContent, isError } = result.data;
+            check({ content, structuredContent, isError });
         }
         if (TERMINAL.has(task.status)) this.#outputChecks.delete(taskId);
         return task;

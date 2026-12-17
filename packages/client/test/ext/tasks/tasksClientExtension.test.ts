@@ -204,6 +204,15 @@ describe('TasksClientExtension', () => {
         await client.close();
     });
 
+    it('checks the final result of a task even when it carries resultType input_required', async () => {
+        const { client, tasks } = await scriptedServer([
+            { status: 'completed', result: { resultType: 'input_required', content: [], structuredContent: { n: 'one' } } }
+        ]);
+        await tasks.callTool({ name: 'slow', arguments: {} }, { toolDefinition: counted('slow') });
+        await expect(tasks.waitFor('t-1')).rejects.toThrow(/output schema/);
+        await client.close();
+    });
+
     it('checks the final result of a task it started against the tool outputSchema', async () => {
         const bad = await scriptedServer([{ status: 'completed', result: { content: [], structuredContent: { n: 'one' } } }]);
         const started = await bad.tasks.callTool({ name: 'slow', arguments: {} }, { toolDefinition: counted('slow') });
