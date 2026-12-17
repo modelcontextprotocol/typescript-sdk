@@ -272,7 +272,7 @@ export type OutgoingRequestMiddleware<M extends RequestMethod> = (
     next: (request: RequestTypeMap[M], call: RequestOptions) => Promise<ResultTypeMap[M]>
 ) => ResultTypeMap[M] | Promise<ResultTypeMap[M]>;
 
-/** Keys the option that derives headers from the params as middleware left them; package-internal. */
+// Keys the option that derives headers from the params as middleware left them; package-internal.
 export const PARAM_HEADERS = Symbol('paramHeaders');
 export type MirroredRequestOptions = RequestOptions & { [PARAM_HEADERS]?: (params: Request['params']) => Record<string, string> };
 
@@ -1508,7 +1508,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         return this._requestThroughMiddleware(codec, request, resultSchema, options);
     }
 
-    /** The request funnel with outgoing middleware around it; multi-round-trip retries re-enter below this. */
+    // The request funnel with outgoing middleware around it; multi-round-trip retries re-enter below this.
     private _requestThroughMiddleware<T extends StandardSchemaV1>(
         codec: WireCodec,
         request: Request,
@@ -2217,7 +2217,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
     /** Throws when middleware on `method` could never run on this side; `Client` and `Server` check. */
     protected assertMiddlewareMethod(_method: string): void {}
 
-    /** Whether middleware on `method` wraps the request this side receives or the one it sends. */
+    // Whether middleware on `method` wraps the request this side receives or the one it sends.
     protected _middlewareDirection(_method: string): 'incoming' | 'outgoing' {
         return 'incoming';
     }

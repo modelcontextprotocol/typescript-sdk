@@ -1,6 +1,7 @@
 ---
 shape: how-to
 ---
+
 # Cache responses
 
 Caching is one feature with two halves: the server marks a result with a freshness hint, and the client's **response cache** serves it locally while it stays fresh.
@@ -56,7 +57,7 @@ A server cannot pin an entry forever: the client caps any `ttlMs` at 24 hours (`
 
 ## Bring your own store
 
-`responseCacheStore` swaps the backing store; the default is a fresh `InMemoryResponseCacheStore` per client, holding at most 512 `resources/read` entries.
+`responseCacheStore` swaps the backing store; the default is a fresh `InMemoryResponseCacheStore` per client, holding at most 512 `resources/read` entries. A method wrapped by [client middleware](../advanced/extensions.md#wrap-the-requests-a-client-sends) is cached in that client's own memory instead of the store.
 
 ```ts source="../../examples/guides/clients/caching.examples.ts#responseCacheStore_shared"
 const store = new InMemoryResponseCacheStore({ maxEntries: 2048 });

@@ -167,6 +167,14 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['entryModern'],
         note: 'Mcp-Param-* headers exist on 2026-07-28 over HTTP only'
     },
+    'typescript:extensions:middleware:outgoing:shared-cache': {
+        source: 'sdk',
+        behavior:
+            'A client with middleware on a cacheable method caches its results for itself, and neither writes them to nor reads them from a shared store.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'cache hints exist on 2026-07-28 only'
+    },
     'extensions:setup:async-failure-fails-connect': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior: "When an extension's async setup rejects, connect rejects with that error.",

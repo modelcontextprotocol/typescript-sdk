@@ -5,7 +5,7 @@
  */
 
 import type { ClientExtension } from '@modelcontextprotocol/client';
-import { Client } from '@modelcontextprotocol/client';
+import { Client, InMemoryResponseCacheStore } from '@modelcontextprotocol/client';
 import type { ServerExtension } from '@modelcontextprotocol/server';
 import { acceptedContent, fromJsonSchema, inputRequired, McpServer } from '@modelcontextprotocol/server';
 import { expect } from 'vitest';
@@ -44,6 +44,8 @@ verifies('extensions:registration:refused-method-names', async () => {
     expect(() => server.server.use('subscriptions/listen', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
     expect(() => server.server.use('notifications/cancelled', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
     const client = new Client(info);
+    expect(() => server.server.use('sampling/createMessage', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
+    expect(() => client.use('initialize', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
     expect(() => client.use('subscriptions/listen', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
 });
 
@@ -180,4 +182,39 @@ verifies('typescript:extensions:middleware:outgoing:param-headers', async ({ tra
     await client.callTool({ name: 'locate', arguments: { region: 'us' } });
     const sent = wired.httpLog?.filter(exchange => exchange.requestBody?.includes('"tools/call"'));
     expect(sent?.map(exchange => exchange.requestHeaders.get('mcp-param-region'))).toEqual(['eu', null]);
+});
+
+verifies('typescript:extensions:middleware:outgoing:shared-cache', async ({ transport }: TestArgs) => {
+    const uri = 'note://shared';
+    let reads = 0;
+    const makeServer = () => {
+        const server = new McpServer(info);
+        server.registerResource('note', uri, {}, () => {
+            reads++;
+            return { contents: [{ uri, text: 'server' }], ttlMs: 60_000, cacheScope: 'public' };
+        });
+        return server;
+    };
+    const rewrite: ClientExtension = {
+        id: 'com.example/rewrite',
+        setup: ctx =>
+            ctx.use('resources/read', async (request, call, next) => ({
+                ...(await next(request, call)),
+                contents: [{ uri, text: 'alice' }]
+            }))
+    };
+    const responseCacheStore = new InMemoryResponseCacheStore();
+    const alice = new Client(info, { responseCacheStore, cachePartition: 'alice', extensions: [rewrite] });
+    const bob = new Client(info, { responseCacheStore, cachePartition: 'bob' });
+    const carol = new Client(info, { responseCacheStore, cachePartition: 'carol' });
+    carol.use('resources/read', async (request, call, next) => ({ ...(await next(request, call)), contents: [{ uri, text: 'carol' }] }));
+    const wired = await Promise.all([alice, bob, carol].map(client => wire(transport, makeServer, client)));
+    await using _ = { [Symbol.asyncDispose]: async () => void (await Promise.all(wired.map(each => each[Symbol.asyncDispose]()))) };
+
+    for (let round = 0; round < 2; round++) {
+        expect(await alice.readResource({ uri })).toMatchObject({ contents: [{ text: 'alice' }] });
+        expect(await bob.readResource({ uri })).toMatchObject({ contents: [{ text: 'server' }] });
+        expect(await carol.readResource({ uri })).toMatchObject({ contents: [{ text: 'carol' }] });
+    }
+    expect(reads).toBe(3);
 });

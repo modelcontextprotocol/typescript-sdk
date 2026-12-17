@@ -143,6 +143,7 @@ function contextFor(client: Client, id: string, installed: ReadonlySet<string>):
         },
         use(method: string, middleware: unknown) {
             useAsExtension(client, method, middleware as RequestMiddleware<ClientContext>);
+            client['_cache'].keepLocal(method);
         },
         setRequestHandler(name, schemas, handler) {
             setExtensionRequestHandler(client, id, name, schemas, handler);

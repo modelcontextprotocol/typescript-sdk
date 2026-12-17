@@ -1626,7 +1626,9 @@ export class Client extends Protocol<ClientContext> {
         middleware: RequestMiddleware<ClientContext>
     ): () => void;
     override use(method: string, middleware: unknown): () => void {
-        return super.use(method, middleware as RequestMiddleware<ClientContext>);
+        const remove = super.use(method, middleware as RequestMiddleware<ClientContext>);
+        this._cache.keepLocal(method);
+        return remove;
     }
 
     protected override _middlewareDirection(method: string): 'incoming' | 'outgoing' {
