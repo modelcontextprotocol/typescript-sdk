@@ -5,6 +5,7 @@ export default defineConfig({
     entry: [
         'src/index.ts',
         'src/stdio.ts',
+        'src/ext/tasks/index.ts',
         'src/shimsNode.ts',
         'src/shimsWorkerd.ts',
         'src/shimsBrowser.ts',
@@ -32,6 +33,7 @@ export default defineConfig({
                 'fast-uri': ['../core-internal/src/validators/fastUriShim.d.ts'],
                 '@modelcontextprotocol/core/ext/skills': ['../core/src/ext/skills/index.ts'],
                 '@modelcontextprotocol/core/ext/events': ['../core/src/ext/events/index.ts'],
+                '@modelcontextprotocol/core/ext/tasks': ['../core/src/ext/tasks/index.ts'],
                 '@modelcontextprotocol/core-internal': ['../core-internal/src/index.ts'],
                 '@modelcontextprotocol/core-internal/public': ['../core-internal/src/exports/public/index.ts'],
                 '@modelcontextprotocol/core-internal/ext/skills': ['../core-internal/src/ext/skills/index.ts'],
@@ -49,6 +51,7 @@ export default defineConfig({
         '@modelcontextprotocol/server/_shims',
         '@modelcontextprotocol/core/internal',
         '@modelcontextprotocol/core/ext/skills',
-        '@modelcontextprotocol/core/ext/events'
+        '@modelcontextprotocol/core/ext/events',
+        '@modelcontextprotocol/core/ext/tasks'
     ]
 });

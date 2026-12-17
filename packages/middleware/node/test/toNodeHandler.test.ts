@@ -10,11 +10,12 @@
  */
 import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/core-internal';
 import type { McpRequestContext } from '@modelcontextprotocol/server';
-import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { listenOnRandomPort } from '@modelcontextprotocol/test-helpers';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as z from 'zod/v4';
@@ -243,6 +244,68 @@ describe('toNodeHandler', () => {
         await expect(
             Promise.race([served, new Promise((_, reject) => setTimeout(() => reject(new Error('parked')), 500))])
         ).resolves.toBeUndefined();
+    });
+
+    it('lets a session reopen its GET stream right after the socket drops', async () => {
+        const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: () => 'session' });
+        await new McpServer({ name: 'sessionful', version: '1.0.0' }).connect(transport);
+        const getStatuses: number[] = [];
+        const node = toNodeHandler({
+            fetch: async request => {
+                const response = await transport.handleRequest(request);
+                if (request.method === 'GET') getStatuses.push(response.status);
+                return response;
+            }
+        });
+        const dropped = vi.fn();
+        const server = createServer((req, res) => {
+            if (req.method === 'GET') res.on('close', dropped);
+            void node(req, res);
+        });
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+        const openStream = () => void fetch(url, { headers: { accept: 'text/event-stream', 'mcp-session-id': 'session' } }).catch(() => {});
+
+        try {
+            const params = { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'client', version: '1.0.0' } };
+            const initialized = await fetch(url, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params })
+            });
+            await initialized.text();
+            openStream();
+            await vi.waitFor(() => expect(getStatuses).toEqual([200]));
+
+            server.closeAllConnections();
+            await vi.waitFor(() => expect(dropped).toHaveBeenCalled());
+            openStream();
+
+            await vi.waitFor(() => expect(getStatuses).toEqual([200, 200]));
+        } finally {
+            await transport.close();
+            server.closeAllConnections();
+            server.close();
+        }
+    });
+
+    it('does not close a stateless server before its handler has sent anything when the client left early', async () => {
+        const outcome = vi.fn();
+        const handler = createMcpHandler(() => {
+            const server = new McpServer({ name: 'stateless', version: '1.0.0' }, { capabilities: { logging: {} } });
+            server.registerTool('work', {}, async ctx => {
+                await new Promise(resolve => setTimeout(resolve, 10));
+                await ctx.mcpReq.log('info', 'working').then(() => outcome('sent'), outcome);
+                return { content: [] };
+            });
+            return server;
+        });
+
+        const { req, res } = nodeRequestResponse({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'work' } });
+        res.destroyed = true;
+        await toNodeHandler(handler)(req, res);
+
+        await vi.waitFor(() => expect(outcome).toHaveBeenCalledExactlyOnceWith('sent'));
     });
 
     it('does not park on backpressure when the response was already destroyed before the adapter listened', async () => {

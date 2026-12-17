@@ -12,6 +12,9 @@ import type { Requirement } from './types';
 /** Transports with a persistent server instance / standalone notification stream. */
 const STATEFUL_TRANSPORTS = ['inMemory', 'stdio', 'streamableHttp', 'sse'] as const;
 
+/** The Tasks extension specification (SEP-2663). */
+const TASKS_SPEC = 'https://github.com/modelcontextprotocol/ext-tasks/blob/main/specification/draft/tasks.md';
+
 /** The stable Skills extension page (SEP-2640) at the commit the SDK implements; entries append `L<line>`. */
 const SKILLS_SPEC =
     'https://github.com/modelcontextprotocol/ext-skills/blob/c1aa87e4c381c82b99aa37471d0eae4ab50f9985/specification/stable/skills.mdx?plain=1#';
@@ -28,6 +31,93 @@ const EVENTS_CELLS = {
 } as const;
 
 export const REQUIREMENTS: Record<string, Requirement> = {
+    // Tasks extension (io.modelcontextprotocol/tasks)
+    'tasks:create:handle-then-completed': {
+        source: TASKS_SPEC,
+        behavior:
+            'A server with the Tasks extension advertises it; a tool answers tools/call with a task handle (resultType "task", status working, ttlMs, pollIntervalMs), and tasks/get then reports the status message and, once completed, the result inline.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'tasks:input-required:update-resumes': {
+        source: TASKS_SPEC,
+        behavior:
+            'A task that needs input reports input_required with its inputRequests on tasks/get; tasks/update with the answers resumes it. An answer that is not a valid result for the request it answers is refused with -32602 and changes nothing.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'tasks:failed:error-inlined': {
+        source: TASKS_SPEC,
+        behavior: 'A failed task reports status failed with its error inline on tasks/get.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'tasks:cancel:cooperative': {
+        source: TASKS_SPEC,
+        behavior:
+            'tasks/cancel is acknowledged, the task reports cancelled and stays cancelled when the work settles afterwards; cancelling again is acknowledged.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'tasks:errors:unknown-task': {
+        source: TASKS_SPEC,
+        behavior: 'tasks/get, tasks/update and tasks/cancel answer -32602 for a task id the server does not know.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'tasks:capability:undeclared-refused': {
+        source: TASKS_SPEC,
+        behavior:
+            'A request that did not declare the Tasks extension is refused with -32021: on tasks/get, and on tools/call for a tool that answers with a task handle, whose task is cancelled.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'typescript:tasks:input-request:needs-declared-capability': {
+        source: 'sdk',
+        behavior:
+            'InMemoryTaskStore refuses an input request that needs a client capability the creating request did not declare: requireInput rejects, as the in-band input_required gate does with -32021.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'typescript:tasks:tool-with-output-schema': {
+        source: 'sdk',
+        behavior:
+            'A tool that declares an outputSchema can answer with a task handle: the handle is not validated as the tool output, and the completed task carries the structured result. The client that started the task checks that result against the outputSchema, and rejects one that does not match.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'typescript:tasks:call-tool:param-headers': {
+        source: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http',
+        behavior:
+            'TasksClientExtension.callTool mirrors a tool argument declared with x-mcp-header into its Mcp-Param-{Name} HTTP header, as client.callTool does, so a task tool with such an argument is served over Streamable HTTP; a cold tool cache recovers with one refresh and retry.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The header exists on 2026-07-28 Streamable HTTP only; read from the HTTP log of the modern entry.'
+    },
+    'typescript:tasks:with-skills': {
+        source: 'sdk',
+        behavior:
+            'The Skills and Tasks extensions serve side by side on one server and one client: both capabilities are advertised, skills list, and a tool answers with a task that completes.',
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
+    'typescript:tasks:legacy-era:not-served': {
+        source: 'sdk',
+        behavior:
+            'On a 2025-11-25 connection the Tasks extension is not served: tasks/get and tasks/update answer -32601, and a tool that answers with a task handle fails with a tool error saying so.',
+        transports: ['inMemory'],
+        removedInSpecVersion: '2026-07-28',
+        note: 'The extension needs the 2026-07-28 per-request envelope; one legacy transport is enough to show the refusal.'
+    },
     // Extensions (SEP-3371 SDK extension points)
     'extensions:registration:duplicate-id': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
@@ -284,23 +374,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'protocol:progress:callback': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress#progress-flow',
         behavior:
-            "Progress notifications emitted by a handler during a request are delivered to the caller's progress callback, in order, with their progress, total, and message.",
-        knownFailures: [
-            {
-                transport: 'sse',
-                note: "Real-socket SSE delivers a handler's progress notifications and its response in one batch; the response is processed first, so the progress notifications never reach the caller's progress callback."
-            }
-        ]
+            "Progress notifications emitted by a handler during a request are delivered to the caller's progress callback, in order, with their progress, total, and message."
     },
     'typescript:protocol:progress:token-injected': {
         source: 'sdk',
-        behavior: 'Passing onprogress causes a progressToken to be injected into request _meta, preserving existing _meta fields.',
-        knownFailures: [
-            {
-                transport: 'sse',
-                note: "Real-socket SSE delivers a handler's progress notifications and its response in one batch; the response is processed first, so the progress notifications never reach the caller's progress callback."
-            }
-        ]
+        behavior: 'Passing onprogress causes a progressToken to be injected into request _meta, preserving existing _meta fields.'
     },
     'protocol:progress:token-unique': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress#progress-flow',
@@ -316,13 +394,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     },
     'protocol:timeout:reset-on-progress': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#timeouts',
-        behavior: "When configured to do so, each progress notification resets the request's read timeout.",
-        knownFailures: [
-            {
-                transport: 'sse',
-                note: 'Same real-socket SSE batching race as protocol:progress:callback: the progress notifications are dropped before they can reset the timeout, so the request times out.'
-            }
-        ]
+        behavior: "When configured to do so, each progress notification resets the request's read timeout."
     },
     'protocol:timeout:sends-cancellation': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#timeouts',
@@ -461,13 +533,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     },
     'tools:call:progress': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress#progress-flow',
-        behavior: "Progress notifications emitted by a tool handler reach the caller's progress callback before the tool result returns.",
-        knownFailures: [
-            {
-                transport: 'sse',
-                note: "Real-socket SSE delivers a handler's progress notifications and its response in one batch; the response is processed first, so the progress notifications never reach the caller's progress callback."
-            }
-        ]
+        behavior: "Progress notifications emitted by a tool handler reach the caller's progress callback before the tool result returns."
     },
     'tools:call:sampling-roundtrip': {
         transports: STATEFUL_TRANSPORTS,
@@ -1080,13 +1146,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'logging:set-level:invalid-level': {
         entryExclusions: [{ arm: 'entryModern', reason: 'method-not-in-modern-registry' }],
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging#error-handling',
-        behavior: 'logging/setLevel with an invalid level value returns JSON-RPC error -32602 (Invalid params).',
-        knownFailures: [
-            {
-                test: 'mcpserver',
-                note: 'Protocol wraps schema-parse failures as -32603 (InternalError), not -32602 (InvalidParams) as required by JSON-RPC 2.0.'
-            }
-        ]
+        behavior: 'logging/setLevel with an invalid level value returns JSON-RPC error -32602 (Invalid params).'
     },
     'logging:out-of-band:basic': {
         transports: STATEFUL_TRANSPORTS,
@@ -3264,6 +3324,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         addedInSpecVersion: '2026-07-28',
         transports: ['entryModern'],
         note: 'Runs on the entryModern arm; the input_required wire shape, the fresh request id, and the byte-exact requestState echo are asserted on the arm-recorded HTTP exchanges.'
+    },
+    'typescript:mrtr:input-responses:proto-key': {
+        source: 'sdk',
+        behavior: 'The response to an input request keyed __proto__ reaches the handler under that key, like any other key.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Runs on the entryModern arm, where the client sends inputResponses on the retried request.'
     },
     'typescript:mrtr:push-api:loud-fail-2026': {
         source: 'https://modelcontextprotocol.io/specification/draft/basic/patterns/mrtr',

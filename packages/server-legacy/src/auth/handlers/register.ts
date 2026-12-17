@@ -59,7 +59,7 @@ export function clientRegistrationHandler({
     router.use(cors());
 
     router.use(allowedMethods(['POST']));
-    router.use(express.json());
+    router.use(express.json({ inflate: false }));
 
     // Apply rate limiting unless explicitly disabled - stricter limits for registration
     if (rateLimitConfig !== false) {
