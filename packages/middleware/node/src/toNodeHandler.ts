@@ -146,9 +146,10 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
             abort.abort();
         }
 
+        let request: Request | undefined;
         let response: Response;
         try {
-            const request = await toWebRequest(req, parsedBody, { signal: abort.signal, maxRequestBodySize });
+            request = await toWebRequest(req, parsedBody, { signal: abort.signal, maxRequestBodySize });
             response = await handler.fetch(request, {
                 ...(req.auth !== undefined && { authInfo: req.auth }),
                 ...(parsedBody !== undefined && { parsedBody })
@@ -162,6 +163,9 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
                     { jsonrpc: '2.0', error: { code: -32_000, message: error.message }, id: null },
                     { status: 413, headers: { connection: 'close' } }
                 );
+            } else if (request === undefined && abort.signal.aborted) {
+                // The client disconnected before its body was read, which is not a server failure.
+                response = new Response(null, { status: 499 });
             } else {
                 try {
                     opts?.onerror?.(error instanceof Error ? error : new Error(String(error)));

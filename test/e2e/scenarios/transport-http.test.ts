@@ -1068,11 +1068,8 @@ verifies('client-transport:http:body-stream-error-preserved', async (_args: Test
             fetch: async (u, init) => {
                 const req = new Request(u, init);
                 if (req.method === 'GET') {
-                    const encoder = new TextEncoder();
                     const stream = new ReadableStream({
-                        async start(controller) {
-                            controller.enqueue(encoder.encode('data: {}\n\n'));
-                            await new Promise(resolve => setTimeout(resolve, 10));
+                        start(controller) {
                             controller.error(originalError);
                         }
                     });
@@ -1482,7 +1479,10 @@ verifies('client-transport:http:reconnect-failure-onerror', async (_args: TestAr
         await vi.waitFor(() =>
             expect(transportErrors.filter(e => e.message === 'Maximum reconnection attempts (2) exceeded.')).toHaveLength(1)
         );
-        expect(transportErrors.filter(e => e.message.startsWith('Failed to reconnect SSE stream:'))).toHaveLength(2);
+        expect(transportErrors.filter(e => e.message.startsWith('Failed to reconnect SSE stream:')).map(e => e.cause)).toEqual([
+            expect.any(SdkHttpError),
+            expect.any(SdkHttpError)
+        ]);
         expect(records.filter(r => r.method === 'GET')).toHaveLength(3);
 
         // The reconnection failure stays on onerror: an unrelated request issued afterwards still succeeds

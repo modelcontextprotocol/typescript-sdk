@@ -86,6 +86,30 @@ describe('UriTemplate', () => {
     });
 
     describe('matching', () => {
+        it('should match spaces and non-ASCII literal text as written or percent-encoded', () => {
+            const template = new UriTemplate('notes:le café/{page}');
+            expect(template.match('notes:le café/menu')).toEqual({ page: 'menu' });
+            expect(template.match('notes:le caf%C3%A9/menu')).toEqual({ page: 'menu' });
+            expect(template.match('notes:le%20caf%C3%A9/menu')).toEqual({ page: 'menu' });
+            expect(template.match('notes:le%20caf%C3%A9%2Fmenu')).toBeNull();
+        });
+
+        it('should match a separator within a path segment only as written', () => {
+            const template = new UriTemplate('notes:{date} {title}');
+            const uri = template.expand({ date: '2026-01-05', title: 'Team sync' });
+            expect(template.match(uri)).toEqual({ date: '2026-01-05', title: 'Team%20sync' });
+            expect(template.match('notes:2026-01-05%20Team%20sync')).toBeNull();
+        });
+
+        it('should match an encoded path segment between two variables', () => {
+            const template = new UriTemplate('notes://{user}/Team Notes/{page}');
+            expect(template.match('notes://ana/Team%20Notes/Q3%20plan')).toEqual({ user: 'ana', page: 'Q3%20plan' });
+        });
+
+        it('should match literal text that cannot be percent-encoded', () => {
+            expect(new UriTemplate('/\uD83D/{page}').match('/\uD83D/menu')).toEqual({ page: 'menu' });
+        });
+
         it('should match simple strings and extract variables', () => {
             const template = new UriTemplate('http://example.com/users/{username}');
             const match = template.match('http://example.com/users/fred');
