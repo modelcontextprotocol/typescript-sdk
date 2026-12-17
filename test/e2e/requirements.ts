@@ -845,6 +845,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior: 'Per-resource metadata from a template list callback overrides template-level metadata field-by-field.'
     },
+    'typescript:mcpserver:resource:normalized-uri': {
+        source: 'sdk',
+        behavior:
+            'A static resource whose URI changes under URL normalization is listed as registered and can be read by either spelling, ahead of a matching template.'
+    },
     'mcpserver:resource:read-throws-surfaced': {
         source: 'sdk',
         behavior: 'A resource function that raises is surfaced to the caller as a JSON-RPC error response.'
