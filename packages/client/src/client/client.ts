@@ -137,7 +137,7 @@ function applyElicitationDefaults(schema: JsonSchemaType | undefined, data: unkn
                 obj[key] = propSchema.default;
             }
             // Recurse into existing nested objects/arrays
-            if (obj[key] !== undefined) {
+            if (Object.hasOwn(obj, key)) {
                 applyElicitationDefaults(propSchema, obj[key]);
             }
         }
