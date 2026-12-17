@@ -95,6 +95,20 @@ describe('scope challenges for resources and prompts', () => {
         await transport.close();
     });
 
+    it.each(['file:///Q3 report.md', 'file:///Q3%20report.md'])('challenges a static resource requested as %s', async requested => {
+        const server = new McpServer({ name: 'scope-primitives', version: '1.0.0' });
+        const read = vi.fn(async (uri: URL) => ({ contents: [{ uri: uri.href, text: 'secret' }] }));
+        server.registerResource('report', 'file:///Q3 report.md', { scopeChallenge: requireScopes('reports:read') }, read);
+        const { transport, sessionId } = await createHarness(server);
+
+        const response = await transport.handleRequest(request(readResource(requested), sessionId), { authInfo: auth([]) });
+
+        expect(response.status).toBe(403);
+        expect(response.headers.get('WWW-Authenticate')).toContain('scope="reports:read"');
+        expect(read).not.toHaveBeenCalled();
+        await transport.close();
+    });
+
     it('routes a template resource request to its request-aware callback', async () => {
         const callback = vi.fn<ScopeChallengeHandler>(({ request: incoming, authInfo }) => {
             const uri = (incoming.params as { uri?: unknown }).uri;

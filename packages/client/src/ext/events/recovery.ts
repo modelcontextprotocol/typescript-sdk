@@ -346,6 +346,8 @@ export class DriverLoop<T> {
                 return 'restarted';
             }
             if (refusesSubscription(error)) throw error;
+            // subscribe() resolves now, but without a cursor delivery starts only at the retry.
+            this.lapsed();
             this.subscribed();
             this.#retrying(error);
             return 'retry';

@@ -413,6 +413,23 @@ describe('teardown and the close chain', () => {
 });
 
 describe('response stream flow (package-internal)', () => {
+    it('streams on a runtime without ByteLengthQueuingStrategy, such as the Next.js Edge Runtime', async () => {
+        vi.stubGlobal('ByteLengthQueuingStrategy', undefined);
+        try {
+            const { server } = modernServer({
+                toolsCallHandler: async ctx => {
+                    await ctx.mcpReq.notify({ method: 'notifications/progress', params: { progressToken: 'tok', progress: 1 } });
+                    return { content: [] };
+                }
+            });
+            const transport = await connectedTransport(server);
+            const response = await transport.handleMessage(toolsCall());
+            expect(await response.text()).toContain('notifications/progress');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('reports the unread bytes, resolves drained() once the consumer asks for more, and abort() drops them with the errored stream and closes the exchange', async () => {
         let ctx: ServerContext | undefined;
         const { server } = modernServer({

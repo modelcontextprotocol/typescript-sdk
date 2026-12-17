@@ -248,7 +248,7 @@ export class McpServer {
                     return;
                 }
 
-                const resource = this._registeredResources[uri.toString()];
+                const resource = this.findStaticResource(uri);
                 if (resource !== undefined) {
                     return resource.enabled ? resource.scopeChallenge?.(context) : undefined;
                 }
@@ -569,6 +569,14 @@ export class McpServer {
         return createCompletionResult(suggestions);
     }
 
+    private findStaticResource({ href }: URL): RegisteredResource | undefined {
+        // `href` is normalized, but resources are stored under their URI as it was registered.
+        return (
+            this._registeredResources[href] ??
+            Object.entries(this._registeredResources).find(([uri]) => URL.canParse(uri) && new URL(uri).href === href)?.[1]
+        );
+    }
+
     private _resourceHandlersInitialized = false;
 
     private setResourceRequestHandlers() {
@@ -635,8 +643,8 @@ export class McpServer {
                 });
             }
 
-            // First check for exact resource match
-            const resource = this._registeredResources[uri.toString()];
+            // First check static resources
+            const resource = this.findStaticResource(uri);
             if (resource) {
                 if (!resource.enabled) {
                     throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource ${uri} disabled`);
