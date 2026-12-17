@@ -2222,6 +2222,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'This exercises the HTTP hosting/auth layer and OAuth client; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
+    'typescript:client-auth:authorize:single-prompt': {
+        source: 'https://www.rfc-editor.org/rfc/rfc6749#section-3.1',
+        behavior:
+            'When the advertised authorization endpoint already has a prompt, the authorization URL carries prompt once: consent when the client adds it for offline_access, otherwise the advertised value.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the HTTP hosting/auth layer and OAuth client; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
+    },
     'client-auth:pre-registration': {
         source: 'sdk',
         behavior: 'A client with statically preconfigured credentials skips dynamic registration and uses them directly.',
