@@ -106,7 +106,7 @@
         "ajv-formats": "^3.0.1",
         "content-type": "^1.0.5",
         "cors": "^2.8.5",
-        "cross-spawn": "^7.0.5",
+        "cross-spawn": "^7.1.2",
         "eventsource": "^3.0.2",
         "eventsource-parser": "^3.0.0",
         "express": "^5.2.1",
