@@ -133,7 +133,7 @@ const defaultTaskPrincipal = (ctx: ServerContext): string | undefined => {
     const authInfo = ctx.http?.authInfo;
     if (authInfo === undefined) return undefined;
     const subject = authInfo.extra?.['sub'];
-    return typeof subject === 'string' ? JSON.stringify([authInfo.clientId, subject]) : authInfo.clientId;
+    return typeof subject === 'string' || typeof subject === 'number' ? JSON.stringify([authInfo.clientId, subject]) : authInfo.clientId;
 };
 
 // The extension's methods are not served on 2025-11-25, where tasks/get and tasks/cancel are other, core methods.
@@ -209,7 +209,9 @@ export class TasksExtension implements ServerExtension {
             requireTasksExtension(requestCtx, 'tasks/get');
             const task = await this.store.get(params.taskId, { principal: this.#principal(requestCtx) });
             if (task === undefined) return notFound();
-            return { resultType: 'complete', ...task };
+            if (task.status !== 'completed') return { resultType: 'complete', ...task };
+            // The nested result is what tools/call would have returned, so it has a resultType too.
+            return { resultType: 'complete', ...task, result: { resultType: 'complete', ...task.result } };
         });
 
         ctx.setRequestHandler(
