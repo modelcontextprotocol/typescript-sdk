@@ -14,6 +14,7 @@ export interface SessionEventStore extends Omit<EventStore, 'replayEventsAfter'>
 
 // A digest keeps stored IDs at a fixed length and alphabet.
 async function streamIdPrefix(sessionId: string): Promise<string> {
+    if (!crypto.subtle) return crypto.randomUUID().slice(0, 24);
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId));
     const hex = Array.from(new Uint8Array(digest, 0, 9), byte => byte.toString(16).padStart(2, '0')).join('');
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(12, 15)}-8${hex.slice(15)}-`;

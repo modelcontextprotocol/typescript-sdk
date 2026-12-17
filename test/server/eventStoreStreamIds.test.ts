@@ -136,3 +136,16 @@ it('ends the replay when the store answers with a placeholder', async () => {
 
     expect(await a.closeAndRead(response)).toEqual([]);
 });
+
+it('resumes the GET stream without crypto.subtle', async () => {
+    vi.stubGlobal('crypto', { randomUUID: crypto.randomUUID.bind(crypto) });
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const { store, lastId } = createStore(false);
+    const a = createTransport(store, 'a');
+    await a.initialize();
+    await a.notify('note-seen');
+    const seen = lastId();
+    await a.notify('note-missed');
+
+    expect(await a.closeAndRead(await a.resume(seen))).toEqual(['note-missed']);
+});
