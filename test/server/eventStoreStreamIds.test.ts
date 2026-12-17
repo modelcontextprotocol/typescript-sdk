@@ -149,3 +149,15 @@ it('resumes the GET stream without crypto.subtle', async () => {
 
     expect(await a.closeAndRead(await a.resume(seen))).toEqual(['note-missed']);
 });
+
+it.each([false, '', 0, null])('treats eventStore: %j as no store', async eventStore => {
+    const transport = new WebStandardStreamableHTTPServerTransport({ eventStore: eventStore as never });
+    transport.onmessage = () => void transport.send({ jsonrpc: '2.0', id: 1, result: {} });
+    const headers = { accept: 'application/json, text/event-stream', 'content-type': 'application/json' };
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' });
+
+    const response = await transport.handleRequest(new Request('http://localhost/mcp', { method: 'POST', headers, body }));
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('"result":{}');
+});
