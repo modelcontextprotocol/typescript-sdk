@@ -305,6 +305,31 @@ describe.each(zodTestMatrix)('$zodVersionLabel', (entry: ZodMatrixEntry) => {
             expect((await client.request({ method: 'prompts/list' }, ListPromptsResultSchema)).prompts).toEqual([]);
         });
 
+        test('should preserve listChanged: false declared in the constructor', async () => {
+            const mcpServer = new McpServer(
+                { name: 'test server', version: '1.0' },
+                {
+                    capabilities: {
+                        tools: { listChanged: false },
+                        resources: { listChanged: false },
+                        prompts: { listChanged: false }
+                    }
+                }
+            );
+            mcpServer.registerTool('tool', {}, async () => ({ content: [] }));
+            mcpServer.registerResource('resource', 'test://resource', {}, async () => ({ contents: [] }));
+            mcpServer.registerPrompt('prompt', {}, async () => ({ messages: [] }));
+
+            const client = new Client({ name: 'test client', version: '1.0' });
+            const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+            await Promise.all([client.connect(clientTransport), mcpServer.connect(serverTransport)]);
+
+            const capabilities = client.getServerCapabilities();
+            expect(capabilities?.tools?.listChanged).toBe(false);
+            expect(capabilities?.resources?.listChanged).toBe(false);
+            expect(capabilities?.prompts?.listChanged).toBe(false);
+        });
+
         test('should still refuse registering after connect when the capability was not declared', async () => {
             const mcpServer = new McpServer({ name: 'test server', version: '1.0' });
             const client = new Client({ name: 'test client', version: '1.0' });
