@@ -17,9 +17,11 @@ export class ReadBuffer {
         this._maxBufferSize = options?.maxBufferSize ?? STDIO_DEFAULT_MAX_BUFFER_SIZE;
     }
 
-    append(chunk: Buffer): void {
-        if (!ArrayBuffer.isView(chunk)) {
-            throw new TypeError('ReadBuffer expects Buffer chunks');
+    append(chunk: Buffer | string): void {
+        if (typeof chunk === 'string') {
+            chunk = Buffer.from(chunk, 'utf8');
+        } else if (!ArrayBuffer.isView(chunk)) {
+            throw new TypeError('ReadBuffer expects Buffer or string chunks');
         }
         const newSize = this._length + chunk.length;
         if (newSize > this._maxBufferSize) {
@@ -37,16 +39,21 @@ export class ReadBuffer {
 
     readMessage(): JSONRPCMessage | null {
         while (this._buffer) {
-            const index = this._buffer.subarray(0, this._length).indexOf('\n', this._scanned);
-            if (index === -1) {
+            // Search a view of the new bytes, because indexOf() overflows past 2 GiB.
+            const offset = this._buffer.subarray(this._scanned, this._length).indexOf('\n');
+            if (offset === -1) {
                 this._scanned = this._length;
                 return null;
             }
 
-            const line = this._buffer.toString('utf8', 0, index).replace(/\r$/, '');
+            const index = this._scanned + offset;
+            const bytes = this._buffer;
             this._length -= index + 1;
             this._scanned = 0;
             this._buffer = this._length > 0 ? this._buffer.subarray(index + 1) : undefined;
+
+            // Decode after advancing, so a line too long for a string throws only once.
+            const line = bytes.toString('utf8', 0, index).replace(/\r$/, '');
 
             try {
                 return deserializeMessage(line);

@@ -1,3 +1,5 @@
+import { constants } from 'node:buffer';
+
 import { ReadBuffer, serializeMessage, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '../../src/shared/stdio';
 import type { JSONRPCMessage } from '../../src/types/index';
 
@@ -34,9 +36,29 @@ test('should be reusable after clearing', () => {
     expect(readBuffer.readMessage()).toEqual(testMessage);
 });
 
-test('should reject a chunk that was already decoded to a string', () => {
-    expect(() => new ReadBuffer().append(serializeMessage(testMessage) as unknown as Buffer)).toThrow(TypeError);
+test('should count a string chunk in bytes towards the max size', () => {
+    const readBuffer = new ReadBuffer({ maxBufferSize: 4 });
+
+    readBuffer.append('éé');
+    expect(() => readBuffer.append('a')).toThrow(/ReadBuffer exceeded maximum size/);
 });
+
+test('should reject a chunk that is neither bytes nor a string', () => {
+    expect(() => new ReadBuffer().append(testMessage as unknown as Buffer)).toThrow(TypeError);
+});
+
+test('should throw once for a line too long for a string, then read the next message', () => {
+    const readBuffer = new ReadBuffer({ maxBufferSize: Infinity });
+    const lineLength = constants.MAX_STRING_LENGTH + 1;
+    const rest = '\n' + serializeMessage(testMessage);
+    const chunk = Buffer.alloc(lineLength + rest.length);
+    chunk.write(rest, lineLength);
+    readBuffer.append(chunk);
+
+    expect(() => readBuffer.readMessage()).toThrow(/Cannot create a string longer than/);
+    expect(readBuffer.readMessage()).toEqual(testMessage);
+    expect(readBuffer.readMessage()).toBeNull();
+}, 30_000);
 
 describe('messages split across chunks', () => {
     afterEach(() => {
