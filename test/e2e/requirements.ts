@@ -3302,6 +3302,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['entryModern'],
         note: 'Runs on the entryModern arm; the input_required wire shape, the fresh request id, and the byte-exact requestState echo are asserted on the arm-recorded HTTP exchanges.'
     },
+    'typescript:mrtr:input-responses:proto-key': {
+        source: 'sdk',
+        behavior: 'The response to an input request keyed __proto__ reaches the handler under that key, like any other key.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Runs on the entryModern arm, where the client sends inputResponses on the retried request.'
+    },
     'typescript:mrtr:push-api:loud-fail-2026': {
         source: 'https://modelcontextprotocol.io/specification/draft/basic/patterns/mrtr',
         behavior:
