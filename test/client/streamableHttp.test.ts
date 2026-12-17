@@ -1560,6 +1560,90 @@ describe('StreamableHTTPClientTransport', () => {
     });
 
     describe('prevent infinite recursion when server returns 401 after successful auth', () => {
+        it.each(['during refresh', 'after refresh'] as const)(
+            'recovers two overlapping POSTs when the delayed 401 arrives %s',
+            async timing => {
+                const origin = 'http://localhost:1234';
+                let accessToken = 'old';
+                const attempts = new Map<number, number>();
+                let refreshes = 0;
+                mockAuthProvider.tokens.mockImplementation(() => ({
+                    access_token: accessToken,
+                    token_type: 'Bearer',
+                    refresh_token: 'refresh'
+                }));
+                mockAuthProvider.saveTokens.mockImplementation(tokens => {
+                    accessToken = tokens.access_token;
+                });
+                mockAuthProvider.discoveryState = () => ({
+                    authorizationServerUrl: origin,
+                    resourceMetadata: { resource: origin + '/mcp' },
+                    authorizationServerMetadata: {
+                        issuer: origin,
+                        authorization_endpoint: origin + '/authorize',
+                        token_endpoint: origin + '/token',
+                        response_types_supported: ['code']
+                    }
+                });
+                let releaseOld!: () => void;
+                const oldResponse = new Promise<void>(resolve => {
+                    releaseOld = resolve;
+                });
+                let releaseRetry!: () => void;
+                const retryResponse = new Promise<void>(resolve => {
+                    releaseRetry = resolve;
+                });
+                let retryStarted!: () => void;
+                const retry = new Promise<void>(resolve => {
+                    retryStarted = resolve;
+                });
+                (global.fetch as Mock).mockImplementation(async (url, init) => {
+                    if (String(url).endsWith('/token')) {
+                        refreshes++;
+                        if (timing === 'during refresh') {
+                            retryStarted();
+                            await retryResponse;
+                        }
+                        return Response.json({ access_token: 'new', token_type: 'Bearer' });
+                    }
+                    const id = JSON.parse(init.body).id;
+                    attempts.set(id, (attempts.get(id) ?? 0) + 1);
+                    if (init.headers.get('authorization') === 'Bearer old') {
+                        if (id === 1) await oldResponse;
+                        return new Response(null, { status: 401 });
+                    }
+                    if (id === 2 && timing === 'after refresh') {
+                        retryStarted();
+                        await retryResponse;
+                    }
+                    return new Response(null, { status: 202 });
+                });
+                const send = (id: number) => transport.send({ jsonrpc: '2.0', method: 'test', id });
+                const first = send(1);
+                const second = send(2);
+                try {
+                    await retry;
+                    releaseOld();
+                    if (timing === 'during refresh') {
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                        releaseRetry();
+                    }
+                    await first;
+                } finally {
+                    releaseRetry();
+                    await second;
+                }
+                expect(refreshes).toBe(1);
+                expect(mockAuthProvider.saveTokens).toHaveBeenCalledTimes(1);
+                expect(attempts).toEqual(
+                    new Map([
+                        [1, 2],
+                        [2, 2]
+                    ])
+                );
+            }
+        );
+
         it('should throw error when server returns 401 after successful auth', async () => {
             const message: JSONRPCMessage = {
                 jsonrpc: '2.0',
