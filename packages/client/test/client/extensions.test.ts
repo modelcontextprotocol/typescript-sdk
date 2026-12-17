@@ -226,10 +226,10 @@ describe('ClientOptions.extensions', () => {
         await client.close();
     });
 
-    it('fails connect when an async setup rejects, before anything is sent', async () => {
+    it.each(['legacy', 'auto'] as const)('fails connect when an async setup rejects, before anything is sent (%s)', async mode => {
         const { clientTx, written } = await scriptedServer('legacy');
         const broken: ClientExtension = { id: 'com.example/broken', setup: async () => Promise.reject(new Error('no key')) };
-        const client = new Client({ name: 'c', version: '1' }, { extensions: [broken] });
+        const client = new Client({ name: 'c', version: '1' }, { versionNegotiation: { mode }, extensions: [broken] });
         await expect(client.connect(clientTx)).rejects.toThrow('no key');
         expect(written).toEqual([]);
     });

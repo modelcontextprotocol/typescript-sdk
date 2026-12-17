@@ -60,6 +60,7 @@ import {
     codecForVersion,
     DEFAULT_REQUEST_TIMEOUT_MSEC,
     DiscoverResultSchema,
+    extensionStateOf,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
     isInputRequiredResult,
@@ -1205,6 +1206,8 @@ export class Client extends Protocol<ClientContext> {
         negotiation: Extract<ResolvedVersionNegotiation, { kind: 'auto' | 'pin' }>,
         options?: RequestOptions
     ): Promise<void> {
+        const extensionsReady = extensionStateOf(this)?.ready;
+        if (extensionsReady !== undefined) await extensionsReady;
         // Session-resuming reconnect: restore the previously negotiated version,
         // never re-probe mid-session.
         if (transport.sessionId !== undefined) {
