@@ -62,7 +62,6 @@ import {
     validateStandardRequestHeaders
 } from '@modelcontextprotocol/core-internal';
 
-import { isMissingEventsName, requiresEventsNameHeader } from './eventsNameHeader';
 import { invoke } from './invoke';
 import { createListenRouter, DEFAULT_MAX_SUBSCRIPTIONS } from './listenRouter';
 import { McpServer } from './mcp';
@@ -778,9 +777,8 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // before the capability gate, the factory call, and the
         // `Mcp-Param-*` rung so a request that fails several rungs is
         // answered by the standard-header rung first.
-        // The exception is a missing `Mcp-Name` on `events/*`, which is answered after the factory call.
         const stdHeaderRejection = validateStandardRequestHeaders({ httpMethod: request.method, ...standardHeadersOf(request) }, route);
-        if (stdHeaderRejection !== undefined && !isMissingEventsName(route.message.method, stdHeaderRejection)) {
+        if (stdHeaderRejection !== undefined) {
             reportError(new Error(`Rejected inbound request (${stdHeaderRejection.cell}): ${stdHeaderRejection.message}`));
             return rejectionResponse(stdHeaderRejection, echoableRequestId(route.message));
         }
@@ -823,13 +821,6 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // The checks below read the instance, so async extension setups must have finished.
         await extensionsSettled(server);
         assertNotServing(server);
-
-        // Only a missing `Mcp-Name` on `events/*` gets this far, because requiring it depends on the instance.
-        if (stdHeaderRejection !== undefined && requiresEventsNameHeader(server)) {
-            void product.close().catch(reportError);
-            reportError(new Error(`Rejected inbound request (${stdHeaderRejection.cell}): ${stdHeaderRejection.message}`));
-            return rejectionResponse(stdHeaderRejection, echoableRequestId(route.message));
-        }
 
         // Entry-handled `subscriptions/listen`: the router owns ack-first /
         // per-stream filtering / subscription-id stamping / keepalive /

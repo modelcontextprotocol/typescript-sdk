@@ -341,8 +341,7 @@ export const INBOUND_VALIDATION_LADDER: readonly InboundValidationRungDescriptor
             'capability gate, the factory call, and the `Mcp-Param-*` rung so a request that fails several rungs is answered by ' +
             'the standard-header rung first. The documented order (after method-registry 5 and request-params 6) is NOT the ' +
             'observed precedence: serveModern evaluates this rung immediately after the supported-revision gate, so a request ' +
-            'that also fails a dispatch rung is answered here before the dispatch rungs (5–6) are consulted. A missing `Mcp-Name` on ' +
-            '`events/*` is the exception: it is answered after the factory call, and only for an instance with the Events extension.'
+            'that also fails a dispatch rung is answered here before the dispatch rungs (5–6) are consulted.'
     },
     {
         rung: 'client-capabilities',
