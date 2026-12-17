@@ -695,7 +695,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         });
 
         this.setNotificationHandler('notifications/progress', notification => {
-            this._onprogress(notification);
+            return this._onprogress(notification);
         });
 
         this.setRequestHandler(
@@ -1314,7 +1314,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
             }
         }
 
-        handler(params);
+        // Returned so an async callback's rejection reaches onerror, like a synchronous throw.
+        return handler(params);
     }
 
     /**

@@ -295,7 +295,8 @@ An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reache
 ## Know the limits
 
 - A waiting `settled()` keeps a Node.js process alive through every retry. Pass a `signal` to stop waiting.
-- A push reconnect runs `onUnsubscribe`, then `onSubscribe`. If those hooks stop and start an emit-only type's upstream listener, the events in between are lost and no gap is reported. Keep the listener running, or use a `check` type.
+- A push reconnect runs `onUnsubscribe`, then `onSubscribe`. If those hooks stop and start an emit-only type's upstream listener, the events in between are lost, and a type with replay reports no gap. Keep the listener running, or use a `check` type.
+- On Cloudflare Workers, set the `enable_request_signal` compatibility flag to serve push. Without it a client that disconnects goes unnoticed: `onUnsubscribe` does not run, and its stream keeps counting toward `maxSubscriptions`.
 - A webhook refresh does not run `onSubscribe`, and a refresh on one replica can undo a `terminate()` on another. Check access in `match` or `check` too.
 - Each process verifies at most ten webhook endpoints a minute per callback host; further subscribers on that host start late.
 - A burst of failed webhook deliveries suspends the subscription until its next refresh, so keep `webhookTtlMs` short.
