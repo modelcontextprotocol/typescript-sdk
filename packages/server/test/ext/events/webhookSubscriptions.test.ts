@@ -2772,6 +2772,34 @@ describe('termination', () => {
         expect(await store.get(id)).toBeDefined();
     });
 
+    it('refuses a refresh that arrives while a termination deletes the subscription', async () => {
+        vi.useRealTimers();
+        const onSubscribe = vi.fn();
+        const store = new InMemoryWebhookSubscriptionStore();
+        const { events } = replica({ webhookStore: store });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P, onSubscribe });
+        const { id } = subscribed(await client(events).subscribe());
+        onSubscribe.mockRejectedValue(revoked());
+        const remove = store.delete.bind(store);
+        vi.spyOn(store, 'delete').mockImplementationOnce(key => new Promise(resolve => setTimeout(() => resolve(remove(key)), 100)));
+        const terminating = handle.terminate(revoked(), { subscriptionId: id });
+        expect(errorOf(await client(events).subscribe())).toEqual(REVOKED);
+        await terminating;
+        expect(await stored(store)).toEqual([]);
+    });
+
+    it('lets a refresh finish a termination whose store call never settles, once', async () => {
+        const store = new InMemoryWebhookSubscriptionStore();
+        const { events } = replica({ webhookStore: store });
+        const handle = events.registerEvent('e', { emitOnly: true, payloadSchema: P });
+        const { id } = subscribed(await client(events).subscribe());
+        vi.spyOn(store, 'delete').mockImplementationOnce(() => new Promise(() => {}));
+        void handle.terminate(revoked(), { subscriptionId: id });
+        expect(errorOf(await client(events).subscribe())).toEqual(REVOKED);
+        expect(await stored(store)).toEqual([]);
+        expect(subscribed(await client(events).subscribe()).id).toBe(id);
+    });
+
     it('fails a create that a termination reaches while it writes, storing nothing', async () => {
         const onUnsubscribe = vi.fn();
         const store = new GatedStore();
@@ -4138,6 +4166,8 @@ describe('work that outlives its request', () => {
             await vi.advanceTimersByTimeAsync(200);
             await handle.terminate(revoked(), { subscriptionId: id });
             await handle.emit({ data: { n: 1 } });
+            // The terminated POST signs off the fake clock: wait for it, or recovery gives up on it.
+            await post.until(2);
             for (let i = 0; i < 4; i++) await retry();
             await events.settled();
 

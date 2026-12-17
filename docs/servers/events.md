@@ -73,7 +73,7 @@ const incidents = events.registerEvent('incident.created', {
 await incidents.emit({ eventId: 'INC-7', data: { incidentId: 'INC-7', title: 'Checkout is down', severity: 'P1' } });
 ```
 
-`emit()` sends the event to every subscription that `match` accepts, and `transform` reshapes it per subscription. Route an event meant for one subscriber with `match`, on the subscription's arguments or `ctx.principal`. An event emitted without an `eventId` gets one the SDK generates, which every replay of it keeps. The SDK drops an event whose `data` fails `payloadSchema`, or whose `transform` output does, and one that cannot be serialised to JSON (a `BigInt` in its `data` or `_meta`, say), and reports it to `onerror`, for both kinds.
+`emit()` sends the event to every subscription that `match` accepts, and `transform` reshapes it per subscription. Route an event meant for one subscriber with `match`, on the subscription's arguments or `ctx.principal`. `match` and `transform` must be synchronous. An event emitted without an `eventId` gets one the SDK generates, which every replay of it keeps. The SDK drops an event whose `data` fails `payloadSchema`, or whose `transform` output does, and one that cannot be serialised to JSON (a `BigInt` in its `data` or `_meta`, say), and reports it to `onerror`, for both kinds.
 
 Poll clients read emit-only events from an in-memory buffer (`emitBuffer`, by default the last 10 minutes and at most 10 000 events), so events emitted before a restart are lost, and a poll from a cursor the buffer has since evicted gets `truncated: true` with the oldest events it still holds. Push and webhook subscriptions that pass a cursor replay that buffer first. `onSubscribe` and `onUnsubscribe` run as a subscription starts and ends, in every mode, and `ctx.subscriptionId` names it.
 
@@ -291,6 +291,15 @@ Throw an `EventsError` from `onSubscribe` to refuse a subscription, or `EventsEr
 ::: warning
 An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reaches `onerror`, since nothing waits for an answer there; a throwing `match` or `transform` also skips the event for that subscription. By default `onerror` writes to stderr with `console.warn`.
 :::
+
+## Know the limits
+
+- A waiting `settled()` keeps a Node.js process alive through every retry. Pass a `signal` to stop waiting.
+- A push reconnect runs `onUnsubscribe`, then `onSubscribe`. If those hooks stop and start an emit-only type's upstream listener, the events in between are lost and no gap is reported. Keep the listener running, or use a `check` type.
+- A webhook refresh does not run `onSubscribe`, and a refresh on one replica can undo a `terminate()` on another. Check access in `match` or `check` too.
+- Each process verifies at most ten webhook endpoints a minute per callback host; further subscribers on that host start late.
+- A burst of failed webhook deliveries suspends the subscription until its next refresh, so keep `webhookTtlMs` short.
+- Replaying or emitting thousands of events to many push streams at once blocks the event loop. Lower `emitBuffer.maxEvents` and pace large bursts.
 
 ## Recap
 
