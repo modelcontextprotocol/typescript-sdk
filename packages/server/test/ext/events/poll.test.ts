@@ -525,6 +525,17 @@ describe('events/poll for an emit-only type', () => {
         for (const message of messages) expect(message).toMatch(/^event '[it]': dropped an event that cannot be serialised to JSON: /);
     });
 
+    it('skips an event whose match returns a promise and reports it', async () => {
+        const onerror = vi.fn();
+        const events = new EventsExtension({ onerror });
+        const h = events.registerEvent('i', { emitOnly: true, payloadSchema: P, match: () => Promise.resolve(false) as never });
+        const { poll } = poller(events);
+        const { cursor } = await poll({ name: 'i', cursor: null });
+        await h.emit({ data: { n: 1 } });
+        expect((await poll({ name: 'i', cursor })).events).toEqual([]);
+        expect(onerror).toHaveBeenCalledWith(expect.objectContaining({ message: 'match must return a boolean, not a promise' }));
+    });
+
     it('skips an event whose match throws and reports it', async () => {
         const onerror = vi.fn();
         const events = new EventsExtension({ onerror });
