@@ -81,7 +81,7 @@ verifies('tasks:create:handle-then-completed', async ({ transport }: TestArgs) =
 
     const seen: string[] = [];
     const done = await h.tasks.waitFor(created.taskId, { onUpdate: task => void seen.push(task.status) });
-    expect(done.status === 'completed' && done.result).toEqual({ content: [{ type: 'text', text: 'hello ada' }] });
+    expect(done.status === 'completed' && done.result).toEqual({ resultType: 'complete', content: [{ type: 'text', text: 'hello ada' }] });
     expect(done.statusMessage).toBe('greeting ada');
     expect(seen.at(-1)).toBe('completed');
 });
@@ -105,6 +105,7 @@ verifies('tasks:input-required:update-resumes', async ({ transport }: TestArgs) 
     await h.tasks.update(created.taskId, { confirm: { action: 'accept', content: { ok: true } } });
     const done = await until(h.tasks, created.taskId, 'completed');
     expect(done.status === 'completed' && done.result).toEqual({
+        resultType: 'complete',
         content: [{ type: 'text', text: JSON.stringify({ confirm: { action: 'accept', content: { ok: true } } }) }]
     });
 });
@@ -222,7 +223,10 @@ verifies('typescript:tasks:call-tool:param-headers', async ({ transport }: TestA
     expect(calls.at(-1)?.requestHeaders.get('mcp-param-region')).toBe('us-west1');
 
     const done = await clientTasks.waitFor(outcome.task.taskId);
-    expect(done.status === 'completed' && done.result).toEqual({ content: [{ type: 'text', text: 'region=us-west1' }] });
+    expect(done.status === 'completed' && done.result).toEqual({
+        resultType: 'complete',
+        content: [{ type: 'text', text: 'region=us-west1' }]
+    });
 });
 
 verifies('typescript:tasks:with-skills', async ({ transport }: TestArgs) => {
@@ -253,7 +257,10 @@ verifies('typescript:tasks:with-skills', async ({ transport }: TestArgs) => {
     const outcome = await clientTasks.callTool({ name: 'draft_notes', arguments: { version: '2.4.0' } });
     if (outcome.kind !== 'task') throw new Error('expected a task handle');
     const done = await clientTasks.waitFor(outcome.task.taskId);
-    expect(done.status === 'completed' && done.result).toEqual({ content: [{ type: 'text', text: 'notes for 2.4.0' }] });
+    expect(done.status === 'completed' && done.result).toEqual({
+        resultType: 'complete',
+        content: [{ type: 'text', text: 'notes for 2.4.0' }]
+    });
 });
 
 verifies('typescript:tasks:legacy-era:not-served', async ({ transport }: TestArgs) => {

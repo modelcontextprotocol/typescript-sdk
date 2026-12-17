@@ -12,7 +12,7 @@ The [MCP Tasks extension](https://github.com/modelcontextprotocol/ext-tasks) (`i
 
 ## Install the extension
 
-`TasksExtension` takes the store. `InMemoryTaskStore` is the in-process reference; a persistent store implements the same four methods.
+`TasksExtension` takes the store. `InMemoryTaskStore` is the in-process reference; a persistent store implements the same four methods. The in-memory store needs one long-lived process: on Cloudflare Workers and other serverless hosts, bring your own store and execution.
 
 ```ts
 import { McpServer } from '@modelcontextprotocol/server';
@@ -25,6 +25,8 @@ const server = new McpServer({ name: 'report-server', version: '1.0.0' }, { exte
 ```
 
 The server advertises `io.modelcontextprotocol/tasks` under `capabilities.extensions` and serves `tasks/get`, `tasks/update` and `tasks/cancel`.
+
+Tasks need the 2026-07-28 revision, so serve through [`serveStdio`](../serving/stdio.md) or [`createMcpHandler`](../serving/http.md), not `server.connect(transport)`. Build the `McpServer` in their factory, and the store once outside it: a task outlives the server instance that created it.
 
 ## Answer a tool call with a task
 
@@ -55,6 +57,8 @@ async function sendReport(handle: TaskHandle, to: string) {
 ```
 
 On the wire the tool answers a flat `CreateTaskResult` (`resultType: "task"`), plus the empty `content` array the server gives every tool result that has none. `requireInput` moves the task to `input_required` and resolves once `tasks/update` has answered every key; it rejects if the task is cancelled or purged meanwhile, which is why the work's promise needs a `catch`. `tasks/cancel` aborts `handle.signal`; a later `complete` or `fail` is ignored.
+
+`tasks.create` throws for a client that did not declare the extension. To serve that client too, check `declaresTasksExtension(ctx)` first and return the ordinary result when it is `false`.
 
 ## Bind tasks to the caller
 

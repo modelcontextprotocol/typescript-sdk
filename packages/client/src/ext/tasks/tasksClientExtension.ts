@@ -25,7 +25,7 @@
 import type { CreateTaskResult, DetailedTask } from '@modelcontextprotocol/core/ext/tasks';
 import { CreateTaskResultSchema, DetailedTaskSchema, TASKS_EXTENSION_ID } from '@modelcontextprotocol/core/ext/tasks';
 import type { CallToolRequestParams, CallToolResult, InputResponses, RequestOptions } from '@modelcontextprotocol/core-internal';
-import { CallToolResultSchema, CompatibilityCallToolResultSchema, SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
+import { CallToolResultSchema, SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
 import * as z from 'zod/v4';
 
 import type { CallToolRequestOptions, Client } from '../../client/client';
@@ -78,7 +78,7 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
  * kind it knows, so the neutral `DetailedTask` shape is what `tasks/get`
  * answers arrive as; a task handle arrives raw, discriminator included.
  */
-const CallToolOutcomeSchema = z.union([CreateTaskResultSchema, CompatibilityCallToolResultSchema]);
+const CallToolOutcomeSchema = z.union([CreateTaskResultSchema, CallToolResultSchema]);
 const AckSchema = z.looseObject({});
 
 /**

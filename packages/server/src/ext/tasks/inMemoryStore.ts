@@ -267,7 +267,8 @@ export class InMemoryTaskStore implements TaskStore {
                 const current = live();
                 if (current === undefined) return;
                 current.status = 'failed';
-                current.error = error;
+                // Copied by field: an Error's message is not enumerable, so JSON would drop it.
+                current.error = { code: error.code, message: error.message, ...(error.data !== undefined && { data: error.data }) };
                 current.statusMessage = error.message;
                 this.#settlePendingInput(current);
                 this.#touch(current);
