@@ -296,6 +296,20 @@ description: d
         await mcp.close();
     });
 
+    it('declares directoryRead on a server it is attached to, and notifies it once', async () => {
+        const { catalog, files } = await loaded();
+        const mcp = newServer();
+        catalog.attach(mcp);
+        catalog.attach(mcp);
+        expect(mcp.server.getCapabilities().extensions).toEqual({ [catalog.id]: { directoryRead: true } });
+        const notify = vi.spyOn(mcp.server, 'sendResourceListChanged');
+        await mcp.connect(InMemoryTransport.createLinkedPair()[1]);
+        files['aaa/SKILL.md'] = NEW_SKILL;
+        await catalog.reload();
+        expect(notify).toHaveBeenCalledTimes(1);
+        await mcp.close();
+    });
+
     it('reports a failed list_changed send as a warning, never an unhandled rejection', async () => {
         const { catalog, files, warnings } = await loaded();
         const mcp = newServer(catalog);

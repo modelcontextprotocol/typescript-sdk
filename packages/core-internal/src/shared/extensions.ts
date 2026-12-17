@@ -13,6 +13,8 @@ import type { BaseContext, InferHandlerResult, Protocol } from './protocol';
 interface ExtensionState {
     /** Ids of the installed extensions; their capability entries belong to them. */
     readonly owned: ReadonlySet<string>;
+    /** The installed extensions, including those whose `setup` has not run yet. */
+    readonly extensions: readonly { readonly id: string }[];
     /** Pending while a `setup` is unfinished, and kept when one fails; `connect` waits for it. */
     ready?: Promise<void>;
     /** The extension whose capability entry is being written. */
@@ -104,7 +106,7 @@ export function installExtensions<E extends { readonly id: string; setup(ctx: C)
     }
     if (ids.size === 0) return;
 
-    const state: ExtensionState = { owned: ids };
+    const state: ExtensionState = { owned: ids, extensions: [...extensions] };
     states.set(protocol, state);
     const setUp = (extension: E): void | PromiseLike<void> => {
         writeExtensionCapability(protocol, extension.id, {}, register);

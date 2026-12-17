@@ -1,7 +1,5 @@
 /**
- * Wire behaviour of the Skills extension, as a client sees it. This suite is
- * the contract for the SEP-3371 version (JSON-RPC middleware instead of a
- * resource template and handlers): it must pass unchanged against it.
+ * Wire behaviour of the Skills extension, as a client sees it.
  */
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';

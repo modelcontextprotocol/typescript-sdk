@@ -175,7 +175,7 @@ const checked = await loadSkills('./skills', {
 Set `strict: true` to make `loadSkills` throw a `SkillCatalogError` listing every problem instead. Under `strict: true`, a symlink or other special file anywhere in the folder fails the load, even one outside every skill; hidden entries (names starting with `.`) are the exception, since the scan skips them entirely.
 
 ::: warning
-Do not register your own resources under `skill://`. A resource you register at a skill file's URI takes precedence over that file, and clients then fail to verify it.
+Do not register your own resources under `skill://`. A resource you register at a skill file's URI takes precedence over that file, and clients then fail to verify it. To restrict who sees a skill, [wrap the extension](https://ts.sdk.modelcontextprotocol.io/v2/advanced/extensions.md#wrap-an-extension).
 :::
 
 ::: info

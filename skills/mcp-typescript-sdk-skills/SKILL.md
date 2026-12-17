@@ -41,7 +41,7 @@ npm view @modelcontextprotocol/server@latest exports --json | grep -c '"./ext/sk
 node -e "import('@modelcontextprotocol/server/ext/skills').then(m => console.log('setup' in m.SkillsExtension.prototype))"
 ```
 
-If it prints `false`, write `skills.attach(server)` after constructing the server and before it connects, wherever the steps below pass `{ extensions: [skills] }`. The first releases that take it in `extensions` also keep `attach`, deprecated; move to `extensions` when you upgrade, because a later minor release will remove `attach`.
+If it prints `false`, write `skills.attach(server)` after constructing the server and before it connects, wherever the steps below pass `{ extensions: [skills] }`. The first releases that take it in `extensions` also keep `attach`, deprecated; move to `extensions` when you upgrade, because a later minor release will remove `attach`. If the project registers a resource template that overlaps the skills' URIs before `attach`, [wrap the extension](https://ts.sdk.modelcontextprotocol.io/v2/advanced/extensions.md#wrap-an-extension) and register it before `skills.setup(ctx)`, or its read callback and `scopeChallenge` stop running.
 
 ## Serve skills
 
@@ -117,7 +117,7 @@ Read [references/client.md](references/client.md) for `skipInvalid`, verificatio
 
 Serving:
 
-- **Writing the protocol by hand.** Serve skills only through `SkillsExtension` (`loadSkills`, `memorySkillFiles`, a `SkillFiles` adapter or a `SkillSource`). Never `setRequestHandler('skills/list', …)`, and never register your own resources under `skill://`: a resource at a skill file's URI takes precedence over the file, and clients then fail to verify it.
+- **Writing the protocol by hand.** Serve skills only through `SkillsExtension` (`loadSkills`, `memorySkillFiles`, a `SkillFiles` adapter or a `SkillSource`). Never `setRequestHandler('skills/list', …)`, and do not add your own resources under `skill://`: a resource at a skill file's URI takes precedence over the file, and clients then fail to verify it.
 - **Missing the skipped skills.** `loadSkills` skips a skill whose `name` differs from its folder, or that contains a symlink, and only warns (on stderr by default) while the others serve. Read the warnings after loading and tell the user which skills were skipped. Pass `strict: true` (in CI, say) to make the load throw instead.
 - **Dot-named entries.** Files and folders whose names start with `.` are skipped with no warning at all, and `strict: true` does not catch them. A skill in a `.name` folder, or a dotfile its `SKILL.md` refers to, is simply missing: rename it.
 - **A catalog outside the factory's servers.** `serveStdio` and `createMcpHandler` build their servers from a factory, and each server `createMcpHandler` builds lives for one request. Pass the catalog in `extensions` inside the factory, and behind `createMcpHandler` call `handler.notify.resourcesChanged()` when `reload()` reports `listChanged`, or connected clients never hear of the change.
