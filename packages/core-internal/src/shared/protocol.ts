@@ -100,11 +100,12 @@ export type ProtocolOptions = {
     debouncedNotificationMethods?: string[];
 
     /**
-     * Set to `false` to turn off this instance's OpenTelemetry instrumentation: no MCP spans or metrics, and no trace
-     * context added to outgoing `params._meta`. By default the SDK uses the global OpenTelemetry API, which records
-     * nothing until the application registers an OpenTelemetry SDK.
+     * Set to `true` to record MCP spans and metrics for this instance through the global OpenTelemetry API, and to add
+     * trace context to its outgoing `params._meta`. Nothing is recorded until the application registers an OpenTelemetry SDK.
+     *
+     * @default false
      */
-    openTelemetry?: false;
+    openTelemetry?: boolean;
 };
 
 /**
@@ -1900,7 +1901,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     knownMethod,
                     ...(extra?.request !== undefined && { httpRequest: extra.request })
                 }),
-            error => this._onerror(error)
+            // Not a closure here: the scope keeps `report` while the handler runs, and must not keep the message with it.
+            this._onerror.bind(this)
         );
     }
 

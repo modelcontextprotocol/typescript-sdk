@@ -1,12 +1,15 @@
 {
     "name": "@modelcontextprotocol/client",
-    "version": "2.4.0",
+    "version": "2.5.0",
     "description": "Model Context Protocol implementation for TypeScript - Client package",
     "license": "Apache-2.0",
     "author": "Anthropic, PBC (https://anthropic.com)",
     "homepage": "https://modelcontextprotocol.io",
     "bugs": "https://github.com/modelcontextprotocol/typescript-sdk/issues",
     "type": "module",
+    "sideEffects": [
+        "./dist/shimsWorkerd.*"
+    ],
     "repository": {
         "type": "git",
         "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
@@ -48,6 +51,16 @@
             "require": {
                 "types": "./dist/ext/skills/index.d.cts",
                 "default": "./dist/ext/skills/index.cjs"
+            }
+        },
+        "./ext/events": {
+            "import": {
+                "types": "./dist/ext/events/index.d.mts",
+                "default": "./dist/ext/events/index.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/events/index.d.cts",
+                "default": "./dist/ext/events/index.cjs"
             }
         },
         "./validators/ajv": {
@@ -120,6 +133,9 @@
             "ext/skills": [
                 "dist/ext/skills/index.d.mts"
             ],
+            "ext/events": [
+                "dist/ext/events/index.d.mts"
+            ],
             "validators/ajv": [
                 "dist/validators/ajv.d.mts"
             ],
@@ -147,6 +163,7 @@
     },
     "dependencies": {
         "@modelcontextprotocol/core": "workspace:*",
+        "@opentelemetry/api": "catalog:runtimeShared",
         "cross-spawn": "catalog:runtimeClientOnly",
         "eventsource": "catalog:runtimeClientOnly",
         "eventsource-parser": "catalog:runtimeClientOnly",
@@ -154,11 +171,7 @@
         "pkce-challenge": "catalog:runtimeShared",
         "zod": "catalog:runtimeShared"
     },
-    "peerDependencies": {
-        "@opentelemetry/api": "catalog:otel"
-    },
     "devDependencies": {
-        "@opentelemetry/api": "catalog:otel",
         "@modelcontextprotocol/core-internal": "workspace:^",
         "@modelcontextprotocol/tsconfig": "workspace:^",
         "@modelcontextprotocol/vitest-config": "workspace:^",
@@ -172,6 +185,7 @@
         "@types/eventsource": "catalog:devTools",
         "@typescript/native-preview": "catalog:devTools",
         "@eslint/js": "catalog:devTools",
+        "esbuild": "^0.27.7",
         "eslint": "catalog:devTools",
         "eslint-config-prettier": "catalog:devTools",
         "eslint-plugin-n": "catalog:devTools",
