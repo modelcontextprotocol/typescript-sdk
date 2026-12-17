@@ -20,6 +20,9 @@ import {
     requestJwtAuthorizationGrant,
     StreamableHTTPClientTransport
 } from '@modelcontextprotocol/client';
+import type { EventSubscription } from '@modelcontextprotocol/client/ext/events';
+import { EventsClientExtension } from '@modelcontextprotocol/client/ext/events';
+import { SkillsClient, SkillVerificationError } from '@modelcontextprotocol/client/ext/skills';
 import * as z from 'zod/v4';
 
 import { ConformanceOAuthProvider } from './helpers/conformanceOAuthProvider';
@@ -903,6 +906,88 @@ async function runJsonSchema2020_12PreservationClient(serverUrl: string): Promis
 }
 
 registerScenario('json-schema-2020-12-preservation', runJsonSchema2020_12PreservationClient);
+
+// ============================================================================
+// SEP-2640 Skills
+// ============================================================================
+
+async function connectSkillsHost(serverUrl: string): Promise<Client> {
+    const client = new Client(
+        { name: 'test-client', version: '1.0.0' },
+        { capabilities: {}, ...(isModernConformanceRun() && { versionNegotiation: { mode: 'auto' as const } }) }
+    );
+    await client.connect(new StreamableHTTPClientTransport(new URL(serverUrl)));
+    return client;
+}
+
+// Load every listed skill the way a host does: read SKILL.md (verified by
+// SkillsClient), and only if it verifies, read the skill's other files.
+async function runSkillsLoadClient(serverUrl: string): Promise<void> {
+    const client = await connectSkillsHost(serverUrl);
+    const skills = new SkillsClient(client);
+    const { skills: entries } = await skills.list();
+    for (const entry of entries) {
+        try {
+            await skills.read(entry);
+        } catch (error) {
+            if (!(error instanceof SkillVerificationError)) throw error;
+            logger.debug(`not loading ${entry.uri}: ${error.message}`);
+            continue;
+        }
+        for (const resource of entry.resources === 'dynamic' ? [] : entry.resources) {
+            if (resource.uri !== entry.uri) await skills.read(entry, resource.uri);
+        }
+    }
+    await client.close();
+}
+
+// Listing alone must not read any skill file.
+async function runSkillsNoPrefetchClient(serverUrl: string): Promise<void> {
+    const client = await connectSkillsHost(serverUrl);
+    const { skills } = await new SkillsClient(client).list();
+    logger.debug(`listed ${skills.length} skills without reading them`);
+    await client.close();
+}
+
+registerScenarios(
+    ['sep-2640-client-verify-digest', 'sep-2640-client-verify-size', 'sep-2640-client-verify-frontmatter'],
+    runSkillsLoadClient
+);
+registerScenario('sep-2640-client-no-prefetch', runSkillsNoPrefetchClient);
+
+// ============================================================================
+// SEP-3415 Events
+// ============================================================================
+
+// The events-client-* harness never POSTs to the callback; it only watches the subscribe calls.
+const EVENTS_WEBHOOK_URL = 'https://conformance-test.local/mcp-events';
+
+// Subscribe to every listed event type for the scenario's durationMs, then cancel; send nothing without the extension.
+async function runEventsClient(serverUrl: string): Promise<void> {
+    const { durationMs } = z.object({ durationMs: z.number() }).parse(JSON.parse(process.env.MCP_CONFORMANCE_CONTEXT ?? '{}'));
+    const events = new EventsClientExtension({ webhook: { url: EVENTS_WEBHOOK_URL } });
+    const client = new Client(
+        { name: 'test-client', version: '1.0.0' },
+        { capabilities: {}, versionNegotiation: { mode: 'auto' }, extensions: [events] }
+    );
+    await client.connect(new StreamableHTTPClientTransport(new URL(serverUrl)));
+    const subscriptions: EventSubscription[] = [];
+    if (events.supported) {
+        const listed = await events.list();
+        for (const { name } of listed.events) {
+            void (async () => {
+                const subscription = await events.subscribe({ name });
+                subscriptions.push(subscription);
+                for await (const event of subscription) logger.debug(`${name}: event ${event.eventId}`);
+            })().catch((error: unknown) => logger.debug(`${name}: subscription ended:`, error));
+        }
+    }
+    await new Promise(resolve => setTimeout(resolve, durationMs));
+    await Promise.all(subscriptions.map(subscription => subscription.cancel()));
+    await client.close();
+}
+
+registerScenarios(['events-client-poll', 'events-client-push', 'events-client-webhook', 'events-client-no-extension'], runEventsClient);
 
 // ============================================================================
 // Main entry point

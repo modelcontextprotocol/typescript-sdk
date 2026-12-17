@@ -39,10 +39,13 @@ import type {
     Transport
 } from '@modelcontextprotocol/core-internal';
 import {
+    assertExtensionCapabilitiesUnowned,
     assertValidCacheHint,
+    assertWrappable,
     attachCacheHintFallback,
     CLIENT_CAPABILITIES_META_KEY,
     codecForVersion,
+    extensionStateOf,
     isInputRequiredResult,
     isModernProtocolVersion,
     LATEST_PROTOCOL_VERSION,
@@ -60,11 +63,16 @@ import {
     ProtocolErrorCode,
     SdkError,
     SdkErrorCode,
+    setProtocolInstrumentation,
+    SUPPORTED_MODERN_PROTOCOL_VERSIONS,
     withRequestStateValue
 } from '@modelcontextprotocol/core-internal';
 import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/server/_shims';
 
 import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimOptions } from './legacyInputRequiredShim';
+import { legacyAdvertisedCapabilities } from './modernOnlyExtensions';
+import { defaultInstrumentation } from './openTelemetry';
+import { perRequestClassificationOf } from './perRequestTransport';
 
 /**
  * The request methods whose 2026-07-28 result vocabulary includes
@@ -290,6 +298,7 @@ export class Server extends Protocol<ServerContext> {
     private _requestStateVerify?: (state: string, ctx: ServerContext) => unknown | Promise<unknown>;
     private _inputRequiredServing: { maxRounds: number; roundTimeoutMs: number; legacyShim: boolean };
     private _legacyShim?: LegacyInputRequiredShim;
+    private _boundFromTransport = false;
 
     /** Lazily-built legacy shim; the loop lives in legacyInputRequiredShim.ts behind a narrow host contract. */
     private _legacyInputRequiredShim(): LegacyInputRequiredShim {
@@ -317,6 +326,7 @@ export class Server extends Protocol<ServerContext> {
         options?: ServerOptions
     ) {
         super(options);
+        if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._instructions = options?.instructions;
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
@@ -340,9 +350,7 @@ export class Server extends Protocol<ServerContext> {
 
         // server/discover is installed only when the supported-versions list
         // carries a modern revision: a legacy-only server keeps answering -32601.
-        // A hand-constructed instance is never era-bound, so the handler stays
-        // unreachable behind the era gate until a serving entry (createMcpHandler,
-        // serveStdio) marks the instance as serving the 2026-07-28 era.
+        // The handler becomes reachable when a serving entry or connect() binds a modern revision.
         if (modernProtocolVersions(this._supportedProtocolVersions).length > 0) {
             this.setRequestHandler('server/discover', () => this._ondiscover());
         }
@@ -354,11 +362,30 @@ export class Server extends Protocol<ServerContext> {
 
     /** Attaches to the given transport; rejects while this instance is connected to another one. */
     override async connect(transport: Transport): Promise<void> {
+        // Waited for here, before the one-connection check, so that check and the attach below stay synchronous.
+        const extensionsReady = extensionStateOf(this)?.ready;
+        if (extensionsReady !== undefined) await extensionsReady;
         if (this.transport !== undefined) {
             throw new SdkError(
                 SdkErrorCode.AlreadyConnected,
                 'Use a separate Server instance per connection: this instance is already connected to a transport. To connect it to a new transport, call close() first.'
             );
+        }
+        // A new connection never inherits a binding taken from an earlier per-request transport.
+        if (this._boundFromTransport) {
+            this._boundFromTransport = false;
+            this._negotiatedProtocolVersion = undefined;
+        }
+        // A per-request transport classified at a modern revision this instance lists and the SDK implements binds that revision.
+        const revision = perRequestClassificationOf(transport)?.revision;
+        if (
+            revision !== undefined &&
+            !this._servedModernEra() &&
+            SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(revision) &&
+            modernProtocolVersions(this._supportedProtocolVersions).includes(revision)
+        ) {
+            this._negotiatedProtocolVersion = revision;
+            this._boundFromTransport = true;
         }
         await super.connect(transport);
     }
@@ -461,6 +488,7 @@ export class Server extends Protocol<ServerContext> {
         if (this.transport) {
             throw new SdkError(SdkErrorCode.AlreadyConnected, 'Cannot register capabilities after connecting to transport');
         }
+        assertExtensionCapabilitiesUnowned(this, capabilities);
         const hadLogging = !!this._capabilities.logging;
         this._capabilities = mergeCapabilities(this._capabilities, capabilities);
         if (!hadLogging && this._capabilities.logging) {
@@ -613,11 +641,11 @@ export class Server extends Protocol<ServerContext> {
         // reaches the wire as a real JSON-RPC error rather than an `isError`
         // tool result. The wire message is FROZEN — the thrown reason is
         // surfaced via `onerror` only. A non-string `requestState` value (the
-        // wire field is `string | undefined`) is treated as invalid regardless
+        // wire field is `string | undefined`) never reaches the handler, regardless
         // of whether a hook is configured, so a malformed value cannot bypass
         // verification.
         const rawRequestState: unknown = ctx.mcpReq.requestState();
-        if (rawRequestState !== undefined && typeof rawRequestState !== 'string') {
+        if (servedModern && rawRequestState !== undefined && typeof rawRequestState !== 'string') {
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid or expired requestState', {
                 reason: 'invalid_request_state'
             });
@@ -628,6 +656,9 @@ export class Server extends Protocol<ServerContext> {
             if (decoded !== undefined) {
                 ctxForHandler = withRequestStateValue(ctx, decoded);
             }
+        } else if (rawRequestState !== undefined) {
+            // Revisions before 2026-07-28 do not define requestState, so the value is dropped like any unknown param.
+            ctxForHandler = withRequestStateValue(ctx, undefined);
         }
 
         let result: Result;
@@ -858,6 +889,10 @@ export class Server extends Protocol<ServerContext> {
         }
     }
 
+    protected override assertMiddlewareMethod(method: string): void {
+        assertWrappable('server', method);
+    }
+
     protected assertRequestHandlerCapability(method: string): void {
         switch (method) {
             case 'completion/complete': {
@@ -929,7 +964,7 @@ export class Server extends Protocol<ServerContext> {
 
         return {
             protocolVersion,
-            capabilities: this.getCapabilities(),
+            capabilities: legacyAdvertisedCapabilities(this, this.getCapabilities()),
             serverInfo: this._serverInfo,
             ...(this._instructions && { instructions: this._instructions })
         };
@@ -966,8 +1001,8 @@ export class Server extends Protocol<ServerContext> {
      * @deprecated Read client identity from the per-request handler context instead: on
      * 2026-07-28 (per-request envelope) requests `ctx.mcpReq.envelope` carries the client's
      * declared capabilities, while on 2025-era connections this accessor keeps returning the
-     * `initialize`-scoped value. The accessor remains functional — instances serving the
-     * 2026-07-28 era are backfilled per request from the validated envelope.
+     * `initialize`-scoped value. The accessor remains functional where `createMcpHandler`
+     * serves the 2026-07-28 era: it backfills it per request from the validated envelope.
      */
     getClientCapabilities(): ClientCapabilities | undefined {
         return this._clientCapabilities;
@@ -979,8 +1014,8 @@ export class Server extends Protocol<ServerContext> {
      * @deprecated Read client identity from the per-request handler context instead: on
      * 2026-07-28 (per-request envelope) requests `ctx.mcpReq.envelope` carries the client's
      * name and version, while on 2025-era connections this accessor keeps returning the
-     * `initialize`-scoped value. The accessor remains functional — instances serving the
-     * 2026-07-28 era are backfilled per request from the validated envelope.
+     * `initialize`-scoped value. The accessor remains functional where `createMcpHandler`
+     * serves the 2026-07-28 era: it backfills it per request from the validated envelope.
      */
     getClientVersion(): Implementation | undefined {
         return this._clientVersion;

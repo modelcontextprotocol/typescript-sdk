@@ -43,6 +43,7 @@ import type {
     RequestOptions,
     ResolvedInputRequiredDriverConfig,
     Result,
+    SdkLogger,
     ServerCapabilities,
     StandardSchemaV1,
     SubscribeRequest,
@@ -53,11 +54,15 @@ import type {
     XMcpHeaderScanResult
 } from '@modelcontextprotocol/core-internal';
 import {
+    assertExtensionCapabilitiesUnowned,
+    assertWrappable,
     buildMcpParamHeaders,
     codecForVersion,
     DEFAULT_REQUEST_TIMEOUT_MSEC,
     DiscoverResultSchema,
     HEADER_MISMATCH_ERROR_CODE,
+    instanceLogger,
+    isInputRequiredResult,
     isJSONRPCErrorResponse,
     isJSONRPCRequest,
     isModernProtocolVersion,
@@ -76,10 +81,16 @@ import {
     SdkError,
     SdkErrorCode,
     SERVER_INFO_META_KEY,
+    setInstanceLogger,
+    setProtocolInstrumentation,
     SUBSCRIPTION_ID_META_KEY,
     SUPPORTED_MODERN_PROTOCOL_VERSIONS
 } from '@modelcontextprotocol/core-internal';
 
+import { currentEpoch, tokenTrackerOf } from './authEpoch';
+import type { ClientExtension } from './extension';
+import { installClientExtensions } from './extension';
+import { defaultInstrumentation } from './openTelemetry';
 import type { PriorDiscovery } from './probeClassifier';
 import type { CacheMode, CacheScope, ResponseCacheStore } from './responseCache';
 import { ClientResponseCache, InMemoryResponseCacheStore, MAX_CACHE_TTL_MS } from './responseCache';
@@ -126,7 +137,7 @@ function applyElicitationDefaults(schema: JsonSchemaType | undefined, data: unkn
                 obj[key] = propSchema.default;
             }
             // Recurse into existing nested objects/arrays
-            if (obj[key] !== undefined) {
+            if (Object.hasOwn(obj, key)) {
                 applyElicitationDefaults(propSchema, obj[key]);
             }
         }
@@ -182,9 +193,29 @@ export function getSupportedElicitationModes(capabilities: ClientCapabilities['e
 
 export type ClientOptions = ProtocolOptions & {
     /**
+     * Extensions to set up at construction, in order. Each is advertised under
+     * `capabilities.extensions[id]` as `{}`, then its `setup` runs with a
+     * `ClientExtensionContext`. A duplicate id fails construction before any
+     * extension is set up.
+     *
+     * Experimental: may change in a minor release while the extensions SEPs settle.
+     *
+     * @experimental
+     */
+    extensions?: readonly ClientExtension[];
+
+    /**
      * Capabilities to advertise as being supported by this client.
      */
     capabilities?: ClientCapabilities;
+
+    /**
+     * Console-compatible sink for local SDK diagnostics. This does not affect MCP protocol
+     * logging (`notifications/message`). Omitted methods discard diagnostics at that level.
+     *
+     * @default console
+     */
+    logger?: SdkLogger;
 
     /**
      * JSON Schema validator for tool output validation.
@@ -435,6 +466,58 @@ const LIST_CHANGED_EVICTIONS: Readonly<Record<string, readonly string[]>> = {
 
 const DEFAULT_LIST_MAX_PAGES = 64;
 
+// How an `openStream` request ended: `local` on close(), `graceful` on a result, else `remote` (`error` on an error response or failed send).
+export type StreamEnd = { cause: 'local' } | { cause: 'graceful'; result: Record<string, unknown> } | { cause: 'remote'; error?: Error };
+
+// A long-lived request opened by `clientInternals.openStream`; `id` is its JSON-RPC id and the subscription id its frames carry.
+export interface StreamHandle {
+    readonly id: string;
+    close(): Promise<void>;
+}
+
+// Package-internal (not exported from the package): what the `ext/` clients share with Client. Not a static block, which would keep Client in every bundle.
+export const clientInternals: {
+    openStream(
+        client: Client,
+        request: { method: string; params: Record<string, unknown> },
+        handlers: { onNotification(notification: JSONRPCNotification): void; onEnd(end: StreamEnd): void },
+        options?: { headers?: Readonly<Record<string, string>> }
+    ): StreamHandle;
+    // Runs `listener` whenever the client's connection closes or a fresh connect replaces it, until the returned function removes it.
+    onClose(client: Client, listener: () => void): () => void;
+    enforceStrictCapabilities(client: Client): boolean;
+    logger(client: Client): SdkLogger;
+    walkPages<R extends { nextCursor?: string }>(
+        client: Client,
+        method: string,
+        fetchPage: (cursor: string | undefined) => Promise<R>,
+        items: (page: R) => unknown[]
+    ): Promise<R>;
+    readResource(
+        client: Client,
+        params: ReadResourceRequest['params'],
+        options?: CacheableRequestOptions
+    ): Promise<{ result: ReadResourceResult; cached: boolean }>;
+    /** `Client.callTool`'s steps around the caller's own `tools/call` send, which may receive another result kind. */
+    callToolSteps<R>(
+        client: Client,
+        params: CallToolRequest['params'],
+        options: CallToolRequestOptions | undefined,
+        send: (options: CallToolRequestOptions | undefined) => Promise<R>
+    ): Promise<{ result: R; validateOutput: (result: CallToolResult) => void }>;
+} = {
+    openStream: (client, request, handlers, options) => client['_openStream'](request, handlers, options),
+    onClose: (client, listener) => {
+        client['_closeListeners'].add(listener);
+        return () => void client['_closeListeners'].delete(listener);
+    },
+    enforceStrictCapabilities: client => client['_enforceStrictCapabilities'],
+    logger: client => instanceLogger(client),
+    walkPages: (client, method, fetchPage, items) => client['_walkPages'](method, fetchPage, items),
+    readResource: (client, params, options) => client['_readResource'](params, options),
+    callToolSteps: (client, params, options, send) => client['_callToolSteps'](params, options, send)
+};
+
 /**
  * A handle to an open `subscriptions/listen` stream (protocol revision
  * 2026-07-28). Change notifications delivered on the stream dispatch to the
@@ -567,6 +650,11 @@ export class Client extends Protocol<ClientContext> {
      */
     private _listenState = new Map<string, ListenStateEntry>();
     private _nextListenId = 0;
+    // Live `openStream` requests keyed by their `stream:N` id; an entry is removed when its stream ends.
+    private _streamState = new Map<string, { onNotification(notification: JSONRPCNotification): void; end(end: StreamEnd): void }>();
+    private _nextStreamId = 0;
+    // Run by `_onclose` and `_resetConnectionState` after the request streams end; added through `clientInternals.onClose`.
+    private _closeListeners = new Set<() => void>();
     /** The auto-opened subscription backing ClientOptions.listChanged on a modern connection. */
     private _autoOpenedSubscription?: McpSubscription;
     /** Backing store for {@linkcode getDiscoverResult}. Per-connection. */
@@ -600,6 +688,8 @@ export class Client extends Protocol<ClientContext> {
             }
         }
         this._listenState.clear();
+        this._endStreams();
+        this._runCloseListeners();
         // Debounce timers are connection-scoped: a callback armed on a
         // connection that is now gone must not fire onto whatever connection
         // (if any) replaces it.
@@ -634,6 +724,8 @@ export class Client extends Protocol<ClientContext> {
         options?: ClientOptions
     ) {
         super(options);
+        setInstanceLogger(this, options?.logger);
+        if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
         this._enforceStrictCapabilities = options?.enforceStrictCapabilities ?? false;
@@ -658,6 +750,8 @@ export class Client extends Protocol<ClientContext> {
         if (options?.listChanged) {
             this._listChangedConfig = options.listChanged;
         }
+
+        installClientExtensions(this, options?.extensions ?? [], options?.capabilities);
     }
 
     protected override buildContext(ctx: BaseContext, _transportInfo?: MessageExtraInfo): ClientContext {
@@ -790,6 +884,7 @@ export class Client extends Protocol<ClientContext> {
         if (this.transport) {
             throw new Error('Cannot register capabilities after connecting to transport');
         }
+        assertExtensionCapabilitiesUnowned(this, capabilities);
 
         this._capabilities = mergeCapabilities(this._capabilities, capabilities);
     }
@@ -1499,6 +1594,10 @@ export class Client extends Protocol<ClientContext> {
         }
     }
 
+    protected override assertMiddlewareMethod(method: string): void {
+        assertWrappable('client', method);
+    }
+
     protected assertRequestHandlerCapability(method: string): void {
         switch (method) {
             // Deprecated as of protocol version 2026-07-28 (SEP-2577); remains
@@ -1606,7 +1705,9 @@ export class Client extends Protocol<ClientContext> {
     async listPrompts(params?: ListPromptsRequest['params'], options?: CacheableRequestOptions): Promise<ListPromptsResult> {
         if (!this._serverCapabilities?.prompts && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support prompts
-            console.debug('Client.listPrompts() called but server does not advertise prompts capability - returning empty list');
+            instanceLogger(this).debug?.(
+                'Client.listPrompts() called but server does not advertise prompts capability - returning empty list'
+            );
             return { prompts: [] };
         }
         if (params?.cursor !== undefined) {
@@ -1646,7 +1747,9 @@ export class Client extends Protocol<ClientContext> {
     async listResources(params?: ListResourcesRequest['params'], options?: CacheableRequestOptions): Promise<ListResourcesResult> {
         if (!this._serverCapabilities?.resources && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support resources
-            console.debug('Client.listResources() called but server does not advertise resources capability - returning empty list');
+            instanceLogger(this).debug?.(
+                'Client.listResources() called but server does not advertise resources capability - returning empty list'
+            );
             return { resources: [] };
         }
         if (params?.cursor !== undefined) {
@@ -1675,7 +1778,7 @@ export class Client extends Protocol<ClientContext> {
     ): Promise<ListResourceTemplatesResult> {
         if (!this._serverCapabilities?.resources && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support resources
-            console.debug(
+            instanceLogger(this).debug?.(
                 'Client.listResourceTemplates() called but server does not advertise resources capability - returning empty list'
             );
             return { resourceTemplates: [] };
@@ -1725,26 +1828,12 @@ export class Client extends Protocol<ClientContext> {
         // when it observes the bump (the result still returns to the caller —
         // it just is not cached).
         const generation = this._cache.captureGeneration(method);
-        const acc = (await this.request({ method, ...(baseParams && { params: { ...baseParams } }) }, options)) as R;
-        let cursor = acc.nextCursor;
-        let previous = acc;
-        let pages = 1;
-        while (cursor !== undefined) {
-            if (this._listMaxPages !== 0 && pages >= this._listMaxPages) {
-                throw new SdkError(
-                    SdkErrorCode.ListPaginationExceeded,
-                    `${method}: exceeded listMaxPages (${this._listMaxPages}); server pagination did not terminate`,
-                    { method, listMaxPages: this._listMaxPages }
-                );
-            }
-            const page = (await this.request({ method, params: { ...baseParams, cursor } }, options)) as R;
-            // Same items and same cursor as the page before: the server made no progress.
-            if (page.nextCursor === cursor && JSON.stringify(items(page)) === JSON.stringify(items(previous))) break;
-            items(acc).push(...items(page));
-            previous = page;
-            cursor = page.nextCursor;
-            pages++;
-        }
+        const epoch = tokenTrackerOf(this.transport)?.epoch();
+        const fetchPage = (cursor: string | undefined): Promise<R> => {
+            const params = cursor === undefined ? baseParams && { ...baseParams } : { ...baseParams, cursor };
+            return this.request({ method, ...(params && { params }) }, options) as Promise<R>;
+        };
+        const acc = await this._walkPages(method, fetchPage, items);
         // delete, not `= undefined`: the cache's JSON codec drops
         // explicit-undefined properties, so only absence keeps
         // `'nextCursor' in result` identical between wire and cache hit.
@@ -1757,7 +1846,36 @@ export class Client extends Protocol<ClientContext> {
         // while the freshness gate in `_serveFromCache` never serves it.
         // Page-1 carries the result-level `ttlMs`/`cacheScope` (`acc` IS the
         // mutated page-1 object).
-        await this._cache.write(method, acc, generation, this._freshness(acc));
+        await this._cache.write(method, acc, generation, this._freshness(acc), epoch);
+        return acc;
+    }
+
+    // Every page's items appended to page 1's: `listMaxPages` caps the walk, a page repeating the one before ends it.
+    private async _walkPages<R extends { nextCursor?: string }>(
+        method: string,
+        fetchPage: (cursor: string | undefined) => Promise<R>,
+        items: (result: R) => unknown[]
+    ): Promise<R> {
+        const acc = await fetchPage(undefined);
+        let cursor = acc.nextCursor;
+        let previous = acc;
+        let pages = 1;
+        while (cursor !== undefined) {
+            if (this._listMaxPages !== 0 && pages >= this._listMaxPages) {
+                throw new SdkError(
+                    SdkErrorCode.ListPaginationExceeded,
+                    `${method}: exceeded listMaxPages (${this._listMaxPages}); server pagination did not terminate`,
+                    { method, listMaxPages: this._listMaxPages }
+                );
+            }
+            const page = await fetchPage(cursor);
+            // Same items and same cursor as the page before: the server made no progress.
+            if (page.nextCursor === cursor && JSON.stringify(items(page)) === JSON.stringify(items(previous))) break;
+            items(acc).push(...items(page));
+            previous = page;
+            cursor = page.nextCursor;
+            pages++;
+        }
         return acc;
     }
 
@@ -1801,7 +1919,10 @@ export class Client extends Protocol<ClientContext> {
         options: CacheableRequestOptions | undefined
     ): Promise<R | undefined> {
         if (options?.cacheMode === 'bypass' || options?.cacheMode === 'refresh') return undefined;
-        const hit = await this._cache.read(method, params).catch(error => void this._reportStoreError(error));
+        const tracker = tokenTrackerOf(this.transport);
+        const hit = await this._cache
+            .read(method, params, tracker && (() => currentEpoch(tracker, options)))
+            .catch(error => void this._reportStoreError(error));
         if (hit !== undefined) {
             // A pre-aborted caller signal must reject the same way it would on
             // the wire path (`Protocol.request()` wraps an already-aborted
@@ -1882,19 +2003,29 @@ export class Client extends Protocol<ClientContext> {
      * unbounded).
      */
     async readResource(params: ReadResourceRequest['params'], options?: CacheableRequestOptions): Promise<ReadResourceResult> {
+        const { result } = await this._readResource(params, options);
+        return result;
+    }
+
+    // `readResource`, and whether the result came from the response cache.
+    private async _readResource(
+        params: ReadResourceRequest['params'],
+        options: CacheableRequestOptions | undefined
+    ): Promise<{ result: ReadResourceResult; cached: boolean }> {
         const hit = await this._serveFromCache<ReadResourceResult>('resources/read', params.uri, options);
-        if (hit !== undefined) return hit;
+        if (hit !== undefined) return { result: hit, cached: true };
         // Capture the per-URI eviction generation BEFORE the request: a
         // `notifications/resources/updated` for this URI arriving while the
         // read is in flight bumps it (via `evictKey`), and the terminal
         // `write` skips so the now-stale body is not re-cached. Same guard as
         // the list verbs' `_listAllPages`, keyed by `{method, uri}`.
         const generation = this._cache.captureGeneration('resources/read', params.uri);
+        const epoch = tokenTrackerOf(this.transport)?.epoch();
         const result = await this.request({ method: 'resources/read', params }, options);
         if (options?.cacheMode !== 'bypass') {
             const freshness = this._freshness(result, params.uri);
             if (freshness.expiresAt > this._cache.now()) {
-                await this._cache.write('resources/read', result, generation, freshness);
+                await this._cache.write('resources/read', result, generation, freshness, epoch);
             } else if (options?.cacheMode === 'refresh') {
                 // ttl≤0 → drop any held positive-TTL entry so the next
                 // default-mode read fetches fresh — a `'refresh'` that
@@ -1908,7 +2039,7 @@ export class Client extends Protocol<ClientContext> {
                 await this._cache.evictKey('resources/read', params.uri);
             }
         }
-        return result;
+        return { result, cached: false };
     }
 
     /** Subscribes to change notifications for a resource. The server must support resource subscriptions. */
@@ -2134,6 +2265,90 @@ export class Client extends Protocol<ClientContext> {
         return { honoredFilter: honored, close, closed };
     }
 
+    // `clientInternals.openStream`: a request that stays open with no timer, sent directly on the transport as listen() is.
+    private _openStream(
+        request: { method: string; params: Record<string, unknown> },
+        handlers: { onNotification(notification: JSONRPCNotification): void; onEnd(end: StreamEnd): void },
+        options?: { headers?: Readonly<Record<string, string>> }
+    ): StreamHandle {
+        const transport = this.transport;
+        if (transport === undefined) {
+            throw new SdkError(SdkErrorCode.NotConnected, 'Not connected');
+        }
+        // A string id from a Client-owned counter, like `listen:N`, so it cannot collide with Protocol's numeric ids.
+        const id = `stream:${this._nextStreamId++}`;
+        const requestAbort = new AbortController();
+        // Unregisters the stream and aborts its request; false when it has already ended.
+        const detach = (): boolean => {
+            if (!this._streamState.delete(id)) return false;
+            requestAbort.abort();
+            return true;
+        };
+        const end = (outcome: StreamEnd): void => {
+            if (detach()) handlers.onEnd(outcome);
+        };
+        // Registered before the send so a synchronously delivered frame or response finds it.
+        this._streamState.set(id, { onNotification: handlers.onNotification, end });
+
+        const callerMeta = request.params['_meta'] as Record<string, unknown> | undefined;
+        const message: JSONRPCRequest = {
+            jsonrpc: '2.0',
+            id,
+            method: request.method,
+            params: { ...request.params, _meta: { ...this._outboundMetaEnvelope(), ...callerMeta } }
+        };
+        const onSendFailure = (error: unknown): void =>
+            end({ cause: 'remote', error: error instanceof Error ? error : new Error(String(error)) });
+        try {
+            transport
+                .send(message, {
+                    requestSignal: requestAbort.signal,
+                    onRequestStreamEnd: () => end({ cause: 'remote' }),
+                    headers: options?.headers
+                })
+                .catch(onSendFailure);
+        } catch (error) {
+            onSendFailure(error);
+        }
+
+        return {
+            id,
+            close: async () => {
+                if (!detach()) return;
+                // As in Protocol.request, the abort is the cancellation on a 2026-07-28 per-request stream; elsewhere the cancel is sent, not awaited.
+                if (this.getProtocolEra() !== 'modern' || transport.hasPerRequestStream !== true) {
+                    void this.notification({ method: 'notifications/cancelled', params: { requestId: id } }).catch(() => {});
+                }
+                handlers.onEnd({ cause: 'local' });
+            }
+        };
+    }
+
+    // Runs the `clientInternals.onClose` listeners from a snapshot; a throwing one goes to `onerror` and the rest still run.
+    private _runCloseListeners(): void {
+        const listeners = [...this._closeListeners];
+        for (const listener of listeners) {
+            try {
+                listener();
+            } catch (error) {
+                this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+            }
+        }
+    }
+
+    // Ends every live `openStream` request as `remote`: the connection it was sent on is gone.
+    private _endStreams(): void {
+        // A snapshot, so a stream that an `onEnd` reopens is not ended (and reopened again) by this same loop.
+        const live = [...this._streamState.values()];
+        for (const stream of live) {
+            try {
+                stream.end({ cause: 'remote' });
+            } catch (error) {
+                this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+            }
+        }
+    }
+
     /**
      * The subscription auto-opened by `ClientOptions.listChanged` on a modern
      * connection — the listen filter is the intersection of the configured
@@ -2159,6 +2374,15 @@ export class Client extends Protocol<ClientContext> {
      * being silently swallowed.
      */
     protected override _onnotification(raw: JSONRPCNotification, extra?: MessageExtraInfo): void {
+        // A frame of a live `openStream` request goes to that stream only, never to the global handlers.
+        const streamId = (raw.params as { _meta?: Record<string, unknown> } | undefined)?._meta?.[SUBSCRIPTION_ID_META_KEY];
+        const stream = typeof streamId === 'string' ? this._streamState.get(streamId) : undefined;
+        if (stream !== undefined) {
+            stream.onNotification(raw);
+            return;
+        }
+        // A frame of an `openStream` request that has ended is dropped; an id this Client never issued is not.
+        if (typeof streamId === 'string' && /^stream:\d+$/.test(streamId) && Number(streamId.slice(7)) < this._nextStreamId) return;
         // Response-cache invalidation: a `list_changed` notification means the
         // matching cached list result is stale. Evict (do NOT refetch) before
         // dispatch so a handler that reaches the cache observes the cleared
@@ -2233,6 +2457,16 @@ export class Client extends Protocol<ClientContext> {
      */
     protected override _onresponse(response: JSONRPCResponse): void {
         const id = response.id;
+        // A response to a live `openStream` request ends it: a result gracefully, an error response remotely.
+        const stream = typeof id === 'string' ? this._streamState.get(id) : undefined;
+        if (stream !== undefined) {
+            stream.end(
+                isJSONRPCErrorResponse(response)
+                    ? { cause: 'remote', error: ProtocolError.fromError(response.error.code, response.error.message, response.error.data) }
+                    : { cause: 'graceful', result: response.result }
+            );
+            return;
+        }
         const entry = typeof id === 'string' ? this._listenState.get(id) : undefined;
         if (entry !== undefined) {
             if (isJSONRPCErrorResponse(response)) {
@@ -2273,14 +2507,20 @@ export class Client extends Protocol<ClientContext> {
      * hanging.
      */
     protected override _onclose(): void {
-        if (this._listenState.size > 0) {
-            const reason = new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
-            for (const entry of this._listenState.values()) {
-                entry.settle({ cause: 'remote', error: reason });
+        try {
+            if (this._listenState.size > 0) {
+                const reason = new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
+                for (const entry of this._listenState.values()) {
+                    entry.settle({ cause: 'remote', error: reason });
+                }
+                this._listenState.clear();
             }
-            this._listenState.clear();
+            this._endStreams();
+            this._runCloseListeners();
+        } finally {
+            // Base teardown runs even if a callback above throws, so pending requests and timers are always settled.
+            super._onclose();
         }
-        super._onclose();
     }
 
     /**
@@ -2325,6 +2565,24 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     async callTool(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<CallToolResult> {
+        const { result, validateOutput } = await this._callToolSteps(params, options, sendOptions =>
+            this.request({ method: 'tools/call', params }, sendOptions)
+        );
+        validateOutput(result);
+        return result;
+    }
+
+    /**
+     * What `callTool` does around its one `tools/call` send: `Mcp-Param-*`
+     * header mirroring, the one-refresh retry on `HEADER_MISMATCH`, and the
+     * tool's output validator, returned for the caller to apply to the
+     * result that is the tool's output.
+     */
+    private async _callToolSteps<R>(
+        params: CallToolRequest['params'],
+        options: CallToolRequestOptions | undefined,
+        send: (options: CallToolRequestOptions | undefined) => Promise<R>
+    ): Promise<{ result: R; validateOutput: (result: CallToolResult) => void }> {
         // SEP-2243 `Mcp-Param-*` mirroring (protocol revision 2026-07-28; the
         // 5-step client algorithm, steps 3–5). Modern-era only — the legacy
         // `callTool` path is byte-untouched. Transports that share a single
@@ -2395,9 +2653,9 @@ export class Client extends Protocol<ClientContext> {
         // The method-keyed request() path validates the era registry's plain
         // CallToolResult schema — with the result map aligned to the typed
         // map there is no wider union to narrow away.
-        let result: CallToolResult;
+        let result: R;
         try {
-            result = await this.request({ method: 'tools/call', params }, await buildSendOptions());
+            result = await send(await buildSendOptions());
         } catch (error) {
             // SEP-2243 one-refresh-on-miss: a `HEADER_MISMATCH` rejection on a
             // modern connection means the server enforced an `Mcp-Param-*`
@@ -2438,11 +2696,18 @@ export class Client extends Protocol<ClientContext> {
                 .outputValidator(params.name, tool => this._compileOutputValidator(tool))
                 .catch(error_ => void this._reportStoreError(error_));
             assertCompiled();
-            result = await this.request({ method: 'tools/call', params }, await buildSendOptions());
+            result = await send(await buildSendOptions());
         }
 
         const validator = compiled !== undefined && compiled.ok ? compiled.validator : undefined;
-        if (validator) {
+        // Bound, not a closure: a task keeps this check, which must not keep the call's arguments alive.
+        return { result, validateOutput: this._assertToolOutput.bind(this, params.name, validator) };
+    }
+
+    /** Throws when `result` does not satisfy the tool's output schema; `validator` is `undefined` for a tool without one. */
+    private _assertToolOutput(toolName: string, validator: JsonSchemaValidator<unknown> | undefined, result: CallToolResult): void {
+        // An input_required result is not the tool's output yet; validate the completed retry instead.
+        if (validator && !isInputRequiredResult(result)) {
             // If tool has outputSchema, it MUST return structuredContent (unless it's an error).
             // SEP-2106: presence is `=== undefined`, not falsy — `null`/`0`/`false`/`""` are legal
             // values and are validated below (so a falsy value against an object-typed schema still
@@ -2450,7 +2715,7 @@ export class Client extends Protocol<ClientContext> {
             if (result.structuredContent === undefined && !result.isError) {
                 throw new ProtocolError(
                     ProtocolErrorCode.InvalidRequest,
-                    `Tool ${params.name} has an output schema but did not return structured content`
+                    `Tool ${toolName} has an output schema but did not return structured content`
                 );
             }
 
@@ -2477,8 +2742,6 @@ export class Client extends Protocol<ClientContext> {
                 }
             }
         }
-
-        return result;
     }
 
     /**
@@ -2511,7 +2774,7 @@ export class Client extends Protocol<ClientContext> {
     async listTools(params?: ListToolsRequest['params'], options?: CacheableRequestOptions): Promise<ListToolsResult> {
         if (!this._serverCapabilities?.tools && !this._enforceStrictCapabilities) {
             // Respect capability negotiation: server does not support tools
-            console.debug('Client.listTools() called but server does not advertise tools capability - returning empty list');
+            instanceLogger(this).debug?.('Client.listTools() called but server does not advertise tools capability - returning empty list');
             return { tools: [] };
         }
         if (params?.cursor !== undefined) {
@@ -2558,7 +2821,9 @@ export class Client extends Protocol<ClientContext> {
         const filtered = result.tools.filter(tool => {
             const scan = scanXMcpHeaderDeclarations(tool.inputSchema);
             if (!scan.valid) {
-                console.warn(`[mcp-sdk] excluding tool '${tool.name}' from tools/list: invalid x-mcp-header declaration — ${scan.reason}`);
+                instanceLogger(this).warn?.(
+                    `[mcp-sdk] excluding tool '${tool.name}' from tools/list: invalid x-mcp-header declaration — ${scan.reason}`
+                );
                 return false;
             }
             return true;

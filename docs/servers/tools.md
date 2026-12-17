@@ -116,7 +116,13 @@ server.registerTool(
 );
 ```
 
-The SDK validates `structuredContent` against `outputSchema` before the result leaves your server, and advertises the derived JSON Schema in `tools/list` so clients can validate it too.
+To have TypeScript check the result too, give the callback the type `ToolCallback<typeof inputSchema, typeof outputSchema>`. A successful result must then include `structuredContent` that matches the schema. Results with `isError: true` and [input-required results](input-required.md) are exempt. Without that type, `registerTool` accepts any tool result that includes `content`. A callback that can return a result without `content` must match the schema.
+
+With that type, the value must satisfy both the input and the output side of the schema, because the SDK sends it as is: supply fields that have a `.default()`, and give coerced fields their output type. A `.transform()` whose output is not a valid input cannot be satisfied. A schema with no static output type, such as an untyped `fromJsonSchema(...)`, is not checked at compile time.
+
+The SDK validates `structuredContent` against `outputSchema` at runtime before the result leaves your server, and advertises the derived JSON Schema in `tools/list` so clients can validate it too. The runtime check always runs. It also covers JavaScript callers, values cast with `as`, and constraints TypeScript cannot express, such as `.min()`, `.email()` or `.refine()`.
+
+With a typed `outputSchema` you may leave out `content`; the server then sends the JSON of `structuredContent` as a single text block, so clients that ignore `structuredContent` still see the result. Supply your own `content` to control that text.
 
 Calling `product-details` with `{ name: 'Travel mug' }` returns both renderings:
 
