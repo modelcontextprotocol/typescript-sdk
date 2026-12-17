@@ -352,7 +352,7 @@ export class ClientResponseCache {
 
     // Results that pass through middleware belong to this client, so they get a store no other client sees.
     keepLocal(method: string): void {
-        if (!this._isUserSupplied || this._localStores.has(method)) return;
+        if (this._localStores.has(method)) return;
         this._localStores.set(method, new InMemoryResponseCacheStore());
     }
 
@@ -360,6 +360,10 @@ export class ClientResponseCache {
     private async _probeTools(): Promise<CacheEntry | undefined> {
         const entry = await this._probe('tools/list');
         return entry ?? (this._localStores.has('tools/list') ? this._probe('tools/list', undefined, this._store) : undefined);
+    }
+
+    localFollowsToken(method: string): boolean {
+        return this._cachePartition === '' && this._localStores.has(method);
     }
 
     private _storeFor(method: string): ResponseCacheStore {
@@ -595,8 +599,8 @@ export class ClientResponseCache {
     ): Promise<{ value: unknown } | undefined> {
         const entry = await this._probe(method, params);
         if (entry?.expiresAt === undefined || !(entry.expiresAt > this.now())) return undefined;
-        // Without a `cachePartition`, entries follow the access token.
-        if (entry.scope !== 'public' && this._cachePartition === '' && currentEpoch !== undefined) {
+        // Without a `cachePartition`, entries follow the access token; middleware may have personalised a public one.
+        if ((entry.scope !== 'public' || this._localStores.has(method)) && this._cachePartition === '' && currentEpoch !== undefined) {
             const fetched = this._fetchedIn.get(genKey(method, params ?? ''));
             const current = await currentEpoch();
             // An entry from another client or connection is served only until the token first changes.

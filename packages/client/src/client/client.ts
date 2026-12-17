@@ -1887,6 +1887,7 @@ export class Client extends Protocol<ClientContext> {
         // while the freshness gate in `_serveFromCache` never serves it.
         // Page-1 carries the result-level `ttlMs`/`cacheScope` (`acc` IS the
         // mutated page-1 object).
+        if (this._cache.localFollowsToken(method)) await this._observeToken(options);
         await this._cache.write(method, acc, generation, this._freshness(acc), epoch);
         return acc;
     }
@@ -1979,6 +1980,12 @@ export class Client extends Protocol<ClientContext> {
         return undefined;
     }
 
+    // Middleware may answer without a send, which is what normally notices a token change.
+    private async _observeToken(options: RequestOptions | undefined): Promise<void> {
+        const tracker = tokenTrackerOf(this.transport);
+        if (tracker !== undefined) await currentEpoch(tracker, options);
+    }
+
     /** Route a custom-store failure to `onerror` without aborting the surrounding dispatch. */
     private _reportStoreError(e: unknown): void {
         this.onerror?.(e instanceof Error ? e : new Error(String(e)));
@@ -2066,6 +2073,7 @@ export class Client extends Protocol<ClientContext> {
         if (options?.cacheMode !== 'bypass') {
             const freshness = this._freshness(result, params.uri);
             if (freshness.expiresAt > this._cache.now()) {
+                if (this._cache.localFollowsToken('resources/read')) await this._observeToken(options);
                 await this._cache.write('resources/read', result, generation, freshness, epoch);
             } else if (options?.cacheMode === 'refresh') {
                 // ttl≤0 → drop any held positive-TTL entry so the next
