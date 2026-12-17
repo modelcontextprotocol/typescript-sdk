@@ -197,6 +197,11 @@ export class UriTemplate {
         return str.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
     }
 
+    private literalToRegExp(literal: string): string {
+        // A URI percent-encodes spaces and non-ASCII characters (RFC 6570 section 3.1); lone surrogates have no encoding.
+        return this.escapeRegExp(literal).replaceAll(/[^!-~\p{Surrogate}]/gu, char => `(?:${char}|${encodeURIComponent(char)})`);
+    }
+
     private partToRegExp(part: {
         name: string;
         operator: string;
@@ -257,9 +262,11 @@ export class UriTemplate {
         let pattern = '^';
         const names: Array<{ name: string; exploded: boolean }> = [];
 
-        for (const part of this.parts) {
+        for (const [index, part] of this.parts.entries()) {
             if (typeof part === 'string') {
-                pattern += this.escapeRegExp(part);
+                // Once encoded, a separator within a path segment can't be told apart from the values around it.
+                const isSeparator = index > 0 && index < this.parts.length - 1 && !part.includes('/');
+                pattern += isSeparator ? this.escapeRegExp(part) : this.literalToRegExp(part);
             } else {
                 const patterns = this.partToRegExp(part);
                 for (const { pattern: partPattern, name } of patterns) {

@@ -108,13 +108,14 @@ describe('clientInternals.openStream', () => {
         await frame('stream:1', { eventId: 'e1' });
         await frame('stream:7', { eventId: 'e2' });
         await frame('listen:7', { eventId: 'e3' });
+        await frame('stream:orders', { eventId: 'e4' });
         await flush();
         expect(first.notifications).toEqual([]);
         expect(second.notifications).toMatchObject([
             { method: EVENT, params: { eventId: 'e1', _meta: { [SUBSCRIPTION_ID_META_KEY]: 'stream:1' } } }
         ]);
-        // A `stream:` id no live stream owns is dropped; any other id reaches the global handler.
-        expect(global).toMatchObject([{ eventId: 'e3' }]);
+        // An id this Client never issued reaches the global handler.
+        expect(global).toMatchObject([{ eventId: 'e2' }, { eventId: 'e3' }, { eventId: 'e4' }]);
         await client.close();
     });
 

@@ -1040,7 +1040,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
             () => scope?.end({ type: 'delivered' }),
             error => {
                 scope?.end({ type: 'failed', error });
-                this._onerror(new Error(`Uncaught error in notification handler: ${error}`));
+                this._onerror(new Error(`Uncaught error in notification handler: ${error}`, { cause: error }));
             }
         );
     }
@@ -1084,7 +1084,9 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 id: request.id,
                 error: { code, message, ...(data !== undefined && { data }) }
             };
-            capturedTransport?.send(errorResponse).catch(error => this._onerror(new Error(`Failed to send an error response: ${error}`)));
+            capturedTransport
+                ?.send(errorResponse)
+                .catch(error => this._onerror(new Error(`Failed to send an error response: ${error}`, { cause: error })));
         };
 
         // Edge→instance handoff check: a classification that disagrees with
@@ -1258,7 +1260,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     try {
                         encoded = codec.encodeResult(request.method, result, this._outboundServerInfo());
                     } catch (error) {
-                        this._onerror(new Error(`Failed to encode result for ${request.method}: ${error}`));
+                        this._onerror(new Error(`Failed to encode result for ${request.method}: ${error}`, { cause: error }));
                         sendErrorResponse(ProtocolErrorCode.InternalError, 'Internal error');
                         return;
                     }
@@ -1300,7 +1302,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     await capturedTransport?.send(errorResponse);
                 }
             )
-            .catch(error => this._onerror(new Error(`Failed to send response: ${error}`)))
+            .catch(error => this._onerror(new Error(`Failed to send response: ${error}`, { cause: error })))
             .finally(() => {
                 if (this._requestHandlerAbortControllers.get(request.id) === abortController) {
                     this._requestHandlerAbortControllers.delete(request.id);
@@ -1684,7 +1686,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                                 }
                             }),
                             { relatedRequestId, resumptionToken, onresumptiontoken }
-                        ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`)));
+                        ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`, { cause: error })));
                     }
                 } else {
                     // Modern-era per-request-stream transport: aborting the

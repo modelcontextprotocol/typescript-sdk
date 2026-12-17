@@ -283,6 +283,7 @@ export type WebhookSendOutcome = { status: number; body: string } | { error: 'co
  * rejects is reported to `onerror` and its POST fails as `connection_refused`,
  * so an event delivery is retried, or handed to `webhookRetryQueue`, as after
  * any failed attempt, and an endpoint verification fails.
+ * It must refuse private addresses itself, as `nodeWebhookSender()` does.
  *
  * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
  *

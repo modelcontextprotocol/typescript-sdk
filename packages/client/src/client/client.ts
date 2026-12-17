@@ -2405,8 +2405,8 @@ export class Client extends Protocol<ClientContext> {
             stream.onNotification(raw);
             return;
         }
-        // A frame of an `openStream` request that has ended is dropped: `stream:` ids are this Client's own.
-        if (typeof streamId === 'string' && streamId.startsWith('stream:')) return;
+        // A frame of an `openStream` request that has ended is dropped; an id this Client never issued is not.
+        if (typeof streamId === 'string' && /^stream:\d+$/.test(streamId) && Number(streamId.slice(7)) < this._nextStreamId) return;
         // Response-cache invalidation: a `list_changed` notification means the
         // matching cached list result is stale. Evict (do NOT refetch) before
         // dispatch so a handler that reaches the cache observes the cleared
