@@ -1,8 +1,10 @@
 import type {
     ClientCapabilities,
     ClientContext,
+    ClientOutgoingMethod,
     InferHandlerResult,
     JSONObject,
+    OutgoingRequestMiddleware,
     RequestMethod,
     RequestMiddleware,
     StandardSchemaV1
@@ -78,13 +80,22 @@ export interface ClientExtensionContext {
      */
     require(extensionId: `${string}/${string}`): void;
     /**
+     * Middleware around a core request only a client sends, such as
+     * `tools/call`. Runs outside middleware the application adds, and inside
+     * middleware from extensions earlier in `extensions`. See `Client.use`.
+     */
+    use<M extends ClientOutgoingMethod>(method: M, middleware: OutgoingRequestMiddleware<M>): void;
+    /**
      * Middleware around whatever handler serves a server-to-client request
      * `method`. Throws a `TypeError` for a method it could never wrap, such as
-     * a notification or a request the client sends. Runs outside middleware
+     * a notification or `initialize`. Runs outside middleware
      * the application adds with `client.use`, and inside middleware from
      * extensions earlier in `extensions`. See `Protocol.use`.
      */
-    use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): void;
+    use<M extends RequestMethod | (string & {})>(
+        method: Exclude<M, ClientOutgoingMethod>,
+        middleware: RequestMiddleware<ClientContext>
+    ): void;
     /**
      * Registers the handler for a custom server-to-client request, like
      * `Client.setRequestHandler` with schemas, but checked: throws when `name`
@@ -130,8 +141,8 @@ function contextFor(client: Client, id: string, installed: ReadonlySet<string>):
         require(extensionId) {
             requireExtension('client', installed, id, extensionId);
         },
-        use(method, middleware) {
-            useAsExtension(client, method, middleware);
+        use(method: string, middleware: unknown) {
+            useAsExtension(client, method, middleware as RequestMiddleware<ClientContext>);
         },
         setRequestHandler(name, schemas, handler) {
             setExtensionRequestHandler(client, id, name, schemas, handler);

@@ -6,6 +6,7 @@ import type {
     ClientCapabilities,
     ClientContext,
     ClientNotification,
+    ClientOutgoingMethod,
     ClientRequest,
     CompleteRequest,
     CompleteResult,
@@ -33,13 +34,16 @@ import type {
     ListToolsResult,
     LoggingLevel,
     MessageExtraInfo,
+    MirroredRequestOptions,
     NonCompleteResultFlow,
     NotificationMethod,
+    OutgoingRequestMiddleware,
     ProtocolEra,
     ProtocolOptions,
     ReadResourceRequest,
     ReadResourceResult,
     RequestMethod,
+    RequestMiddleware,
     RequestOptions,
     ResolvedInputRequiredDriverConfig,
     Result,
@@ -62,6 +66,7 @@ import {
     DiscoverResultSchema,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
+    isClientOutgoingMethod,
     isJSONRPCErrorResponse,
     isJSONRPCRequest,
     isModernProtocolVersion,
@@ -70,6 +75,7 @@ import {
     ListChangedOptionsBaseSchema,
     mergeCapabilities,
     modernProtocolVersions,
+    PARAM_HEADERS,
     parseSchema,
     Protocol,
     ProtocolError,
@@ -1584,6 +1590,39 @@ export class Client extends Protocol<ClientContext> {
         }
     }
 
+    /**
+     * Installs middleware around a core request only a client sends, such as
+     * `tools/call`. `await next(request, call)` sends it and yields the result;
+     * what the middleware returns goes to the caller. `call`
+     * holds the request options. A response-cache hit sends nothing and runs
+     * no middleware. `initialize`, `server/discover` and `subscriptions/listen`
+     * throw a `TypeError`.
+     *
+     * Experimental: may change in a minor release while the extensions SEPs settle.
+     *
+     * @returns A function that removes the middleware.
+     * @experimental
+     */
+    override use<M extends ClientOutgoingMethod>(method: M, middleware: OutgoingRequestMiddleware<M>): () => void;
+    /**
+     * Installs middleware around the handler for a request this client
+     * receives, including `ping` and custom methods. See `Protocol.use`.
+     *
+     * @returns A function that removes the middleware.
+     * @experimental
+     */
+    override use<M extends RequestMethod | (string & {})>(
+        method: Exclude<M, ClientOutgoingMethod>,
+        middleware: RequestMiddleware<ClientContext>
+    ): () => void;
+    override use(method: string, middleware: unknown): () => void {
+        return super.use(method, middleware as RequestMiddleware<ClientContext>);
+    }
+
+    protected override _middlewareDirection(method: string): 'incoming' | 'outgoing' {
+        return isClientOutgoingMethod(method) ? 'outgoing' : 'incoming';
+    }
+
     protected override assertMiddlewareMethod(method: string): void {
         assertWrappable('client', method);
     }
@@ -2578,7 +2617,7 @@ export class Client extends Protocol<ClientContext> {
         // "client SHOULD send without custom headers" guidance) and without
         // output-schema validation (the v1.x opportunistic behaviour, kept so
         // a legacy/stdio `callTool` still issues zero extra requests).
-        const buildSendOptions = async (): Promise<CallToolRequestOptions | undefined> => {
+        const buildSendOptions = async (): Promise<MirroredRequestOptions | undefined> => {
             if (!mirroringActive) return options;
             // A custom store's `get()` may reject (the documented store
             // contract); route that to `onerror` and degrade to sending
@@ -2591,8 +2630,11 @@ export class Client extends Protocol<ClientContext> {
                 this._reportStoreError(error);
             }
             if (!scan?.valid || scan.declarations.length === 0) return options;
-            const paramHeaders = buildMcpParamHeaders(scan.declarations, params.arguments);
-            return Object.keys(paramHeaders).length === 0 ? options : { ...options, headers: { ...options?.headers, ...paramHeaders } };
+            const { declarations } = scan;
+            const paramHeaders = (sent?: Record<string, unknown>) =>
+                buildMcpParamHeaders(declarations, sent?.arguments as typeof params.arguments);
+            const headers = { ...options?.headers, ...paramHeaders(params) };
+            return { ...options, ...(Object.keys(headers).length > 0 && { headers }), [PARAM_HEADERS]: paramHeaders };
         };
 
         // SEP-2106: resolve the output validator BEFORE the request so a tool whose outputSchema

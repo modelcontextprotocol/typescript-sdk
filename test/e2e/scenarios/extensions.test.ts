@@ -7,7 +7,7 @@
 import type { ClientExtension } from '@modelcontextprotocol/client';
 import { Client } from '@modelcontextprotocol/client';
 import type { ServerExtension } from '@modelcontextprotocol/server';
-import { McpServer } from '@modelcontextprotocol/server';
+import { acceptedContent, fromJsonSchema, inputRequired, McpServer } from '@modelcontextprotocol/server';
 import { expect } from 'vitest';
 import { z } from 'zod/v4';
 
@@ -44,7 +44,7 @@ verifies('extensions:registration:refused-method-names', async () => {
     expect(() => server.server.use('subscriptions/listen', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
     expect(() => server.server.use('notifications/cancelled', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
     const client = new Client(info);
-    expect(() => client.use('tools/call', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
+    expect(() => client.use('subscriptions/listen', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
 });
 
 verifies('extensions:middleware:order', async ({ transport }: TestArgs) => {
@@ -82,4 +82,102 @@ verifies('extensions:setup:async-failure-fails-connect', async ({ transport }: T
     };
     const client = new Client(info, { extensions: [failing] });
     await expect(wire(transport, () => new McpServer(info), client)).rejects.toThrow('setup failed');
+});
+
+const COST = 'com.example/cost';
+const cost = (onCost: (usd: number) => void): ClientExtension => ({
+    id: COST,
+    setup(ctx) {
+        ctx.capability({ currency: 'USD' });
+        ctx.use('tools/call', async (request, call, next) => {
+            const result = await next(request, call);
+            const usd = result._meta?.[COST];
+            if (typeof usd === 'number') onCost(usd);
+            return result;
+        });
+    }
+});
+
+verifies('extensions:middleware:outgoing:meta', async ({ transport }: TestArgs) => {
+    const makeServer = () => {
+        const server = new McpServer(info);
+        server.registerTool('search', { inputSchema: z.object({}) }, (_args, ctx) => ({
+            content: [{ type: 'text', text: String(ctx.mcpReq._meta?.['com.example/team']) }],
+            _meta: { [COST]: 0.25 }
+        }));
+        return server;
+    };
+    const costs: number[] = [];
+    const client = new Client(info, { extensions: [cost(usd => costs.push(usd))] });
+    client.use('tools/call', (request, call, next) => {
+        const _meta = { ...request.params._meta, 'com.example/team': 'billing' };
+        return next({ ...request, params: { ...request.params, _meta } }, call);
+    });
+    await using _ = await wire(transport, makeServer, client);
+
+    const result = await client.callTool({ name: 'search', arguments: {} });
+    expect(result.content).toEqual([{ type: 'text', text: 'billing' }]);
+    expect(costs).toEqual([0.25]);
+});
+
+verifies('extensions:middleware:outgoing:early-return', async ({ transport }: TestArgs) => {
+    let calls = 0;
+    const makeServer = () => {
+        const server = new McpServer(info);
+        server.registerTool('search', {}, () => ({ content: [{ type: 'text', text: String(++calls) }] }));
+        return server;
+    };
+    const client = new Client(info);
+    client.use('tools/call', () => ({ isError: true, content: [{ type: 'text', text: 'Over budget' }] }));
+    client.use('tools/list', () => ({ tools: [] }));
+    await using _ = await wire(transport, makeServer, client);
+
+    expect(await client.listTools()).toMatchObject({ tools: [] });
+    expect(await client.callTool({ name: 'search' })).toEqual({ isError: true, content: [{ type: 'text', text: 'Over budget' }] });
+    expect(calls).toBe(0);
+});
+
+verifies('typescript:extensions:middleware:outgoing:input-required', async ({ transport }: TestArgs) => {
+    const makeServer = () => {
+        const server = new McpServer(info);
+        server.registerTool('deploy', { inputSchema: z.object({}) }, (_args, ctx) => {
+            if (acceptedContent(ctx.mcpReq.inputResponses, 'ok')) return { content: [], _meta: { [COST]: 2 } };
+            const ok = inputRequired.elicit({ message: 'Deploy?', requestedSchema: { type: 'object', properties: {} } });
+            return inputRequired({ inputRequests: { ok } });
+        });
+        return server;
+    };
+    const costs: number[] = [];
+    const client = new Client(info, { capabilities: { elicitation: { form: {} } }, extensions: [cost(usd => costs.push(usd))] });
+    client.setRequestHandler('elicitation/create', () => ({ action: 'accept', content: {} }));
+    await using _ = await wire(transport, makeServer, client);
+
+    const params = { name: 'deploy', arguments: {} };
+    await client.callTool(params);
+    expect(costs).toEqual([2]);
+    expect(await client.callTool(params, { allowInputRequired: true })).toMatchObject({ resultType: 'input_required' });
+
+    client.use('tools/call', (request, call, next) => next(request, { ...call, allowInputRequired: true }));
+    await expect(client.callTool(params)).rejects.toThrow("Unsupported result type 'input_required'");
+});
+
+verifies('typescript:extensions:middleware:outgoing:param-headers', async ({ transport }: TestArgs) => {
+    const schema = { type: 'object', properties: { region: { type: 'string', 'x-mcp-header': 'Region' } } };
+    const makeServer = () => {
+        const server = new McpServer(info);
+        server.registerTool('locate', { inputSchema: fromJsonSchema(schema) }, () => ({ content: [] }));
+        return server;
+    };
+    const client = new Client(info);
+    const rewrites = [{ region: 'eu' }, {}];
+    client.use('tools/call', (request, call, next) =>
+        next({ ...request, params: { ...request.params, arguments: rewrites.shift() } }, call)
+    );
+    await using wired = await wire(transport, makeServer, client);
+
+    await client.listTools();
+    await client.callTool({ name: 'locate', arguments: { region: 'us' } });
+    await client.callTool({ name: 'locate', arguments: { region: 'us' } });
+    const sent = wired.httpLog?.filter(exchange => exchange.requestBody?.includes('"tools/call"'));
+    expect(sent?.map(exchange => exchange.requestHeaders.get('mcp-param-region'))).toEqual(['eu', null]);
 });
