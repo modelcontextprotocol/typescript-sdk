@@ -10,11 +10,11 @@ import { MODERN } from './harness';
 
 const INFO = { name: 'events-test', version: '1.0.0' };
 const NAME = 'incident.created';
-const BAD_NAME_HEADERS: [string, Record<string, string>][] = [
-    ['missing', {}],
+const WRONG_NAME_HEADERS: [string, Record<string, string>][] = [
     ['mismatched', { 'mcp-name': 'other' }],
     ['badly encoded', { 'mcp-name': '=?base64?!?=' }]
 ];
+const BAD_NAME_HEADERS: typeof WRONG_NAME_HEADERS = [['missing', {}], ...WRONG_NAME_HEADERS];
 const REJECTED = { status: 400, body: { id: 1, error: { code: -32_020 } } };
 
 async function post(factory: McpServerFactory, method: string, headers: Record<string, string>) {
@@ -38,11 +38,14 @@ describe.each(['events/poll', 'events/stream', 'events/subscribe', 'events/unsub
         return mcp;
     };
 
-    it.each(BAD_NAME_HEADERS)("reaches a server's own handler when it is %s", async (_label, name) => {
-        expect(await post(withOwnHandler, method, { ...standard, ...name })).toMatchObject({
-            status: 200,
-            body: { result: { handled: NAME } }
-        });
+    it("reaches a server's own handler when it is missing or matches", async () => {
+        const handled = { status: 200, body: { result: { handled: NAME } } };
+        expect(await post(withOwnHandler, method, standard)).toMatchObject(handled);
+        expect(await post(withOwnHandler, method, { ...standard, 'mcp-name': NAME })).toMatchObject(handled);
+    });
+
+    it.each(WRONG_NAME_HEADERS)("is rejected for a server's own handler when it is %s", async (_label, name) => {
+        expect(await post(withOwnHandler, method, { ...standard, ...name })).toMatchObject(REJECTED);
     });
 
     it.each(BAD_NAME_HEADERS)('is rejected with EventsExtension when it is %s', async (_label, name) => {
