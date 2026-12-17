@@ -15,6 +15,8 @@
  * do not send one.
  */
 
+import { includesHostname } from './hostHeaderValidation';
+
 export type OriginValidationResult =
     | { ok: true; origin?: string; hostname?: string }
     | {
@@ -61,7 +63,7 @@ export function validateOriginHeader(originHeader: string | null | undefined, al
     }
 
     const schemeAllowed = scheme !== 'http:' && scheme !== 'https:' && allowedOriginHostnames.includes(`${scheme}//*`);
-    if (!schemeAllowed && !allowedOriginHostnames.includes(hostname)) {
+    if (!schemeAllowed && !includesHostname(allowedOriginHostnames, hostname)) {
         return { ok: false, errorCode: 'invalid_origin', message: `Invalid Origin: ${hostname}`, originHeader, hostname };
     }
 
