@@ -2727,6 +2727,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'This exercises the HTTP hosting layer; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
+    'hosting:express:allowlist-ignores-case': {
+        source: 'https://www.rfc-editor.org/rfc/rfc9110#section-4.2.3',
+        behavior: 'Hostnames in the allowedHosts and allowedOrigins options of createMcpExpressApp() match regardless of case.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the Express hosting layer; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
+    },
     'hosting:express:adapter-host-header-validation': {
         source: 'sdk',
         behavior:
