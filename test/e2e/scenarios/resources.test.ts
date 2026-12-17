@@ -239,6 +239,33 @@ verifies('resources:read:template-vars', async ({ transport }: TestArgs) => {
     ]);
 });
 
+verifies('typescript:resources:read:template-encoded-literal', async ({ transport }: TestArgs) => {
+    const cases = [
+        { template: 'wiki://café/{page}', written: 'wiki://café/intro', encoded: 'wiki://caf%C3%A9/intro' },
+        { template: 'file:///Team Notes/{page}', written: 'file:///Team Notes/intro', encoded: 'file:///Team%20Notes/intro' },
+        { template: 'docs://{page}/📖', written: 'docs://intro/📖', encoded: 'docs://intro/%F0%9F%93%96' },
+        { template: 'file:///Old%20Notes/{page}', written: 'file:///Old Notes/intro', encoded: 'file:///Old%20Notes/intro' }
+    ];
+    const makeServer = () => {
+        const s = new McpServer({ name: 's', version: '0' });
+        for (const { template } of cases) {
+            s.registerResource(template, new ResourceTemplate(template, { list: undefined }), {}, (uri, { page }) => ({
+                contents: [{ uri: uri.href, text: `${page} from ${template}` }]
+            }));
+        }
+        return s;
+    };
+    const client = newClient();
+    await using _ = await wire(transport, makeServer, client);
+
+    for (const { template, written, encoded } of cases) {
+        for (const uri of [written, encoded]) {
+            const result = await client.readResource({ uri });
+            expect(result.contents).toEqual([{ uri: encoded, text: `intro from ${template}` }]);
+        }
+    }
+});
+
 verifies('resources:list-changed', async ({ transport }: TestArgs) => {
     let server!: McpServer;
     const makeServer = () => {
