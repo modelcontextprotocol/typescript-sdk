@@ -380,6 +380,23 @@ describe('protocol tests', () => {
         expect(onProgressMock).toHaveBeenCalledTimes(2);
     });
 
+    test('should report a rejection from an async onprogress callback to onerror', async () => {
+        await protocol.connect(transport);
+        const onerrorMock = vi.fn();
+        protocol.onerror = onerrorMock;
+        const failure = new Error('relay failed');
+        const requestPromise = testRequest(protocol, { method: 'example', params: {} }, z.object({ result: z.string() }), {
+            onprogress: () => Promise.reject(failure)
+        });
+
+        transport.onmessage?.({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 0, progress: 1 } });
+        transport.onmessage?.({ jsonrpc: '2.0', id: 0, result: { result: 'done' } });
+
+        await expect(requestPromise).resolves.toEqual({ result: 'done' });
+        await vi.waitFor(() => expect(onerrorMock).toHaveBeenCalledOnce());
+        expect(onerrorMock.mock.calls[0]![0].cause).toBe(failure);
+    });
+
     describe('progress notification timeout behavior', () => {
         beforeEach(() => {
             vi.useFakeTimers();
