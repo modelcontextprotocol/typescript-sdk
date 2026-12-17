@@ -71,7 +71,7 @@ export function authorizationHandler({ provider, rateLimit: rateLimitConfig }: A
     // Create a router to apply middleware
     const router = express.Router();
     router.use(allowedMethods(['GET', 'POST']));
-    router.use(express.urlencoded({ extended: false }));
+    router.use(express.urlencoded({ extended: false, inflate: false }));
 
     // Apply rate limiting unless explicitly disabled
     if (rateLimitConfig !== false) {
