@@ -496,6 +496,13 @@ export const clientInternals: {
         params: ReadResourceRequest['params'],
         options?: CacheableRequestOptions
     ): Promise<{ result: ReadResourceResult; cached: boolean }>;
+    /** `Client.callTool`'s steps around the caller's own `tools/call` send, which may receive another result kind. */
+    callToolSteps<R>(
+        client: Client,
+        params: CallToolRequest['params'],
+        options: CallToolRequestOptions | undefined,
+        send: (options: CallToolRequestOptions | undefined) => Promise<R>
+    ): Promise<{ result: R; validateOutput: (result: CallToolResult) => void }>;
 } = {
     openStream: (client, request, handlers, options) => client['_openStream'](request, handlers, options),
     onClose: (client, listener) => {
@@ -505,7 +512,8 @@ export const clientInternals: {
     enforceStrictCapabilities: client => client['_enforceStrictCapabilities'],
     logger: client => instanceLogger(client),
     walkPages: (client, method, fetchPage, items) => client['_walkPages'](method, fetchPage, items),
-    readResource: (client, params, options) => client['_readResource'](params, options)
+    readResource: (client, params, options) => client['_readResource'](params, options),
+    callToolSteps: (client, params, options, send) => client['_callToolSteps'](params, options, send)
 };
 
 /**
@@ -2550,6 +2558,24 @@ export class Client extends Protocol<ClientContext> {
      * ```
      */
     async callTool(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<CallToolResult> {
+        const { result, validateOutput } = await this._callToolSteps(params, options, sendOptions =>
+            this.request({ method: 'tools/call', params }, sendOptions)
+        );
+        validateOutput(result);
+        return result;
+    }
+
+    /**
+     * What `callTool` does around its one `tools/call` send: `Mcp-Param-*`
+     * header mirroring, the one-refresh retry on `HEADER_MISMATCH`, and the
+     * tool's output validator, returned for the caller to apply to the
+     * result that is the tool's output.
+     */
+    private async _callToolSteps<R>(
+        params: CallToolRequest['params'],
+        options: CallToolRequestOptions | undefined,
+        send: (options: CallToolRequestOptions | undefined) => Promise<R>
+    ): Promise<{ result: R; validateOutput: (result: CallToolResult) => void }> {
         // SEP-2243 `Mcp-Param-*` mirroring (protocol revision 2026-07-28; the
         // 5-step client algorithm, steps 3–5). Modern-era only — the legacy
         // `callTool` path is byte-untouched. Transports that share a single
@@ -2620,9 +2646,9 @@ export class Client extends Protocol<ClientContext> {
         // The method-keyed request() path validates the era registry's plain
         // CallToolResult schema — with the result map aligned to the typed
         // map there is no wider union to narrow away.
-        let result: CallToolResult;
+        let result: R;
         try {
-            result = await this.request({ method: 'tools/call', params }, await buildSendOptions());
+            result = await send(await buildSendOptions());
         } catch (error) {
             // SEP-2243 one-refresh-on-miss: a `HEADER_MISMATCH` rejection on a
             // modern connection means the server enforced an `Mcp-Param-*`
@@ -2663,10 +2689,16 @@ export class Client extends Protocol<ClientContext> {
                 .outputValidator(params.name, tool => this._compileOutputValidator(tool))
                 .catch(error_ => void this._reportStoreError(error_));
             assertCompiled();
-            result = await this.request({ method: 'tools/call', params }, await buildSendOptions());
+            result = await send(await buildSendOptions());
         }
 
         const validator = compiled !== undefined && compiled.ok ? compiled.validator : undefined;
+        // Bound, not a closure: a task keeps this check, which must not keep the call's arguments alive.
+        return { result, validateOutput: this._assertToolOutput.bind(this, params.name, validator) };
+    }
+
+    /** Throws when `result` does not satisfy the tool's output schema; `validator` is `undefined` for a tool without one. */
+    private _assertToolOutput(toolName: string, validator: JsonSchemaValidator<unknown> | undefined, result: CallToolResult): void {
         if (validator) {
             // If tool has outputSchema, it MUST return structuredContent (unless it's an error).
             // SEP-2106: presence is `=== undefined`, not falsy — `null`/`0`/`false`/`""` are legal
@@ -2675,7 +2707,7 @@ export class Client extends Protocol<ClientContext> {
             if (result.structuredContent === undefined && !result.isError) {
                 throw new ProtocolError(
                     ProtocolErrorCode.InvalidRequest,
-                    `Tool ${params.name} has an output schema but did not return structured content`
+                    `Tool ${toolName} has an output schema but did not return structured content`
                 );
             }
 
@@ -2702,8 +2734,6 @@ export class Client extends Protocol<ClientContext> {
                 }
             }
         }
-
-        return result;
     }
 
     /**

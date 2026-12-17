@@ -45,6 +45,7 @@ import * as z from 'zod/v4';
 
 import { conformanceEvents, registerEventsControls } from './events';
 import { conformanceSkills } from './skills';
+import { conformanceTasks, registerTaskFixtures } from './tasks';
 
 // Server state
 const resourceSubscriptions = new Set<string>();
@@ -169,9 +170,11 @@ function createMcpServer() {
             requestState: { verify: requestStateCodec.verify },
             // SEP-2640: skills/list, skills/get, resources/directory/read and the skill:// resource template.
             // SEP-3415: events/*.
-            extensions: [conformanceSkills, conformanceEvents]
+            // SEP-2663: tasks/get, tasks/update, tasks/cancel and task handles on tools/call.
+            extensions: [conformanceSkills, conformanceEvents, conformanceTasks]
         }
     );
+    registerTaskFixtures(mcpServer);
 
     // SEP-3415: the events_conformance_* control tools.
     registerEventsControls(mcpServer);

@@ -61,6 +61,16 @@
                 "types": "./dist/ext/events/index.d.cts",
                 "default": "./dist/ext/events/index.cjs"
             }
+        },
+        "./ext/tasks": {
+            "import": {
+                "types": "./dist/ext/tasks/index.d.mts",
+                "default": "./dist/ext/tasks/index.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/tasks/index.d.cts",
+                "default": "./dist/ext/tasks/index.cjs"
+            }
         }
     },
     "typesVersions": {
@@ -73,6 +83,9 @@
             ],
             "ext/events": [
                 "dist/ext/events/index.d.mts"
+            ],
+            "ext/tasks": [
+                "dist/ext/tasks/index.d.mts"
             ]
         }
     },
