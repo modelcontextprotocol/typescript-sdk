@@ -190,6 +190,12 @@ export async function verifyBearerToken(
     return authInfo;
 }
 
+// Response.json() can ignore a replaced global Response.
+function errorResponse(error: OAuthError, { status, headers }: { status: number; headers?: Record<string, string> }): Response {
+    const body = JSON.stringify(error.toResponseObject());
+    return new Response(body, { status, headers: { 'Content-Type': 'application/json', ...headers } });
+}
+
 /**
  * Build the HTTP answer for a Bearer authentication failure.
  *
@@ -208,23 +214,23 @@ export function bearerAuthChallengeResponse(
 
     if (!(error instanceof OAuthError)) {
         const serverError = new OAuthError(OAuthErrorCode.ServerError, 'Internal Server Error');
-        return Response.json(serverError.toResponseObject(), { status: 500 });
+        return errorResponse(serverError, { status: 500 });
     }
 
     switch (error.code) {
         case OAuthErrorCode.InvalidToken: {
             const challenge = buildWwwAuthenticateHeader(error.code, error.message, requiredScopes, resourceMetadataUrl);
-            return Response.json(error.toResponseObject(), { status: 401, headers: { 'WWW-Authenticate': challenge } });
+            return errorResponse(error, { status: 401, headers: { 'WWW-Authenticate': challenge } });
         }
         case OAuthErrorCode.InsufficientScope: {
             const challenge = buildWwwAuthenticateHeader(error.code, error.message, requiredScopes, resourceMetadataUrl);
-            return Response.json(error.toResponseObject(), { status: 403, headers: { 'WWW-Authenticate': challenge } });
+            return errorResponse(error, { status: 403, headers: { 'WWW-Authenticate': challenge } });
         }
         case OAuthErrorCode.ServerError: {
-            return Response.json(error.toResponseObject(), { status: 500 });
+            return errorResponse(error, { status: 500 });
         }
         default: {
-            return Response.json(error.toResponseObject(), { status: 400 });
+            return errorResponse(error, { status: 400 });
         }
     }
 }
