@@ -204,7 +204,9 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
             abort.signal.addEventListener('abort', () => resolve(), { once: true });
         });
         try {
-            for await (const chunk of response.body) {
+            // Only a session's streams can be reopened; cancelling a stateless one early closes its server under a running handler.
+            const body = response.headers.has('mcp-session-id') ? cancelOnAbort(response.body, abort.signal) : response.body;
+            for await (const chunk of body) {
                 if (abort.signal.aborted) {
                     break;
                 }
@@ -223,6 +225,20 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
         finished = true;
         res.end();
     };
+}
+
+// A stream's own iterator cannot cancel while a read is pending, so an idle body would outlive its client.
+function cancelOnAbort(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncIterable<Uint8Array> {
+    // A fetch polyfill's body is iterable but has no reader.
+    if (typeof body.getReader !== 'function') return body;
+    const reader = body.getReader();
+    const cancel = async (): Promise<IteratorResult<Uint8Array>> => {
+        await reader.cancel().catch(() => {});
+        return { done: true, value: undefined };
+    };
+    if (signal.aborted) void cancel();
+    else signal.addEventListener('abort', () => void cancel(), { once: true });
+    return { [Symbol.asyncIterator]: () => ({ next: () => reader.read() as Promise<IteratorResult<Uint8Array>>, return: cancel }) };
 }
 
 /* ------------------------------------------------------------------------ *
