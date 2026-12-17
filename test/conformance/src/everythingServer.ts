@@ -167,13 +167,11 @@ function createMcpServer() {
             // runs. A rejection answers a wire-level -32602 with
             // data.reason 'invalid_request_state'.
             requestState: { verify: requestStateCodec.verify },
+            // SEP-2640: skills/list, skills/get, resources/directory/read and the skill:// resource template.
             // SEP-3415: events/*.
-            extensions: [conformanceEvents]
+            extensions: [conformanceSkills, conformanceEvents]
         }
     );
-
-    // SEP-2640: skills/list, skills/get, resources/directory/read and the skill:// resource template.
-    conformanceSkills.attach(mcpServer);
 
     // SEP-3415: the events_conformance_* control tools.
     registerEventsControls(mcpServer);

@@ -98,6 +98,69 @@ The setups after an async one wait for it, so they still run in array order. `co
 
 `ctx.require` is for an extension that can't work without another one. When the other one only adds something optional, check for what you need in code, such as in a handler or middleware at the moment it runs, and carry on without it. Extensions are an `McpServer` option; the low-level `Server` doesn't take them.
 
+## Wrap an extension
+
+To add your own behaviour to a prebuilt extension, write a **wrapper**: an extension that reuses its `id` and calls its `setup`. This one hides a folder of [skills](../servers/skills.md) from callers without the `admin` scope:
+
+```ts source="../../examples/guides/advanced/extensions.examples.ts#wrap_adminOnly"
+import type { ServerContext, ServerExtension } from '@modelcontextprotocol/server';
+import { ResourceNotFoundError } from '@modelcontextprotocol/server';
+import type { SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
+
+function adminOnly(skills: SkillCatalog, folder: `${string}/`): ServerExtension {
+    if (!skills.entries.some(skill => skill.uri.startsWith(folder))) throw new Error(`No skills under ${folder}`);
+
+    // Compare normalized URIs, as the catalog does, so `../` can't get around the check.
+    const hidden = (uri: string, requestCtx: ServerContext) =>
+        !requestCtx.http?.authInfo?.scopes.includes('admin') && URL.canParse(uri) && `${new URL(uri).href}/`.startsWith(folder);
+
+    return {
+        id: skills.id,
+        setup(ctx) {
+            for (const method of ['skills/get', 'resources/read', 'resources/directory/read']) {
+                ctx.use(method, (request, requestCtx, next) => {
+                    const uri = String(request.params?.uri);
+                    if (hidden(uri, requestCtx)) throw new ResourceNotFoundError(uri);
+                    return next(request, requestCtx);
+                });
+            }
+            for (const key of ['skills', 'resources']) {
+                ctx.use(`${key}/list`, async (request, requestCtx, next) => {
+                    const result = await next(request, requestCtx);
+                    const items = result[key] as { uri: string }[];
+                    return { ...result, [key]: items.filter(item => !hidden(item.uri, requestCtx)) };
+                });
+            }
+            return skills.setup(ctx);
+        }
+    };
+}
+```
+
+Install the wrapper in place of the extension, spelling the folder as it appears in the skills' URIs:
+
+```ts source="../../examples/guides/advanced/extensions.examples.ts#wrap_install"
+const skills = await loadSkills('./skills', { pageSize: Infinity });
+const guarded = adminOnly(skills, 'skill://acme/billing/refunds/');
+
+const handler = createMcpHandler(() => new McpServer({ name: 'team-skills', version: '1.0.0' }, { extensions: [guarded] }));
+```
+
+The server advertises only `io.modelcontextprotocol/skills`. A caller without the scope can't list or read the skills in that folder.
+
+::: warning
+This wrapper hides only what it intercepts:
+
+- It takes a loaded catalog. With your own `SkillSource`, check the caller in the source, where you resolve the URI.
+- Keep `pageSize: Infinity`. A paging cursor can contain a hidden skill's URI.
+- To hide a nested skill, hide the outermost skill that contains it, which lists its files.
+- Leave `cacheHint.cacheScope` at `'private'`. The results differ by caller.
+- Its errors differ from the extension's own, so a caller who guesses the folder's name can tell it is guarded.
+
+:::
+
+A wrapper also controls registration order. The first resource template that matches a URI serves the read, and only its `scopeChallenge` runs. To put your template ahead of the extension's, register it on `ctx.mcp` before you call the wrapped `setup`.
+
 ## Client extensions
 
 The client takes the same shape, `{ id, setup(ctx) }`, in `ClientOptions.extensions`. The client advertises each extension under its own `capabilities.extensions[id]`: in `initialize` on a legacy connection, and in every request's `_meta` client-capabilities envelope on a 2026-07-28 connection, which is where a server extension reads it. Its context has:
@@ -147,4 +210,5 @@ A `ProtocolError` thrown from middleware becomes the JSON-RPC error response. A 
 - `setup` registers everything through `ctx`: `capability`, `setRequestHandler`, `use`, `require`, plus `ctx.mcp` on the server and `acceptResultType` on the client.
 - Extensions are set up in array order, and `setup` may be async; `connect` waits for it. Duplicate ids, a `capabilities.extensions` entry for an installed id, and a `ctx.require` for an extension that isn't installed fail construction, or `connect` once an async `setup` is involved.
 - Middleware composes at dispatch time, extensions' outside the application's, and applies to handlers registered later, including other extensions' handlers. It sees the request before validation.
+- A wrapper reuses an extension's `id` and calls its `setup`, adding your behaviour without advertising another extension.
 - The SDK owns the hooks, the checks and the capability advertisement, not the extension's state or execution.
