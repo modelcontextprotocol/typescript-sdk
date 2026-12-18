@@ -708,8 +708,8 @@ export class Client extends Protocol<ClientContext> {
         this._listChangedDebounceTimers.clear();
         // A user-supplied store is NOT cleared on reconnect/close — that would
         // defeat the only reason to supply one. The per-instance default IS
-        // cleared (it is connection-scoped); derived indices and the
-        // generation map are dropped regardless. The default impl is
+        // cleared (it is connection-scoped); derived indices and unwrapped
+        // methods' generations are dropped regardless. The default impl is
         // synchronous, so the call returns plain void here.
         this._cache.resetForReconnect();
     }
