@@ -1,5 +1,7 @@
 import type { ListToolsResult, Tool } from '@modelcontextprotocol/core-internal';
 
+import type { AuthEpoch } from './authEpoch';
+
 /**
  * Client-side response cache for SEP-2549 (`CacheableResult`) freshness hints.
  *
@@ -308,6 +310,8 @@ export class ClientResponseCache {
      * server cannot read another server's `'public'` entries.
      */
     private _serverIdentity = '';
+    // The token epoch in which this client started fetching each entry it wrote.
+    private readonly _fetchedIn = new Map<string, { stamp: number; epoch: AuthEpoch }>();
 
     constructor(
         private readonly _store: ResponseCacheStore,
@@ -523,7 +527,8 @@ export class ClientResponseCache {
         method: string,
         value: unknown,
         capturedGen: number,
-        freshness?: { expiresAt: number; scope: CacheScope; params?: string }
+        freshness?: { expiresAt: number; scope: CacheScope; params?: string },
+        epoch?: AuthEpoch
     ): Promise<void> {
         if ((this._evictionGeneration.get(genKey(method, freshness?.params)) ?? 0) !== capturedGen) return;
         const params = freshness?.params ?? '';
@@ -531,10 +536,11 @@ export class ClientResponseCache {
         const sharedPartition = this._partitionFor('public');
         const partition = (freshness?.scope ?? 'private') === 'public' ? sharedPartition : ownPartition;
         try {
-            await this._store.set(
+            const stamp = await this._store.set(
                 { method, params, partition },
                 { value: encodeCacheValue(value), expiresAt: freshness?.expiresAt, scope: freshness?.scope }
             );
+            if (epoch !== undefined) this._fetchedIn.set(genKey(method, params), { stamp, epoch });
         } catch (error) {
             this._reportError(error);
         }
@@ -564,9 +570,21 @@ export class ClientResponseCache {
      * entry would otherwise re-parse and re-report on every read until its
      * `expiresAt` passes.
      */
-    async read(method: string, params?: string): Promise<{ value: unknown } | undefined> {
+    async read(
+        method: string,
+        params?: string,
+        currentEpoch?: () => Promise<AuthEpoch | undefined>
+    ): Promise<{ value: unknown } | undefined> {
         const entry = await this._probe(method, params);
         if (entry?.expiresAt === undefined || !(entry.expiresAt > this.now())) return undefined;
+        // Without a `cachePartition`, entries follow the access token.
+        if (entry.scope !== 'public' && this._cachePartition === '' && currentEpoch !== undefined) {
+            const fetched = this._fetchedIn.get(genKey(method, params ?? ''));
+            const current = await currentEpoch();
+            // An entry from another client or connection is served only until the token first changes.
+            const sameToken = fetched?.stamp === entry.stamp ? fetched?.epoch === current : current?.first;
+            if (!sameToken) return undefined;
+        }
         try {
             const parsed: unknown = JSON.parse(entry.value);
             if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -593,6 +611,7 @@ export class ClientResponseCache {
     resetForReconnect(): void {
         if (!this._isUserSupplied) void this._store.clear();
         this._evictionGeneration.clear();
+        this._fetchedIn.clear();
         this._toolIndex = undefined;
         this._toolOutputValidatorIndex = undefined;
         this._serverIdentity = '';
