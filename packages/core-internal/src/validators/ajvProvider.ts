@@ -2,6 +2,7 @@
  * AJV-based JSON Schema validator provider
  */
 
+import type { Options as AjvOptions } from 'ajv';
 import { Ajv as Draft7Ajv } from 'ajv';
 import { Ajv2019 } from 'ajv/dist/2019.js';
 import { Ajv2020 } from 'ajv/dist/2020.js';
@@ -9,6 +10,8 @@ import _addFormats from 'ajv-formats';
 
 import { declaredDialect } from './dialects';
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator, JsonSchemaValidatorResult } from './types';
+
+export type { Options as AjvOptions } from 'ajv';
 
 /** Structural subset of the AJV interface used by {@link AjvJsonSchemaValidator}. */
 interface AjvLike {
@@ -24,17 +27,89 @@ interface AjvValidateFunction {
     errors?: any;
 }
 
+/**
+ * Configuration for {@linkcode AjvJsonSchemaValidator} when forwarding AJV options across the
+ * lazily-constructed dialect engines (`2020-12`, `2019-09`, `draft-07`/`06`).
+ */
+export interface AjvJsonSchemaValidatorConfig {
+    /**
+     * AJV options shallow-merged over the SDK defaults (`strict: false`, `validateFormats: true`,
+     * `validateSchema: false`, `allErrors: true`) on each dialect engine. `ajv-formats` is
+     * registered first, then entries in `options.formats` are added via `ajv.addFormat` so caller
+     * formats extend or override built-in ones. Options such as `useDefaults`, `coerceTypes`, and
+     * `removeAdditional` mutate the validated input object in place.
+     */
+    options?: AjvOptions;
+}
+
 /** `ajv-formats` default export, normalised through the CJS/ESM interop wrapper. */
 const addFormats = _addFormats as unknown as typeof _addFormats.default;
 
-function createDefaultAjvInstance(engineClass: typeof Ajv2020 | typeof Ajv2019 | typeof Draft7Ajv): AjvLike {
+const DEFAULT_AJV_OPTIONS = {
+    strict: false,
+    validateFormats: true,
+    validateSchema: false,
+    allErrors: true
+} as const satisfies AjvOptions;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (typeof value !== 'object' || value === null) {
+        return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === null || proto === Object.prototype;
+}
+
+function isAjvLike(value: unknown): value is AjvLike {
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        'compile' in value &&
+        typeof value.compile === 'function' &&
+        'getSchema' in value &&
+        typeof value.getSchema === 'function' &&
+        'errorsText' in value &&
+        typeof value.errorsText === 'function'
+    );
+}
+
+function parseAjvConfig(value: unknown): AjvOptions | undefined {
+    if (!isPlainObject(value)) {
+        throw new TypeError('AjvJsonSchemaValidator expected an Ajv instance or { options } configuration object.');
+    }
+    const unexpectedKey = Object.keys(value).find(key => key !== 'options');
+    if (unexpectedKey !== undefined) {
+        throw new TypeError(
+            `Unrecognized AjvJsonSchemaValidator configuration key "${unexpectedKey}"; pass AJV options under { options: { ... } }.`
+        );
+    }
+    const { options } = value;
+    if (options === undefined) {
+        return undefined;
+    }
+    if (!isPlainObject(options)) {
+        throw new TypeError('AjvJsonSchemaValidator { options } must be a plain object.');
+    }
+    if (options.formats !== undefined && !isPlainObject(options.formats)) {
+        throw new TypeError('AjvJsonSchemaValidator { options: { formats } } must be a plain object.');
+    }
+    return options as AjvOptions;
+}
+
+function createDefaultAjvInstance(engineClass: typeof Ajv2020 | typeof Ajv2019 | typeof Draft7Ajv, options?: AjvOptions): AjvLike {
+    const { formats, ...restOptions } = options ?? {};
     const ajv = new engineClass({
-        strict: false,
-        validateFormats: true,
-        validateSchema: false,
-        allErrors: true
+        ...DEFAULT_AJV_OPTIONS,
+        ...restOptions
     });
     addFormats(ajv);
+    if (formats !== undefined) {
+        for (const [name, format] of Object.entries(formats)) {
+            if (format !== undefined && name !== '__proto__') {
+                ajv.addFormat(name, format);
+            }
+        }
+    }
     return ajv;
 }
 
@@ -49,15 +124,22 @@ function createDefaultAjvInstance(engineClass: typeof Ajv2020 | typeof Ajv2019 |
  * v1's default engine), while the cfworker provider ignores them per spec.
  * Schemas declaring any other `$schema` are
  * rejected with a plain `Error`; pass a pre-configured Ajv instance to validate
- * other dialects. The SDK bundles ajv internally but does not re-export `Ajv2020` (its type
- * graph tips downstream declaration bundling — see #2339). To construct a custom 2020-12
- * instance, add `ajv` to your own dependencies (matching the SDK's pinned version) and
+ * other dialects. Pass `{ options }` to forward AJV options (such as `useDefaults: true`) to every
+ * per-dialect engine while keeping `$schema` dispatch and `ajv-formats` registration. The SDK
+ * bundles ajv internally but does not re-export `Ajv2020` (its type graph tips downstream
+ * declaration bundling — see #2339). To construct a custom 2020-12
+ * instance directly, add `ajv` to your own dependencies (matching the SDK's pinned version) and
  * `import { Ajv2020 } from 'ajv/dist/2020.js'` — `new Ajv(...)` is the draft-07 class and would
  * silently downgrade dialect.
  *
  * @example Use with default configuration
  * ```ts source="./ajvProvider.examples.ts#AjvJsonSchemaValidator_default"
  * const validator = new AjvJsonSchemaValidator();
+ * ```
+ *
+ * @example Forward AJV options while keeping per-dialect dispatch
+ * ```ts source="./ajvProvider.examples.ts#AjvJsonSchemaValidator_withOptions"
+ * const validator = new AjvJsonSchemaValidator({ options: { useDefaults: true } });
  * ```
  *
  * @example Use with a custom AJV instance
@@ -83,26 +165,39 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
     private _ajv2019: AjvLike | undefined;
     /** True iff the constructor received a caller-supplied engine; the `$schema` dispatch is skipped. */
     private readonly _userAjv: boolean;
+    private readonly _ajvOptions: AjvOptions | undefined;
 
     /**
-     * @param ajv - Optional pre-configured AJV-compatible instance. When supplied, this instance is
-     * used for **every** schema regardless of its declared `$schema` (the caller owns dialect
-     * choice). When omitted, the provider constructs per-dialect engines (`Ajv2020`, `Ajv2019`,
-     * and the classic draft-07 `Ajv` for draft-07/06-declared schemas) with
-     * `strict: false`, `validateFormats: true`, `validateSchema: false`, `allErrors: true`, and
-     * `ajv-formats` registered — **lazily, on the first {@linkcode getValidator} call needing each**, so
-     * constructing the provider (e.g. as the default validator of a `Client`/`Server` that never
-     * validates a JSON Schema) does not pay the ajv + ajv-formats instantiation cost. The parameter
-     * is typed structurally so consumers who don't pass an instance need not have `ajv` installed.
+     * @param ajvOrConfig - Optional pre-configured AJV-compatible instance, or `{ options }`
+     * merged onto each lazily-constructed dialect engine. When an AJV instance is supplied, that
+     * instance is used for **every** schema regardless of its declared `$schema` (the caller owns
+     * dialect choice). When omitted or given `{ options }`, the provider constructs per-dialect
+     * engines (`Ajv2020`, `Ajv2019`, and the classic draft-07 `Ajv` for draft-07/06-declared
+     * schemas) with `strict: false`, `validateFormats: true`, `validateSchema: false`,
+     * `allErrors: true` (overridden by `options`), and `ajv-formats` registered — **lazily, on
+     * the first {@linkcode getValidator} call needing each**, so constructing the provider does
+     * not pay the ajv + ajv-formats instantiation cost up front.
      */
-    constructor(ajv?: AjvLike) {
-        this._userAjv = ajv !== undefined;
-        this._ajv = ajv;
+    constructor(ajvOrConfig?: AjvLike | AjvJsonSchemaValidatorConfig) {
+        if (ajvOrConfig === undefined) {
+            this._userAjv = false;
+            return;
+        }
+        if (isAjvLike(ajvOrConfig)) {
+            if (isPlainObject(ajvOrConfig) && Object.hasOwn(ajvOrConfig, 'options')) {
+                throw new TypeError('Ambiguous AjvJsonSchemaValidator argument: pass either an Ajv instance or { options }, not both.');
+            }
+            this._userAjv = true;
+            this._ajv = ajvOrConfig;
+            return;
+        }
+        this._userAjv = false;
+        this._ajvOptions = parseAjvConfig(ajvOrConfig);
     }
 
     /** The underlying 2020-12 engine — the default instance is created on first use. */
     private get ajv(): AjvLike {
-        return (this._ajv ??= createDefaultAjvInstance(Ajv2020));
+        return (this._ajv ??= createDefaultAjvInstance(Ajv2020, this._ajvOptions));
     }
 
     /**
@@ -123,9 +218,9 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
             return this.ajv;
         }
         if (dialect === '2019-09') {
-            return (this._ajv2019 ??= createDefaultAjvInstance(Ajv2019));
+            return (this._ajv2019 ??= createDefaultAjvInstance(Ajv2019, this._ajvOptions));
         }
-        return (this._ajvDraft7 ??= createDefaultAjvInstance(Draft7Ajv));
+        return (this._ajvDraft7 ??= createDefaultAjvInstance(Draft7Ajv, this._ajvOptions));
     }
 
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
