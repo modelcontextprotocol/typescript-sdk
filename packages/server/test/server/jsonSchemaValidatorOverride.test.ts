@@ -1,7 +1,10 @@
-import type { JsonSchemaType, JsonSchemaValidatorResult, jsonSchemaValidator } from '@modelcontextprotocol/core-internal';
+import type { JsonSchemaType, jsonSchemaValidator, JsonSchemaValidatorResult } from '@modelcontextprotocol/core-internal';
 import { InMemoryTransport, LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/core-internal';
+
 import { fromJsonSchema } from '../../src/fromJsonSchema';
+import { McpServer } from '../../src/server/mcp';
 import { Server } from '../../src/server/server';
+import { AjvJsonSchemaValidator } from '../../src/validators/ajv';
 
 class RecordingValidator implements jsonSchemaValidator {
     schemas: JsonSchemaType[] = [];
@@ -93,5 +96,80 @@ describe('server JSON Schema validator overrides', () => {
 
         expect(validator.schemas).toEqual([schema]);
         expect(validator.values).toEqual([{ name: 123 }]);
+    });
+
+    test('registerTool with fromJsonSchema and AjvJsonSchemaValidator({ options: { useDefaults: true } }) delivers schema defaults to handler', async () => {
+        const mcpServer = new McpServer({ name: 'defaults-server', version: '1.0.0' });
+        const validator = new AjvJsonSchemaValidator({ options: { useDefaults: true } });
+        let receivedArgs: unknown;
+
+        mcpServer.registerTool(
+            'search',
+            {
+                inputSchema: fromJsonSchema<{ query: string; limit: number; filter: { archived: boolean } }>(
+                    {
+                        $schema: 'https://json-schema.org/draft/2020-12/schema',
+                        type: 'object',
+                        required: ['query'],
+                        properties: {
+                            query: { type: 'string' },
+                            limit: { type: 'integer', default: 25 },
+                            filter: {
+                                type: 'object',
+                                default: {},
+                                properties: {
+                                    archived: { type: 'boolean', default: false }
+                                }
+                            }
+                        }
+                    },
+                    validator
+                )
+            },
+            async args => {
+                receivedArgs = args;
+                return { content: [{ type: 'text', text: JSON.stringify(args) }] };
+            }
+        );
+
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        await mcpServer.connect(serverTransport);
+        await clientTransport.start();
+
+        const nextMessage = () =>
+            new Promise<unknown>(resolve => {
+                clientTransport.onmessage = msg => resolve(msg);
+            });
+
+        const initDone = nextMessage();
+        await clientTransport.send({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+                protocolVersion: LATEST_PROTOCOL_VERSION,
+                capabilities: {},
+                clientInfo: { name: 'test-client', version: '1.0.0' }
+            }
+        });
+        await initDone;
+
+        const callDone = nextMessage();
+        await clientTransport.send({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: { name: 'search', arguments: { query: 'mcp' } }
+        });
+        await callDone;
+
+        expect(receivedArgs).toEqual({
+            query: 'mcp',
+            limit: 25,
+            filter: { archived: false }
+        });
+
+        await mcpServer.close();
+        await clientTransport.close();
     });
 });
