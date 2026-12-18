@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -146,5 +146,18 @@ describe('@modelcontextprotocol/client root leaves the events extension out', ()
         const exports = rootExportBlockOf(readFileSync(join(distDir, 'ext/events/index.mjs'), 'utf8'));
         expect(exports).toMatch(/\bEventsClientExtension\b/);
         expect(exports).toMatch(/\bNoCompatibleDeliveryModeError\b/);
+    });
+});
+
+describe('@modelcontextprotocol/client chunk names', () => {
+    beforeAll(async () => {
+        await ensureBuilt(pkgDir);
+    }, 180_000);
+
+    test.each(['.mjs', '.cjs'])('Client is defined in public-*%s, where dd-trace looks for it', extension => {
+        const files = readdirSync(distDir).filter(
+            file => file.endsWith(extension) && /^var Client = class /m.test(readFileSync(join(distDir, file), 'utf8'))
+        );
+        expect(files).toEqual([expect.stringMatching(/^public-/)]);
     });
 });

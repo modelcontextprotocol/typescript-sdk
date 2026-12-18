@@ -199,7 +199,7 @@ export class UriTemplate {
 
     private literalToRegExp(literal: string): string {
         // A URI percent-encodes spaces and non-ASCII characters (RFC 6570 section 3.1); lone surrogates have no encoding.
-        return this.escapeRegExp(literal).replaceAll(/[^!-~\p{Surrogate}]/gu, char => `(?:${char}|${encodeURIComponent(char)})`);
+        return this.escapeRegExp(literal).replaceAll(/[^!-~\uD800-\uDFFF]/gu, char => `(?:${char}|${encodeURIComponent(char)})`);
     }
 
     private partToRegExp(part: {
