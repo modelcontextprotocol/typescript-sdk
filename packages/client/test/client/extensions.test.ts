@@ -6,7 +6,7 @@
  * which registers handlers for server-to-client requests, middleware,
  * capability settings, dependencies and accepted result kinds.
  */
-import type { JSONRPCMessage } from '@modelcontextprotocol/core-internal';
+import type { ClientContext, JSONRPCMessage, RequestMethod, RequestMiddleware } from '@modelcontextprotocol/core-internal';
 import {
     CLIENT_CAPABILITIES_META_KEY,
     InMemoryTransport,
@@ -302,7 +302,7 @@ describe.each(['modern', 'legacy'] as const)('middleware on requests the client 
     it('refuses a result of the wrong type, at compile time too', async () => {
         const { client } = await connected(era);
         // @ts-expect-error content must be an array
-        client.use('tools/call', () => ({ content: 'nope' }));
+        client.use('tools/call', _request => ({ content: 'nope' }));
         await expect(client.callTool({ name: 'x' })).rejects.toMatchObject({ code: SdkErrorCode.InvalidResult });
     });
 
@@ -327,6 +327,30 @@ describe.each(['modern', 'legacy'] as const)('middleware on requests the client 
 });
 
 describe('middleware direction on a client', () => {
+    it('still compiles an override with the incoming signature, and a generic method', () => {
+        class Subclass extends Client {
+            override use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>) {
+                return super.use(method, middleware);
+            }
+        }
+        const client: Client = new Subclass({ name: 'c', version: '1' });
+        const wrap = <M extends RequestMethod>(method: M) => client.use(method, (request, ctx, next) => next(request, ctx));
+        expect(wrap('ping')).toBeTypeOf('function');
+    });
+
+    it('validates for the protocol version in use when next is called', async () => {
+        const { client } = await connected('modern');
+        const { clientTx, serverTx } = await scriptedServer('legacy');
+        client.use('tools/list', async (request, call, next) => {
+            await client.close();
+            await client.connect(clientTx);
+            serverTx.onmessage = message =>
+                void serverTx.send({ jsonrpc: '2.0', id: (message as { id: number }).id, result: { tools: [] } });
+            return next(request, call);
+        });
+        expect(await client.listTools()).toEqual({ tools: [] });
+    });
+
     it('never runs outgoing middleware for a request the server sends under that name', async () => {
         const { client, serverTx, written } = await connected('legacy');
         client.use('tools/call', () => ({ content: [] }));

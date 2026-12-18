@@ -84,7 +84,10 @@ export interface ClientExtensionContext {
      * `tools/call`. Runs outside middleware the application adds, and inside
      * middleware from extensions earlier in `extensions`. See `Client.use`.
      */
-    use<M extends ClientOutgoingMethod>(method: M, middleware: OutgoingRequestMiddleware<M>): void;
+    use<M extends ClientOutgoingMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
+        method: M,
+        middleware: F
+    ): void;
     /**
      * Middleware around whatever handler serves a server-to-client request
      * `method`. Throws a `TypeError` for a method it could never wrap, such as
@@ -92,10 +95,7 @@ export interface ClientExtensionContext {
      * the application adds with `client.use`, and inside middleware from
      * extensions earlier in `extensions`. See `Protocol.use`.
      */
-    use<M extends RequestMethod | (string & {})>(
-        method: Exclude<M, ClientOutgoingMethod>,
-        middleware: RequestMiddleware<ClientContext>
-    ): void;
+    use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): void;
     /**
      * Registers the handler for a custom server-to-client request, like
      * `Client.setRequestHandler` with schemas, but checked: throws when `name`

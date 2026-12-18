@@ -1529,13 +1529,16 @@ export abstract class Protocol<ContextT extends BaseContext> {
             callerOptions.headers = Object.fromEntries(Object.entries(callerOptions.headers ?? {}).filter(([name]) => !(name in mirrored)));
         }
 
-        // A caller's own schema may strip or transform the result, so it applies only after middleware.
-        const innerSchema = explicitSchema ? ANY_RESULT : resultSchema;
         type Send = (request: Request, call: RequestOptions) => Promise<unknown>;
         let send: Send = async ({ params }, call) => {
             // The client may have reconnected while middleware waited.
             const current = this._resolveOutboundCodec(method);
             this._assertOutboundRequestInEra(current, method);
+            if (!this._transport) throw new Error('Not connected');
+            if (current !== codec && !explicitSchema) resultSchema = (codecResultValidator(current, method) ?? resultSchema) as T;
+            codec = current;
+            // A caller's own schema may strip or transform the result, so it applies only after middleware.
+            const innerSchema = explicitSchema ? ANY_RESULT : resultSchema;
             return this._requestWithSchemaViaCodec(
                 current,
                 { method, ...(params && { params }) },

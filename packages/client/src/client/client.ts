@@ -356,6 +356,9 @@ export type ClientOptions = ProtocolOptions & {
      * server that deliberately impersonates
      * another's `name`/`version` shares its `'public'` slot; the
      * per-principal isolation via `cachePartition` holds regardless.
+     *
+     * A method that has had `use` middleware is cached in the client's own
+     * memory instead of this store.
      */
     responseCacheStore?: ResponseCacheStore;
 
@@ -1613,7 +1616,10 @@ export class Client extends Protocol<ClientContext> {
      * @returns A function that removes the middleware.
      * @experimental
      */
-    override use<M extends ClientOutgoingMethod>(method: M, middleware: OutgoingRequestMiddleware<M>): () => void;
+    override use<M extends ClientOutgoingMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
+        method: M,
+        middleware: F
+    ): () => void;
     /**
      * Installs middleware around the handler for a request this client
      * receives, including `ping` and custom methods. See `Protocol.use`.
@@ -1621,10 +1627,7 @@ export class Client extends Protocol<ClientContext> {
      * @returns A function that removes the middleware.
      * @experimental
      */
-    override use<M extends RequestMethod | (string & {})>(
-        method: Exclude<M, ClientOutgoingMethod>,
-        middleware: RequestMiddleware<ClientContext>
-    ): () => void;
+    override use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): () => void;
     override use(method: string, middleware: unknown): () => void {
         const remove = super.use(method, middleware as RequestMiddleware<ClientContext>);
         this._cache.keepLocal(method);
@@ -2649,7 +2652,8 @@ export class Client extends Protocol<ClientContext> {
         // server relaxes the missing-header check. This is a known limitation
         // of running SEP-2243 from a browser; pass `null` for the designated
         // argument or supply `options.toolDefinition` against a relaxed server.
-        const mirroringActive = this.getProtocolEra() === 'modern' && detectProbeEnvironment() !== 'browser';
+        const environment = detectProbeEnvironment();
+        const mirroringActive = () => this.getProtocolEra() === 'modern' && environment !== 'browser';
         // Mirroring (and output-schema validation below) read the cached
         // `tools/list` entry directly via `_cache.toolDefinition` /
         // `_cache.outputValidator`. `callTool` never issues a `tools/list`
@@ -2661,7 +2665,7 @@ export class Client extends Protocol<ClientContext> {
         // output-schema validation (the v1.x opportunistic behaviour, kept so
         // a legacy/stdio `callTool` still issues zero extra requests).
         const buildSendOptions = async (): Promise<MirroredRequestOptions | undefined> => {
-            if (!mirroringActive) return options;
+            if (!mirroringActive()) return options;
             // A custom store's `get()` may reject (the documented store
             // contract); route that to `onerror` and degrade to sending
             // without `Mcp-Param-*` headers — same posture as a cold cache —
@@ -2718,7 +2722,7 @@ export class Client extends Protocol<ClientContext> {
             // Never on the legacy era; never when the caller supplied
             // `toolDefinition` (their schema is authoritative).
             const isHeaderMismatch = error instanceof ProtocolError && error.code === HEADER_MISMATCH_ERROR_CODE;
-            if (!mirroringActive || !isHeaderMismatch || options?.toolDefinition !== undefined) {
+            if (!mirroringActive() || !isHeaderMismatch || options?.toolDefinition !== undefined) {
                 throw error;
             }
             // `cacheMode: 'refresh'` so the recovery refetch always reaches
