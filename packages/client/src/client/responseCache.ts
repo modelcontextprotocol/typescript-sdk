@@ -623,8 +623,8 @@ export class ClientResponseCache {
     /**
      * Connection reset. The per-instance default store IS cleared
      * (connection-scoped); a user-supplied store is NOT — that would defeat
-     * the only reason to supply one. The generation map and every derived
-     * index are dropped regardless: they are connection-scoped even when the
+     * the only reason to supply one. Unwrapped methods' generations and every
+     * derived index are dropped regardless: they are connection-scoped even when the
      * backing store survives, so the next read re-derives from whatever the
      * store still holds. The server identity returns to the pre-connect
      * sentinel. The default impl is synchronous, so the `MaybePromise<void>`
@@ -633,7 +633,11 @@ export class ClientResponseCache {
     resetForReconnect(): void {
         if (!this._isUserSupplied) void this._store.clear();
         for (const store of this._localStores.values()) void store.clear();
-        this._evictionGeneration.clear();
+        for (const [key, generation] of this._evictionGeneration) {
+            // Middleware can hold a result past its connection; the bump drops that late write.
+            if (this._localStores.has(key.split('\0')[0]!)) this._evictionGeneration.set(key, generation + 1);
+            else this._evictionGeneration.delete(key);
+        }
         this._fetchedIn.clear();
         this._toolIndex = undefined;
         this._toolOutputValidatorIndex = undefined;

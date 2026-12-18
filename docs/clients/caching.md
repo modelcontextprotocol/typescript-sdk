@@ -1,7 +1,6 @@
 ---
 shape: how-to
 ---
-
 # Cache responses
 
 Caching is one feature with two halves: the server marks a result with a freshness hint, and the client's **response cache** serves it locally while it stays fresh.

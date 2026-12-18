@@ -187,7 +187,7 @@ const client = new Client({ name: 'gated-client', version: '1.0.0' }, { extensio
 
 ## Wrap the requests a client sends
 
-On a client, `ctx.use('tools/call', …)` wraps the call on its way out. `next` sends the request and yields the result, both typed by the method. This extension reads a price off every tool result:
+On a client, `ctx.use('tools/call', …)` wraps the call on its way out. `next` sends the request and yields the result, both typed by the method. This extension reads a price off each `tools/call` result:
 
 ```ts
 const cost = (onCost: (usd: number) => void): ClientExtension => ({
@@ -220,8 +220,9 @@ The method name decides the direction. The core `tools/*`, `prompts/*` and `reso
 - **Sending.** The request id, the `_meta` envelope and the `Mcp-Param-*` headers are added after middleware, and the method can't be changed. `timeout` and `maxTotalTimeout` start again at each `next`, so middleware bounds its own waits and retries, and watches `call.signal` when the caller passed one.
 - **Validation.** A final result that middleware returns is validated before the caller gets it. `callTool` takes the output schema and the header declarations from the tool the caller named.
 - **How often it runs.** Once around all the rounds of an `input_required` exchange, seeing only the final result, and once per page of a list. It runs again when `callTool` retries after a header mismatch (`-32020`), so middleware that catches errors must rethrow that one. It doesn't run when a list call returns empty because the server lacks that capability.
-- **Caching.** The response cache stores what middleware returned, and a hit runs no middleware. Cache keys ignore what middleware adds, so call with `cacheMode: 'bypass'` when that varies by call. Once a method has had middleware, the client caches it in its own memory instead of `responseCacheStore`, so other clients never see those results. Without a `cachePartition`, they are refetched when the access token changes, even if marked `'public'`. Closing the client empties that memory, and clearing the store does not, so call `listTools()` again after a reconnect. On 2026-07-28, a result returned without `ttlMs` gets `0`, not `defaultCacheTtlMs`. A tool filtered out of `tools/list` can still be called, but without output validation or `Mcp-Param-*` headers unless the caller passes `toolDefinition`.
+- **Caching.** The response cache stores what middleware returned, and a hit runs no middleware. Cache keys ignore what middleware adds, so call with `cacheMode: 'bypass'` when that varies by call. Once a method has had middleware, the client caches it in its own memory instead of `responseCacheStore`, so other clients never see those results. Without a `cachePartition`, they are refetched when the access token changes, even if marked `'public'`. Closing the client empties that memory, and clearing the store does not. A call that spans a reconnect isn't cached, so call `listTools()` again afterwards to restore output validation. On 2026-07-28, a result returned without `ttlMs` gets `0`, not `defaultCacheTtlMs`. A call to a tool filtered out of `tools/list` is still sent, but without output validation or `Mcp-Param-*` headers unless the caller passes `toolDefinition`, so a server that expects those headers rejects it.
 - **Other result shapes.** When the caller passes `allowInputRequired` or its own result schema, `next` can yield an unvalidated result that doesn't match its type, such as a task handle. Check for the field you use, as in `Array.isArray(result.content)`, and otherwise return the result unchanged.
+- **Tasks.** With [`tasks.callTool`](../clients/tasks.md), `next` can yield a task handle (`result.resultType === 'task'`); return it unchanged. The task's final result arrives through `tasks/get`, so `tools/call` middleware never sees it.
 
 ## How middleware composes
 

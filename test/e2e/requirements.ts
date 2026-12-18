@@ -170,7 +170,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'typescript:extensions:middleware:outgoing:shared-cache': {
         source: 'sdk',
         behavior:
-            'A client with middleware on a cacheable method caches its results for itself, and neither writes them to nor reads them from a shared store.',
+            'A client with middleware on a cacheable method caches its results for itself, and neither writes them to nor serves them from a shared store.',
         addedInSpecVersion: '2026-07-28',
         transports: ['entryModern'],
         note: 'cache hints exist on 2026-07-28 only'
