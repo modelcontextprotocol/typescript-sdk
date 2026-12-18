@@ -1,6 +1,7 @@
 ---
 shape: how-to
 ---
+
 # Serve over stdio
 
 A host that launches your server as a local child process talks to it over **stdio**: JSON-RPC requests arrive on stdin, responses leave on stdout. To host one endpoint that many clients connect to, serve the same factory over [HTTP](./http.md) instead.
@@ -29,6 +30,26 @@ The process is now an MCP server. A host that spawns it lists and calls whatever
 ::: info
 `serveStdio` serves older clients from the same factory by default; the `legacy` option and the full story are on [Legacy clients](./legacy-clients.md). The entry also owns which protocol revision each connection negotiates — see [Protocol versions](../protocol-versions.md).
 :::
+
+## Opt into HTTP/2 framing on the same pipes
+
+The default `serveStdio` keeps newline-delimited JSON. To serve cleartext HTTP/2 over the inherited `stdin`/`stdout` pipes instead, use `serveHttp2Stdio` from the Node-only `@modelcontextprotocol/server/http2Stdio` entry with a client that opts into `Http2StdioClientTransport`:
+
+```ts
+import { McpServer } from '@modelcontextprotocol/server';
+import { serveHttp2Stdio } from '@modelcontextprotocol/server/http2Stdio';
+
+const connection = await serveHttp2Stdio(
+    () => {
+        const server = new McpServer({ name: 'notes', version: '1.0.0' });
+        // server.registerTool(...)
+        return server;
+    },
+    { supportedVersions: ['2027-03-30', '2026-07-28'] }
+);
+```
+
+`2027-03-30` is never advertised by `serveStdio`; calling `serveHttp2Stdio` is the opt-in. A `2027-03-30`-only server (the default) rejects legacy requests, including `initialize` and `server/discover`, with `-32022` and accepts a client preface afterward. Listing older revisions in `supportedVersions` lets the legacy newline-JSON leg continue serving them alongside HTTP/2. `stdout` stays the protocol channel and `stderr` is logs only. Call `connection.close()` on shutdown; `stdout` is also closed after an invalid or truncated preface.
 
 ## Log to stderr, never stdout
 

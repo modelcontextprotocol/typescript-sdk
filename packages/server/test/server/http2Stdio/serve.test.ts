@@ -108,7 +108,7 @@ function connectHttp2(harness: Harness): http2.ClientHttp2Session {
     });
 }
 
-function envelope(id: number, method: string, params: Record<string, unknown>): Record<string, unknown> {
+function envelope(id: number, method: string, params: Record<string, unknown>, protocolVersion = MODERN_REVISION): Record<string, unknown> {
     return {
         jsonrpc: '2.0',
         id,
@@ -116,7 +116,7 @@ function envelope(id: number, method: string, params: Record<string, unknown>): 
         params: {
             ...params,
             _meta: {
-                'io.modelcontextprotocol/protocolVersion': MODERN_REVISION,
+                'io.modelcontextprotocol/protocolVersion': protocolVersion,
                 'io.modelcontextprotocol/clientCapabilities': {},
                 'io.modelcontextprotocol/clientInfo': { name: 'referee', version: '1.0.0' }
             }
@@ -127,7 +127,8 @@ function envelope(id: number, method: string, params: Record<string, unknown>): 
 function toolCall(
     session: http2.ClientHttp2Session,
     name: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    protocolVersion = MODERN_REVISION
 ): Promise<{ status: number; reply?: unknown }> {
     return new Promise((resolve, reject) => {
         const request = session.request({
@@ -137,7 +138,7 @@ function toolCall(
             ':path': '/',
             'content-type': 'application/json',
             accept: 'application/json, text/event-stream',
-            'mcp-protocol-version': MODERN_REVISION,
+            'mcp-protocol-version': protocolVersion,
             'mcp-method': 'tools/call',
             'mcp-name': name
         });
@@ -158,7 +159,7 @@ function toolCall(
             }
         });
         request.on('error', reject);
-        request.end(JSON.stringify(envelope(1, 'tools/call', { name, arguments: args })));
+        request.end(JSON.stringify(envelope(1, 'tools/call', { name, arguments: args }, protocolVersion)));
     });
 }
 
@@ -331,6 +332,15 @@ describe('serveHttp2Stdio framing negotiation', () => {
 
         const { status } = await toolCall(session, 'echo', { text: 'after switch' });
         expect(status).toBe(200);
+    });
+
+    it('serves a listed 2026 modern revision over HTTP/2', async () => {
+        const harness = createHarness(factory, { supportedVersions: [MODERN_REVISION, BOOTSTRAP_REVISION] });
+        const { session } = await startHttp2(harness);
+
+        const { status, reply } = await toolCall(session, 'echo', { text: '2026 over h2' }, BOOTSTRAP_REVISION);
+        expect(status).toBe(200);
+        expect(resultText(reply)).toBe('2026 over h2');
     });
 
     it('rejects server/discover on a 2027-only server with -32022 and accepts the post--32022 preface', async () => {
