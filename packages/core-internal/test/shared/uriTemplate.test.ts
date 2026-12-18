@@ -102,6 +102,13 @@ describe('UriTemplate', () => {
             expect(new UriTemplate('{;list*}').expand(variables)).toBe(';list=red;list=green;list=blue');
         });
 
+        it('should explode only the variables marked with *', () => {
+            const template = new UriTemplate('{;a,b*}');
+            const uri = template.expand({ a: ['x', 'y'], b: ['z'] });
+            expect(uri).toBe(';a=x,y;b=z');
+            expect(template.match(uri)).toEqual({ a: ['x', 'y'], b: 'z' });
+        });
+
         it('should match a parameter that expands without a value', () => {
             const template = new UriTemplate('{;x,empty}');
             expect(template.match(template.expand({ x: '1024', empty: '' }))).toEqual({ x: '1024', empty: '' });
