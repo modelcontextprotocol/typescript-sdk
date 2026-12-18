@@ -17,6 +17,10 @@ export function createPipeDuplex(input: Readable, output: Writable): Duplex {
             output.write(chunk, callback);
         },
         final(callback) {
+            if (output.writableEnded || output.destroyed) {
+                callback();
+                return;
+            }
             output.end(callback);
         },
         destroy(error, callback) {

@@ -80,7 +80,7 @@ export function createPipeFetch(session: ClientHttp2Session): FetchLike {
             throw new SdkError(SdkErrorCode.SendFailed, 'HTTP/2 over stdio sends string and byte bodies only.');
         }
 
-        const head = await waitForResponseHead(stream, signal);
+        const head = await waitForResponseHead(session, stream, signal);
         const responseHeaders = new Headers();
         for (const [name, value] of Object.entries(head.headers)) {
             if (name.startsWith(':') || value === undefined) continue;
@@ -103,9 +103,14 @@ export function createPipeFetch(session: ClientHttp2Session): FetchLike {
 
 type ResponseHead = { readonly status: number; readonly headers: IncomingHttpHeaders };
 
-function waitForResponseHead(stream: http2.ClientHttp2Stream, signal: AbortSignal | undefined): Promise<ResponseHead> {
+function waitForResponseHead(
+    session: http2.ClientHttp2Session,
+    stream: http2.ClientHttp2Stream,
+    signal: AbortSignal | undefined
+): Promise<ResponseHead> {
     return new Promise<ResponseHead>((resolve, reject) => {
         const cleanup = () => {
+            session.off('goaway', onGoaway);
             stream.off('response', onResponse);
             stream.off('close', onClose);
             stream.off('error', onError);
@@ -113,6 +118,19 @@ function waitForResponseHead(stream: http2.ClientHttp2Stream, signal: AbortSigna
         const onResponse = (headers: IncomingHttpHeaders) => {
             cleanup();
             resolve({ status: Number(headers[':status'] ?? 502), headers });
+        };
+        const onGoaway = (_errorCode: number, lastStreamID: number) => {
+            const streamId = stream.id;
+            if (streamId === undefined || streamId <= lastStreamID) return;
+            // SEP `Process Lifecycle and Failure Handling` retry safety: a server `GOAWAY` naming a
+            // `last_stream_id` below this stream proves it was not processed. Fail without replaying.
+            cleanup();
+            reject(
+                new SdkError(
+                    SdkErrorCode.ConnectionClosed,
+                    `The server sent GOAWAY with last_stream_id ${lastStreamID} before processing stream ${streamId}.`
+                )
+            );
         };
         const onClose = () => {
             cleanup();
@@ -128,6 +146,7 @@ function waitForResponseHead(stream: http2.ClientHttp2Stream, signal: AbortSigna
             reject(error);
         };
 
+        session.on('goaway', onGoaway);
         stream.once('response', onResponse);
         stream.once('close', onClose);
         stream.once('error', onError);

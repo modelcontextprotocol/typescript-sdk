@@ -29,6 +29,10 @@ export function createPipeDuplex({ input, output }: PipeEnds): Duplex {
             output.write(chunk, callback);
         },
         final(callback) {
+            if (output.writableEnded || output.destroyed) {
+                callback();
+                return;
+            }
             output.end(callback);
         },
         destroy(error, callback) {

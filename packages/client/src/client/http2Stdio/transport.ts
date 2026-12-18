@@ -83,15 +83,25 @@ export class Http2StdioClientTransport implements Transport {
     /**
      * The child's `stderr` stream when `stderr: 'pipe'`.
      *
-     * Deliberately not named `stderr`: `versionNegotiation.detectProbeTransportKind` structurally recognizes a
-     * stdio transport by the presence of `stderr` and `pid`, and this transport probes in place.
+     * Exposed as `getStderr()` plus a stdio-shaped `stderr` getter: `detectProbeTransportKind` recognizes a stdio
+     * transport structurally so a connect-time discovery timeout falls back to legacy `initialize` (SEP
+     * `Fallback to 2025-11-25`); `readStdioServerParams` still rejects the sibling-probe path because this class
+     * does not inherit `StdioClientTransport`'s `_dispose`, so the probe runs in place.
      */
     getStderr(): PassThrough | null {
         return this._stderrStream;
     }
 
+    get stderr(): PassThrough | null {
+        return this._stderrStream;
+    }
+
     /** The spawned child's pid, or `undefined` before startup. */
     getPid(): number | undefined {
+        return this._process?.pid;
+    }
+
+    get pid(): number | undefined {
         return this._process?.pid;
     }
 
@@ -132,8 +142,13 @@ export class Http2StdioClientTransport implements Transport {
             if (!stdin || !stdout) {
                 throw new SdkError(SdkErrorCode.NotConnected, 'The spawned process has no stdin/stdout pipes.');
             }
-            if (this._stderrStream) {
-                child.stderr?.pipe(this._stderrStream);
+            if (this._stderrStream && child.stderr) {
+                // Keep reading even when the caller has not attached a consumer yet: a full stderr pipe must not
+                // block the child's shutdown writes (SEP `Process Lifecycle and Failure Handling`). Data stays
+                // buffered in the PassThrough for a later reader.
+                child.stderr.on('data', chunk => {
+                    this._stderrStream?.write(chunk);
+                });
             }
 
             child.on('error', error => this.onerror?.(error));
@@ -247,6 +262,9 @@ export class Http2StdioClientTransport implements Transport {
 async function terminateChild(child: ChildProcess): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
     if (child.stdin && !child.stdin.destroyed) child.stdin.end();
+    // Keep both output pipes readable until the child exits so full OS pipe buffers cannot block shutdown.
+    child.stdout?.resume();
+    child.stderr?.resume();
     if (!(await waitForExit(child, 2000))) {
         child.kill('SIGTERM');
         if (!(await waitForExit(child, 2000))) child.kill('SIGKILL');

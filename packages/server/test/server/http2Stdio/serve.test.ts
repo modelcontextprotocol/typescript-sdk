@@ -196,6 +196,23 @@ function requestPost(
     });
 }
 
+function rawRequest(
+    session: http2.ClientHttp2Session,
+    headers: http2.OutgoingHttpHeaders,
+    body = ''
+): Promise<{ status: number; body: string }> {
+    return new Promise((resolve, reject) => {
+        const request = session.request(headers);
+        let status = 0;
+        let text = '';
+        request.on('response', responseHeaders => (status = Number(responseHeaders[':status'])));
+        request.on('data', chunk => (text += chunk));
+        request.on('end', () => resolve({ status, body: text }));
+        request.on('error', reject);
+        if (!request.writableEnded) request.end(body);
+    });
+}
+
 function resultText(reply: unknown): string | undefined {
     if (typeof reply !== 'object' || reply === null || !('result' in reply)) return undefined;
     const { result } = reply;
@@ -232,6 +249,24 @@ describe('serveHttp2Stdio framing negotiation', () => {
     afterEach(async () => {
         await Promise.all(open.splice(0).map(async handle => handle.close().catch(() => {})));
     });
+
+    async function startHttp2(harness: Harness) {
+        const session = connectHttp2(harness);
+        const connection = await harness.serving;
+        open.push(
+            { close: () => connection.close() },
+            {
+                async close() {
+                    session.close();
+                }
+            }
+        );
+        await new Promise<void>((resolve, reject) => {
+            session.once('remoteSettings', () => resolve());
+            session.once('error', reject);
+        });
+        return { session, connection };
+    }
 
     it('accepts the client preface at byte zero (2027-only server)', async () => {
         const harness = createHarness(factory);
@@ -552,5 +587,93 @@ describe('serveHttp2Stdio framing negotiation', () => {
         const gated = await inFlight;
         expect(gated.status).toBe(200);
         expect(resultText(gated.reply)).toBe('released');
+    });
+
+    it('rejects a non-POST request with a body-less 405', async () => {
+        const { session } = await startHttp2(createHarness(factory));
+        const { status, body } = await rawRequest(session, {
+            ':method': 'GET',
+            ':scheme': 'http',
+            ':authority': 'mcp.stdio.invalid',
+            ':path': '/'
+        });
+        expect(status).toBe(405);
+        expect(body).toBe('');
+    });
+
+    it('rejects a non-root path with a body-less 404', async () => {
+        const { session } = await startHttp2(createHarness(factory));
+        const { status, body } = await rawRequest(session, {
+            ':method': 'POST',
+            ':scheme': 'http',
+            ':authority': 'mcp.stdio.invalid',
+            ':path': '/other'
+        });
+        expect(status).toBe(404);
+        expect(body).toBe('');
+    });
+
+    it('rejects an unexpected scheme or host with a body-less 400', async () => {
+        const { session } = await startHttp2(createHarness(factory));
+        const badProblem = await rawRequest(session, {
+            ':method': 'POST',
+            ':scheme': 'https',
+            ':authority': 'mcp.stdio.invalid',
+            ':path': '/'
+        });
+        expect(badProblem.status).toBe(400);
+        expect(badProblem.body).toBe('');
+
+        const badHost = await rawRequest(session, {
+            ':method': 'POST',
+            ':scheme': 'http',
+            ':authority': 'example.com',
+            ':path': '/'
+        });
+        expect(badHost.status).toBe(400);
+        expect(badHost.body).toBe('');
+    });
+
+    it('serves the annotated tools/call example over HTTP/2', async () => {
+        const { session } = await startHttp2(createHarness(factory));
+        const { status, body } = await rawRequest(
+            session,
+            {
+                ':method': 'POST',
+                ':scheme': 'http',
+                ':authority': 'mcp.stdio.invalid',
+                ':path': '/',
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream',
+                'mcp-protocol-version': MODERN_REVISION,
+                'mcp-method': 'tools/call',
+                'mcp-name': 'echo'
+            },
+            JSON.stringify({
+                jsonrpc: '2.0',
+                id: 42,
+                method: 'tools/call',
+                params: {
+                    name: 'echo',
+                    arguments: { text: '52F and cloudy' },
+                    _meta: {
+                        'io.modelcontextprotocol/protocolVersion': MODERN_REVISION,
+                        'io.modelcontextprotocol/clientCapabilities': {}
+                    }
+                }
+            })
+        );
+
+        expect(status).toBe(200);
+        const candidate = body.includes('data:')
+            ? body
+                  .split('\n')
+                  .findLast(line => line.startsWith('data:'))!
+                  .slice(5)
+                  .trim()
+            : body;
+        const reply = JSON.parse(candidate) as { id?: number; result?: { content?: Array<{ text?: string }> } };
+        expect(reply.id).toBe(42);
+        expect(reply.result?.content?.[0]?.text).toBe('52F and cloudy');
     });
 });

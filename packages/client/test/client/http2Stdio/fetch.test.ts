@@ -11,6 +11,8 @@ type Harness = {
     session: http2.ClientHttp2Session;
     /** Resolves with the `rstCode` of the next reset stream. */
     nextReset(): Promise<number>;
+    /** Ends the server-to-client pipe, simulating unexpected `stdout` EOF. */
+    endServerOutput(): void;
     close(): Promise<void>;
 };
 
@@ -41,6 +43,9 @@ async function harness(
     return {
         session,
         nextReset: () => new Promise<number>(resolve => resetWaiters.push(resolve)),
+        endServerOutput() {
+            serverToClient.end();
+        },
         async close() {
             session.close();
             server.close();
@@ -135,6 +140,92 @@ describe('createPipeFetch', () => {
         const after = await fetchOverPipes(MCP_STDIO_ORIGIN, { method: 'POST', headers: { 'mcp-method': 'tools/call' }, body: '{}' });
         expect(after.status).toBe(200);
         expect(await after.json()).toEqual({ jsonrpc: '2.0', id: 9, result: { ok: true } });
+    });
+
+    it('does not replay a request after a GOAWAY naming it unprocessed', async () => {
+        let requests = 0;
+        let requestSeen!: () => void;
+        const seen = new Promise<void>(resolve => {
+            requestSeen = resolve;
+        });
+        const current = await harness(() => {
+            requests += 1;
+            requestSeen();
+        });
+        open.push(current);
+
+        const pending = createPipeFetch(current.session)(MCP_STDIO_ORIGIN, {
+            method: 'POST',
+            headers: { 'mcp-method': 'tools/call' },
+            body: '{}'
+        });
+        await seen;
+        // Node's server-side `goaway` API clamps an explicit 0 to the highest opened stream; emit the frame's
+        // observed effect directly so the client handler for last_stream_id < stream.id is exercised.
+        current.session.emit('goaway', http2.constants.NGHTTP2_NO_ERROR, 0);
+
+        await expect(pending).rejects.toThrow(/GOAWAY/);
+        expect(requests).toBe(1);
+    });
+
+    it('completes a stream at or below the GOAWAY last_stream_id', async () => {
+        const current = await harness(stream => {
+            stream.session?.goaway(http2.constants.NGHTTP2_NO_ERROR, stream.id);
+            stream.respond({ ':status': 200, 'content-type': 'application/json' });
+            stream.end('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}');
+        });
+        open.push(current);
+
+        const response = await createPipeFetch(current.session)(MCP_STDIO_ORIGIN, {
+            method: 'POST',
+            headers: { 'mcp-method': 'tools/call' },
+            body: '{}'
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ jsonrpc: '2.0', id: 1, result: { ok: true } });
+    });
+
+    it('does not replay a request the server refuses with REFUSED_STREAM', async () => {
+        let requests = 0;
+        const current = await harness(stream => {
+            requests += 1;
+            stream.on('error', () => {});
+            stream.close(http2.constants.NGHTTP2_REFUSED_STREAM);
+        });
+        open.push(current);
+
+        await expect(
+            createPipeFetch(current.session)(MCP_STDIO_ORIGIN, {
+                method: 'POST',
+                headers: { 'mcp-method': 'tools/call' },
+                body: '{}'
+            })
+        ).rejects.toThrow();
+        expect(requests).toBe(1);
+    });
+
+    it('does not replay a request when stdout ends unexpectedly', async () => {
+        let requests = 0;
+        let requestSeen!: () => void;
+        const seen = new Promise<void>(resolve => {
+            requestSeen = resolve;
+        });
+        const current = await harness(() => {
+            requests += 1;
+            requestSeen();
+        });
+        open.push(current);
+
+        const pending = createPipeFetch(current.session)(MCP_STDIO_ORIGIN, {
+            method: 'POST',
+            headers: { 'mcp-method': 'tools/call' },
+            body: '{}'
+        });
+        await seen;
+        current.endServerOutput();
+
+        await expect(pending).rejects.toThrow();
+        expect(requests).toBe(1);
     });
 
     it('rejects a request outside the pipe origin', async () => {

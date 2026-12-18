@@ -10,15 +10,16 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveHttp2Stdio } from '@modelcontextprotocol/server/http2Stdio';
 import { z } from 'zod/v4';
 
-process.stderr.write('[fixture] serving HTTP/2 over stdio\n');
+process.stderr.write('[fixture] ✓ 启动 — serving HTTP/2 over stdio 完了\n');
 
 const connection = await serveHttp2Stdio(
     () => {
         const server = new McpServer({ name: 'http2-stdio-runtime-fixture', version: '1.0.0' });
 
-        server.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => ({
-            content: [{ type: 'text', text }]
-        }));
+        server.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => {
+            process.stderr.write(`[fixture] ✓ echo — 完了 (${text.length})\n`);
+            return { content: [{ type: 'text', text }] };
+        });
 
         server.registerTool('park', { inputSchema: z.object({}) }, async (_args, ctx) => {
             // Announce that the request is in flight so the client can cancel without a timer.

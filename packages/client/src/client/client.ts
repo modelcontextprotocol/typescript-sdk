@@ -2641,7 +2641,12 @@ export class Client extends Protocol<ClientContext> {
      * HTTP arm of the same server. Mutates `result.tools` in place.
      */
     private _excludeInvalidXMcpHeaderTools(result: ListToolsResult): void {
-        if (this.getProtocolEra() !== 'modern' || !this.transport || detectProbeTransportKind(this.transport) === 'stdio') return;
+        if (
+            this.getProtocolEra() !== 'modern' ||
+            !this.transport ||
+            (detectProbeTransportKind(this.transport) === 'stdio' && this.transport.hasPerRequestStream !== true)
+        )
+            return;
         const filtered = result.tools.filter(tool => {
             const scan = scanXMcpHeaderDeclarations(tool.inputSchema);
             if (!scan.valid) {

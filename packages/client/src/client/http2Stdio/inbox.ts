@@ -70,24 +70,32 @@ export class PipeInbox {
         return line;
     }
 
-    /** Wait for one line, a deadline, or end of stream. */
-    async readEvent(timeoutMs: number): Promise<InboxEvent> {
-        const deadline = Date.now() + timeoutMs;
+    /** Wait for one line, a deadline, or end of stream. Without `timeoutMs`, waits until a line or end. */
+    async readEvent(timeoutMs?: number): Promise<InboxEvent> {
+        const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
         for (;;) {
             const line = this.takeLine();
             if (line !== undefined) return { kind: 'line', line };
             if (this._failure !== undefined) throw this._failure;
             if (this._ended) return { kind: 'closed' };
-            const remaining = deadline - Date.now();
-            if (remaining <= 0) return { kind: 'timeout' };
-            await this.wait(remaining);
+            if (deadline === undefined) {
+                await this.wait();
+            } else {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) return { kind: 'timeout' };
+                if (!(await this.wait(remaining))) return { kind: 'timeout' };
+            }
         }
     }
 
     /** Wait for more bytes. Resolves `false` when the deadline expires first. */
-    wait(timeoutMs: number): Promise<boolean> {
+    wait(timeoutMs?: number): Promise<boolean> {
         if (this._ended || this._failure !== undefined) return Promise.resolve(false);
         return new Promise<boolean>(resolve => {
+            if (timeoutMs === undefined) {
+                this._waiters.push(() => resolve(true));
+                return;
+            }
             let settled = false;
             const wake = () => {
                 if (settled) return;

@@ -48,7 +48,7 @@ export class LegacyPipeTransport implements Transport {
         while (this._pumping) {
             let event: InboxEvent;
             try {
-                event = await this._inbox.readEvent(Number.POSITIVE_INFINITY);
+                event = await this._inbox.readEvent();
             } catch (error) {
                 this.onerror?.(error as Error);
                 return;

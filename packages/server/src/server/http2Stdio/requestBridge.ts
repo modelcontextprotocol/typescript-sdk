@@ -11,6 +11,8 @@ const FORBIDDEN_RESPONSE_HEADERS: Readonly<Record<string, true>> = {
     'content-length': true
 };
 
+const PIPE_AUTHORITY = 'mcp.stdio.invalid';
+
 export type StreamHandler = (request: Request) => Promise<Response>;
 
 /**
@@ -22,6 +24,8 @@ export type StreamHandler = (request: Request) => Promise<Response>;
  * items 3 and 4).
  */
 export function handleRequestStream(stream: ServerHttp2Stream, headers: IncomingHttpHeaders, handler: StreamHandler): void {
+    if (rejectInvalidTarget(stream, headers)) return;
+
     const controller = new AbortController();
     let completed = false;
 
@@ -58,6 +62,26 @@ export function handleRequestStream(stream: ServerHttp2Stream, headers: Incoming
             stream.end(error instanceof Error ? error.message : String(error));
         }
     );
+}
+
+/**
+ * Reject requests outside the fixed pipe target with a body-less status (SEP `HTTP/2 Pipe Profile`): non-`POST`
+ * → `405`, path other than `/` → `404`, scheme other than `http` or host other than `mcp.stdio.invalid` → `400`.
+ */
+function rejectInvalidTarget(stream: ServerHttp2Stream, headers: IncomingHttpHeaders): boolean {
+    let status: number;
+    if (headers[':method'] !== 'POST') status = 405;
+    else if (headers[':path'] !== '/') status = 404;
+    else if (headers[':scheme'] !== 'http' || headers[':authority'] !== PIPE_AUTHORITY) status = 400;
+    else return false;
+
+    stream.on('error', () => {});
+    stream.on('close', () => {});
+    // Drain any inbound DATA while answering; the rejection carries no body.
+    stream.resume();
+    stream.respond({ ':status': status });
+    stream.end();
+    return true;
 }
 
 function buildRequest(stream: ServerHttp2Stream, headers: IncomingHttpHeaders, signal: AbortSignal): Request {
