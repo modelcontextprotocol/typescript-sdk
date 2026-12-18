@@ -184,9 +184,9 @@ export const setupAuthServer = ({
 
     const provider = new DemoInMemoryAuthProvider(validateResource);
     const authApp = express();
-    authApp.use(express.json());
+    authApp.use(express.json({ inflate: false }));
     // For introspection requests
-    authApp.use(express.urlencoded());
+    authApp.use(express.urlencoded({ inflate: false }));
 
     // Add OAuth routes to the auth server
     // NOTE: this will also add a protected resource metadata route,

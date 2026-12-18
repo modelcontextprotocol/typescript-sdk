@@ -71,7 +71,7 @@ export function createMcpExpressApp(options: CreateMcpExpressAppOptions = {}): E
 
     // The JSON body parser runs after the Host header validation, so a request
     // with a disallowed Host is answered 403 without its body being read.
-    app.use(express.json());
+    app.use(express.json({ inflate: false }));
 
     return app;
 }
