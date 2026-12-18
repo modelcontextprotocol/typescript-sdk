@@ -50,6 +50,7 @@ import {
     missingClientCapabilities,
     MissingRequiredClientCapabilityError,
     modernOnlyStrictRejection,
+    ProtocolErrorCode,
     requestMetaOf,
     requiredClientCapabilitiesForRequest,
     scanXMcpHeaderDeclarations,
@@ -74,6 +75,9 @@ import type { ServerEventBus, ServerNotifier } from './serverEventBus';
 import { createServerNotifier, InMemoryServerEventBus } from './serverEventBus';
 import { DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
 import { WebStandardStreamableHTTPServerTransport } from './streamableHttp';
+
+/** First revision that removes `notifications/cancelled` from the core protocol (SEP `Exchange Behavior`). */
+const CANCELLATION_NOTIFICATION_REMOVED_REVISION = '2027-03-30';
 
 /* ------------------------------------------------------------------------ *
  * Factory and handler types
@@ -753,6 +757,18 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             });
             reportError(error);
             return jsonRpcErrorResponse(400, error.code, error.message, error.data, echoableRequestId(route.message));
+        }
+
+        if (claimedRevision >= CANCELLATION_NOTIFICATION_REMOVED_REVISION && route.message.method === 'notifications/cancelled') {
+            // The 2027-03-30 revision removes `notifications/cancelled`: cancellation is RST_STREAM(CANCEL) /
+            // response-stream close. Reject the legacy notification as an unknown method instead of dispatching it.
+            return jsonRpcErrorResponse(
+                404,
+                ProtocolErrorCode.MethodNotFound,
+                'Method not found',
+                undefined,
+                echoableRequestId(route.message)
+            );
         }
 
         // SEP-2243 standard-header presence (`MCP-Protocol-Version`,

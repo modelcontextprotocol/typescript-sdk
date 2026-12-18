@@ -1,7 +1,14 @@
 import type { Writable } from 'node:stream';
 
 import type { JSONRPCMessage, MessageExtraInfo, ServerCapabilities, Transport } from '@modelcontextprotocol/core-internal';
-import { deserializeMessage, ProtocolErrorCode, SdkError, SdkErrorCode, serializeMessage } from '@modelcontextprotocol/core-internal';
+import {
+    deserializeMessage,
+    PROTOCOL_VERSION_META_KEY,
+    ProtocolErrorCode,
+    SdkError,
+    SdkErrorCode,
+    serializeMessage
+} from '@modelcontextprotocol/core-internal';
 
 import type { McpServerFactory } from '../createMcpHandler';
 import type { McpServer } from '../mcp';
@@ -43,6 +50,8 @@ export class LegacyPhase {
     private _writeChain: Promise<void> = Promise.resolve();
     private _product: McpServer | Server | undefined;
     private _channel: ChannelTransport | undefined;
+    /** Valid legacy JSON-RPC messages handled so far; the preface window closes after the second. */
+    private _validMessages = 0;
 
     constructor(private readonly _options: LegacyPhaseOptions) {
         this._supportedVersions = _options.supportedVersions;
@@ -60,11 +69,14 @@ export class LegacyPhase {
                 await this._handleLine(line);
                 continue;
             }
-            if (this._options.demux.prefaceReady) {
-                await this.flush();
-                return { kind: 'switched', prefix: this._options.demux.detach() };
-            }
-            if (this._options.demux.looksLikePreface) {
+            if (this._options.demux.prefaceReady || this._options.demux.looksLikePreface) {
+                // The preface is accepted at byte zero or immediately after the first valid legacy JSON-RPC message;
+                // after a second legacy message the connection stays legacy for its lifetime.
+                if (this._validMessages > 1) return this._latePrefaceError();
+                if (this._options.demux.prefaceReady) {
+                    await this.flush();
+                    return { kind: 'switched', prefix: this._options.demux.detach() };
+                }
                 prefaceStartedAt ??= Date.now();
                 const remaining = this._prefaceTimeoutMs - (Date.now() - prefaceStartedAt);
                 if (remaining <= 0 || !(await this._options.demux.awaitPreface(remaining))) {
@@ -123,17 +135,35 @@ export class LegacyPhase {
             return;
         }
 
-        if ('method' in message && message.method === 'server/discover') {
+        this._validMessages += 1;
+
+        if ('method' in message && message.method === 'server/discover' && this._servesLegacy) {
             await this._answerDiscover(message);
             return;
         }
         if (!('method' in message)) return;
 
-        if (this._servesLegacy) {
+        if (this._servesLegacy && this._supportsLegacyRequest(message)) {
             await this._dispatch(message);
             return;
         }
         await this._rejectUnsupported(message);
+    }
+
+    /**
+     * Whether this multi-version endpoint serves the legacy request's revision.
+     *
+     * `initialize` belongs to the legacy era and is served only when `2025-11-25` is configured; stateless
+     * legacy requests carry their revision in the envelope, and a claimed revision outside the configured list
+     * is rejected with `-32022` (SEP `Startup Negotiation`, "Server Startup").
+     */
+    private _supportsLegacyRequest(message: JSONRPCMessage & { method: string }): boolean {
+        const requested = requestedRevisionOf(message);
+        if (message.method === 'initialize') {
+            if (!this._supportedVersions.includes(HIGHEST_LEGACY_REVISION)) return false;
+            return requested === undefined || this._supportedVersions.includes(requested);
+        }
+        return requested === undefined || this._supportedVersions.includes(requested);
     }
 
     private async _answerDiscover(message: JSONRPCMessage & { method: string }): Promise<void> {
@@ -150,23 +180,30 @@ export class LegacyPhase {
     }
 
     private async _capabilitiesForDiscover(): Promise<ServerCapabilities> {
-        // A 2027-only endpoint still answers discovery (SEP "Server Startup"); it has no legacy serving, so the
-        // answer carries an empty capability set and the client learns the real one on the framed handshake.
-        if (!this._servesLegacy) return {};
+        // Only a multi-version endpoint answers legacy discovery; the capabilities come from the legacy product.
         return asServer(await this._ensureProduct()).getCapabilities();
     }
 
     private async _rejectUnsupported(message: JSONRPCMessage & { method: string }): Promise<void> {
-        if (!('id' in message) || message.id === undefined) return;
+        const id = requestIdOf(message);
+        if (id === undefined || id === null) return;
+        const requested = requestedRevisionOf(message) ?? HIGHEST_LEGACY_REVISION;
         await this._write({
             jsonrpc: '2.0',
-            id: message.id,
+            id,
             error: {
                 code: ProtocolErrorCode.UnsupportedProtocolVersion,
-                message: `Unsupported protocol version: ${HIGHEST_LEGACY_REVISION} (supported: ${this._supportedVersions.join(', ')})`,
-                data: { supported: [...this._supportedVersions], requested: HIGHEST_LEGACY_REVISION }
+                message: `Unsupported protocol version: ${requested} (supported: ${this._supportedVersions.join(', ')})`,
+                data: { supported: [...this._supportedVersions], requested }
             }
         });
+    }
+
+    private _latePrefaceError(): LegacyPhaseOutcome {
+        return {
+            kind: 'failed',
+            error: new Error('An HTTP/2 preface arrived after a second legacy JSON-RPC message; staying on legacy STDIO.')
+        };
     }
 
     private async _dispatch(message: JSONRPCMessage & { method: string }): Promise<void> {
@@ -259,6 +296,24 @@ class ChannelTransport implements Transport {
 /** The request id of a message, or `undefined` for notifications. */
 function requestIdOf(message: JSONRPCMessage): string | number | undefined {
     return 'id' in message ? message.id : undefined;
+}
+
+/**
+ * The revision a legacy message claims: `initialize` names it in `params.protocolVersion`, stateless legacy
+ * traffic in its `_meta` envelope. `undefined` when the message names none.
+ */
+function requestedRevisionOf(message: JSONRPCMessage): string | undefined {
+    if (!('params' in message)) return undefined;
+    const params = message.params;
+    if (typeof params !== 'object' || params === null) return undefined;
+    const record = params as Record<string, unknown>;
+    if ('method' in message && message.method === 'initialize') {
+        return typeof record.protocolVersion === 'string' ? record.protocolVersion : undefined;
+    }
+    const meta = record._meta;
+    if (typeof meta !== 'object' || meta === null) return undefined;
+    const version = (meta as Record<string, unknown>)[PROTOCOL_VERSION_META_KEY];
+    return typeof version === 'string' ? version : undefined;
 }
 
 function asServer(product: McpServer | Server): Server {

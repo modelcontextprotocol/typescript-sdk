@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import http2 from 'node:http2';
 import { Duplex, PassThrough } from 'node:stream';
 
@@ -161,6 +162,40 @@ function toolCall(
     });
 }
 
+function requestPost(
+    session: http2.ClientHttp2Session,
+    method: string,
+    body: Record<string, unknown>,
+    headers: Record<string, string> = {}
+): Promise<{ status: number; text: string; reply?: unknown }> {
+    return new Promise((resolve, reject) => {
+        const request = session.request({
+            ':method': 'POST',
+            ':scheme': 'http',
+            ':authority': 'mcp.stdio.invalid',
+            ':path': '/',
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-protocol-version': MODERN_REVISION,
+            'mcp-method': method,
+            ...headers
+        });
+        let status = 0;
+        let text = '';
+        request.on('response', headers => (status = Number(headers[':status'])));
+        request.on('data', chunk => (text += chunk));
+        request.on('end', () => {
+            try {
+                resolve({ status, text, reply: text.length > 0 ? JSON.parse(text) : undefined });
+            } catch {
+                resolve({ status, text });
+            }
+        });
+        request.on('error', reject);
+        request.end(JSON.stringify(body));
+    });
+}
+
 function resultText(reply: unknown): string | undefined {
     if (typeof reply !== 'object' || reply === null || !('result' in reply)) return undefined;
     const { result } = reply;
@@ -217,8 +252,8 @@ describe('serveHttp2Stdio framing negotiation', () => {
         expect(resultText(reply)).toBe('hello');
     });
 
-    it('answers server/discover over legacy framing, then switches on the same pipes', async () => {
-        const harness = createHarness(factory);
+    it('answers server/discover on a multi-version server, then switches on the same pipes', async () => {
+        const harness = createHarness(factory, { supportedVersions: [MODERN_REVISION, BOOTSTRAP_REVISION] });
         harness.stdin.write(
             `${JSON.stringify({
                 jsonrpc: '2.0',
@@ -235,6 +270,7 @@ describe('serveHttp2Stdio framing negotiation', () => {
 
         const discover = JSON.parse(await harness.lines.next());
         expect(discover.result.supportedVersions).toContain(MODERN_REVISION);
+        expect(discover.result.supportedVersions).toContain(BOOTSTRAP_REVISION);
         expect(harness.capture().includes(HTTP2_CLIENT_PREFACE)).toBe(false);
 
         const legacyMark = harness.mark();
@@ -262,6 +298,48 @@ describe('serveHttp2Stdio framing negotiation', () => {
         expect(status).toBe(200);
     });
 
+    it('rejects server/discover on a 2027-only server with -32022 and accepts the post--32022 preface', async () => {
+        const harness = createHarness(factory);
+        harness.stdin.write(
+            `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: 'discover-1',
+                method: 'server/discover',
+                params: {
+                    _meta: {
+                        'io.modelcontextprotocol/protocolVersion': BOOTSTRAP_REVISION,
+                        'io.modelcontextprotocol/clientCapabilities': {}
+                    }
+                }
+            })}\n`
+        );
+
+        const reply = JSON.parse(await harness.lines.next());
+        expect(reply.id).toBe('discover-1');
+        expect(reply.error.code).toBe(-32_022);
+        expect(reply.error.data.supported).toEqual([MODERN_REVISION]);
+        expect(walkFrames(harness.capture()).frames).toHaveLength(0);
+
+        const session = connectHttp2(harness);
+        const connection = await harness.serving;
+        open.push(
+            { close: () => connection.close() },
+            {
+                async close() {
+                    session.close();
+                }
+            }
+        );
+        await new Promise<void>((resolve, reject) => {
+            session.once('remoteSettings', () => resolve());
+            session.once('error', reject);
+        });
+
+        expect(connection.mode).toBe('http2');
+        const { status } = await toolCall(session, 'echo', { text: 'post-32022' });
+        expect(status).toBe(200);
+    });
+
     it('rejects non-bootstrap legacy requests on a 2027-only server with -32022 and does not switch', async () => {
         const harness = createHarness(factory);
         harness.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'initialize', params: {} })}\n`);
@@ -278,7 +356,9 @@ describe('serveHttp2Stdio framing negotiation', () => {
     });
 
     it('serves legacy traffic when a pre-2027 revision is configured', async () => {
-        const harness = createHarness(factory, { supportedVersions: [MODERN_REVISION, BOOTSTRAP_REVISION] });
+        const harness = createHarness(factory, {
+            supportedVersions: [MODERN_REVISION, BOOTSTRAP_REVISION, '2025-11-25']
+        });
         harness.stdin.write(
             `${JSON.stringify({
                 jsonrpc: '2.0',
@@ -300,5 +380,177 @@ describe('serveHttp2Stdio framing negotiation', () => {
         const connection = await harness.serving;
         open.push({ close: () => connection.close() });
         expect(connection.mode).toBe('legacy');
+    });
+
+    it('rejects legacy initialize with -32022 when 2025-11-25 is not configured', async () => {
+        const harness = createHarness(factory, { supportedVersions: [MODERN_REVISION, BOOTSTRAP_REVISION] });
+        harness.stdin.write(
+            `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: 11,
+                method: 'initialize',
+                params: {
+                    protocolVersion: '2025-11-25',
+                    capabilities: {},
+                    clientInfo: { name: 'legacy-client', version: '1.0.0' }
+                }
+            })}\n`
+        );
+
+        const reply = JSON.parse(await harness.lines.next());
+        expect(reply.id).toBe(11);
+        expect(reply.error.code).toBe(-32_022);
+        expect(reply.error.data.supported).toEqual([MODERN_REVISION, BOOTSTRAP_REVISION]);
+        const connection = await harness.serving;
+        open.push({ close: () => connection.close() });
+        expect(connection.mode).toBe('legacy');
+    });
+
+    it('rejects a preface after a second legacy JSON-RPC message and stays legacy', async () => {
+        const errors: Error[] = [];
+        const harness = createHarness(factory, { onerror: error => errors.push(error) });
+
+        harness.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
+        expect(JSON.parse(await harness.lines.next()).error.code).toBe(-32_022);
+        harness.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} })}\n`);
+        expect(JSON.parse(await harness.lines.next()).error.code).toBe(-32_022);
+
+        const finished = once(harness.stdout, 'finish');
+        harness.stdin.write(HTTP2_CLIENT_PREFACE);
+        await finished;
+
+        const connection = await harness.serving;
+        open.push({ close: () => connection.close() });
+        expect(connection.mode).toBe('legacy');
+        expect(walkFrames(harness.capture()).frames).toHaveLength(0);
+        expect(errors.some(error => /second legacy/i.test(error.message))).toBe(true);
+    });
+
+    it('closes stdout when a startup preface is truncated', async () => {
+        const errors: Error[] = [];
+        const harness = createHarness(factory, { prefaceTimeoutMs: 30, onerror: error => errors.push(error) });
+        const finished = once(harness.stdout, 'finish');
+        harness.stdin.write('PRI * HTTP/2.0\r\n');
+        await finished;
+
+        const connection = await harness.serving;
+        open.push({ close: () => connection.close() });
+        expect(connection.mode).toBe('legacy');
+        expect(errors.length).toBeGreaterThan(0);
+    });
+
+    it('fails a JSON-RPC payload error only on its stream and keeps the connection usable', async () => {
+        const harness = createHarness(factory);
+        const session = connectHttp2(harness);
+        const connection = await harness.serving;
+        open.push(
+            { close: () => connection.close() },
+            {
+                async close() {
+                    session.close();
+                }
+            }
+        );
+        await new Promise<void>((resolve, reject) => {
+            session.once('remoteSettings', () => resolve());
+            session.once('error', reject);
+        });
+
+        // A mismatched `mcp-name` header is a JSON-RPC payload error on this exchange, not a framing error.
+        const bad = await requestPost(session, 'tools/call', envelope(5, 'tools/call', { name: 'echo', arguments: { text: 'x' } }), {
+            'mcp-name': 'different'
+        });
+        expect(bad.status).toBe(400);
+        expect(bad.reply).toMatchObject({ error: { code: -32_020 } });
+
+        const next = await toolCall(session, 'echo', { text: 'still here' });
+        expect(next.status).toBe(200);
+        expect(resultText(next.reply)).toBe('still here');
+    });
+
+    it('rejects legacy notifications/cancelled over HTTP/2', async () => {
+        const harness = createHarness(factory);
+        const session = connectHttp2(harness);
+        const connection = await harness.serving;
+        open.push(
+            { close: () => connection.close() },
+            {
+                async close() {
+                    session.close();
+                }
+            }
+        );
+        await new Promise<void>((resolve, reject) => {
+            session.once('remoteSettings', () => resolve());
+            session.once('error', reject);
+        });
+
+        const { status, reply } = await requestPost(session, 'notifications/cancelled', {
+            jsonrpc: '2.0',
+            method: 'notifications/cancelled',
+            params: {
+                requestId: 1,
+                reason: 'legacy',
+                _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN_REVISION }
+            }
+        });
+        expect(status).toBe(404);
+        const error = reply !== null && typeof reply === 'object' && 'error' in reply ? reply.error : undefined;
+        expect(error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined).toBe(-32_601);
+
+        const next = await toolCall(session, 'echo', { text: 'after rejection' });
+        expect(next.status).toBe(200);
+        expect(resultText(next.reply)).toBe('after rejection');
+    });
+
+    it('completes a short request while another request is still in flight', async () => {
+        let started!: () => void;
+        const startedPromise = new Promise<void>(resolve => {
+            started = resolve;
+        });
+        let release!: () => void;
+        const releasePromise = new Promise<void>(resolve => {
+            release = resolve;
+        });
+        const concurrentFactory = () => {
+            const server = new McpServer({ name: 'http2-stdio-test', version: '1.0.0' });
+            server.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => ({
+                content: [{ type: 'text', text }]
+            }));
+            server.registerTool('gate', { inputSchema: z.object({}) }, async () => {
+                started();
+                await releasePromise;
+                return { content: [{ type: 'text', text: 'released' }] };
+            });
+            return server;
+        };
+
+        const harness = createHarness(concurrentFactory);
+        const session = connectHttp2(harness);
+        const connection = await harness.serving;
+        open.push(
+            { close: () => connection.close() },
+            {
+                async close() {
+                    session.close();
+                }
+            }
+        );
+        await new Promise<void>((resolve, reject) => {
+            session.once('remoteSettings', () => resolve());
+            session.once('error', reject);
+        });
+
+        const inFlight = toolCall(session, 'gate', {});
+        await startedPromise;
+
+        const fast = await toolCall(session, 'echo', { text: 'fast' });
+        expect(fast.status).toBe(200);
+        expect(resultText(fast.reply)).toBe('fast');
+
+        release();
+        const gated = await inFlight;
+        expect(gated.status).toBe(200);
+        expect(resultText(gated.reply)).toBe('released');
     });
 });

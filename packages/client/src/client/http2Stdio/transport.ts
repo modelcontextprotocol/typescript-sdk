@@ -122,65 +122,72 @@ export class Http2StdioClientTransport implements Transport {
         });
         this._process = child;
 
-        await new Promise<void>((resolve, reject) => {
-            child.once('spawn', resolve);
-            child.once('error', reject);
-        });
-
-        const { stdin, stdout } = child;
-        if (!stdin || !stdout) {
-            throw new SdkError(SdkErrorCode.NotConnected, 'The spawned process has no stdin/stdout pipes.');
-        }
-        if (this._stderrStream) {
-            child.stderr?.pipe(this._stderrStream);
-        }
-
-        child.on('error', error => this.onerror?.(error));
-        child.once('close', () => {
-            this._process = undefined;
-            this._emitClose();
-        });
-        stdin.on('error', error => this.onerror?.(error));
-
-        const inbox = new PipeInbox(stdout);
-        const verdict = await negotiateFraming({
-            inbox,
-            output: stdin,
-            supportedVersions: params.supportedVersions ?? DEFAULT_SUPPORTED_VERSIONS,
-            discoverTimeoutMs: params.discoverTimeoutMs,
-            switchTimeoutMs: params.switchTimeoutMs,
-            quiesce: params.quiesce,
-            clientInfo: params.clientInfo,
-            clientCapabilities: params.clientCapabilities
-        });
-        if (verdict.kind === 'fail') throw verdict.error;
-
-        if (verdict.kind === 'http2') {
-            const duplex = createPipeDuplex({ input: stdout, output: stdin });
-            const remainder = inbox.detach();
-            if (remainder.length > 0) duplex.unshift(remainder);
-            const session = await startHttp2Session(duplex, { settingsTimeoutMs: params.settingsTimeoutMs });
-            this._session = session;
-            session.on('error', error => this.onerror?.(error));
-            session.once('close', () => {
-                if (!this._closing) this._emitClose();
+        try {
+            await new Promise<void>((resolve, reject) => {
+                child.once('spawn', resolve);
+                child.once('error', reject);
             });
-            const inner = new StreamableHTTPClientTransport(new URL(MCP_STDIO_ORIGIN), { fetch: createPipeFetch(session) });
-            this._inner = inner;
-            inner.onmessage = message => this.onmessage?.(message);
-            inner.onerror = error => this.onerror?.(error);
-            inner.onclose = () => this._emitClose();
-            await inner.start();
-            return;
-        }
 
-        const legacy = new LegacyPipeTransport(inbox, stdin);
-        this._legacy = legacy;
-        this._inner = legacy;
-        legacy.onmessage = message => this.onmessage?.(message);
-        legacy.onerror = error => this.onerror?.(error);
-        legacy.onclose = () => this._emitClose();
-        await legacy.start();
+            const { stdin, stdout } = child;
+            if (!stdin || !stdout) {
+                throw new SdkError(SdkErrorCode.NotConnected, 'The spawned process has no stdin/stdout pipes.');
+            }
+            if (this._stderrStream) {
+                child.stderr?.pipe(this._stderrStream);
+            }
+
+            child.on('error', error => this.onerror?.(error));
+            child.once('close', () => {
+                this._process = undefined;
+                this._emitClose();
+            });
+            stdin.on('error', error => this.onerror?.(error));
+
+            const inbox = new PipeInbox(stdout);
+            const verdict = await negotiateFraming({
+                inbox,
+                output: stdin,
+                supportedVersions: params.supportedVersions ?? DEFAULT_SUPPORTED_VERSIONS,
+                discoverTimeoutMs: params.discoverTimeoutMs,
+                switchTimeoutMs: params.switchTimeoutMs,
+                quiesce: params.quiesce,
+                clientInfo: params.clientInfo,
+                clientCapabilities: params.clientCapabilities
+            });
+            if (verdict.kind === 'fail') throw verdict.error;
+
+            if (verdict.kind === 'http2') {
+                const duplex = createPipeDuplex({ input: stdout, output: stdin });
+                const remainder = inbox.detach();
+                if (remainder.length > 0) duplex.unshift(remainder);
+                const session = await startHttp2Session(duplex, { settingsTimeoutMs: params.settingsTimeoutMs });
+                this._session = session;
+                session.on('error', error => this.onerror?.(error));
+                session.once('close', () => {
+                    if (!this._closing) this._emitClose();
+                });
+                const inner = new StreamableHTTPClientTransport(new URL(MCP_STDIO_ORIGIN), { fetch: createPipeFetch(session) });
+                this._inner = inner;
+                inner.onmessage = message => this.onmessage?.(message);
+                inner.onerror = error => this.onerror?.(error);
+                inner.onclose = () => this._emitClose();
+                await inner.start();
+                return;
+            }
+
+            const legacy = new LegacyPipeTransport(inbox, stdin);
+            this._legacy = legacy;
+            this._inner = legacy;
+            legacy.onmessage = message => this.onmessage?.(message);
+            legacy.onerror = error => this.onerror?.(error);
+            legacy.onclose = () => this._emitClose();
+            await legacy.start();
+        } catch (error) {
+            // SEP `Client Startup` / `Fallback to 2025-11-25`: an incompatible or timed-out startup shuts the
+            // subprocess down before the failure is reported.
+            await this._abortStart(child);
+            throw error;
+        }
     }
 
     async send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
@@ -212,20 +219,37 @@ export class Http2StdioClientTransport implements Transport {
             this._emitClose();
             return;
         }
-        if (child.stdin && !child.stdin.destroyed) {
-            child.stdin.end();
-        }
-        if (!(await waitForExit(child, 2000))) {
-            child.kill('SIGTERM');
-            if (!(await waitForExit(child, 2000))) child.kill('SIGKILL');
-        }
+        await terminateChild(child);
         this._emitClose();
+    }
+
+    private async _abortStart(child: ChildProcess): Promise<void> {
+        try {
+            await this._inner?.close();
+        } catch {
+            // Teardown of a failed start must not mask the cause.
+        }
+        this._inner = undefined;
+        this._legacy = undefined;
+        this._session?.destroy();
+        this._session = undefined;
+        await terminateChild(child);
     }
 
     private _emitClose(): void {
         if (this._closed) return;
         this._closed = true;
         this.onclose?.();
+    }
+}
+
+/** Close the child's `stdin`, then escalate to `SIGTERM`/`SIGKILL` when it does not exit in time. */
+async function terminateChild(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+    if (child.stdin && !child.stdin.destroyed) child.stdin.end();
+    if (!(await waitForExit(child, 2000))) {
+        child.kill('SIGTERM');
+        if (!(await waitForExit(child, 2000))) child.kill('SIGKILL');
     }
 }
 

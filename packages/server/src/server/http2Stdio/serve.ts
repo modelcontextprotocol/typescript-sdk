@@ -107,6 +107,9 @@ export async function serveHttp2Stdio(factory: McpServerFactory, options: Http2S
     if (framing === 'closed') return connection;
     if (framing === 'failed') {
         options.onerror?.(new Error(`The HTTP/2 client preface was not completed within ${prefaceTimeoutMs} ms.`));
+        // SEP `Process Lifecycle and Failure Handling` / `Switching from Legacy STDIO to HTTP/2`: an invalid or
+        // truncated preface ends the connection — the server closes `stdout` and exits.
+        if (!stdout.writableEnded) stdout.end();
         return connection;
     }
     if (framing === 'http2') {
@@ -118,10 +121,14 @@ export async function serveHttp2Stdio(factory: McpServerFactory, options: Http2S
     void phase
         .run()
         .then(async outcome => {
-            if (closed || outcome.kind !== 'switched') {
-                if (outcome.kind === 'failed') options.onerror?.(outcome.error);
+            if (closed) return;
+            if (outcome.kind === 'failed') {
+                options.onerror?.(outcome.error);
+                await phase.close().catch(() => {});
+                if (!stdout.writableEnded) stdout.end();
                 return;
             }
+            if (outcome.kind !== 'switched') return;
             await attachHttp2(outcome.prefix);
         })
         .catch((error: unknown) => options.onerror?.(error instanceof Error ? error : new Error(String(error))));

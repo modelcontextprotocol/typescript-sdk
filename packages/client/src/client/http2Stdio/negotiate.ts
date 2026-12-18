@@ -106,30 +106,42 @@ export async function canSwitchNow(port: LegacyQuiescePort, deadlineMs: number):
 
 /** Map one discovery exchange onto a framing verdict (pure; the fallback matrix lives here). */
 export function classifyDiscovery(outcome: DiscoveryOutcome, supportedVersions: readonly string[]): FramingVerdict {
-    const modern = modernProtocolVersions(supportedVersions);
     const legacy = legacyProtocolVersions(supportedVersions);
     const fallback = (reason: Extract<FramingVerdict, { kind: 'legacy' }>['reason'], advertised: readonly string[] = []): FramingVerdict =>
         legacy.length > 0 ? { kind: 'legacy', reason } : { kind: 'fail', error: unsupported(advertised) };
+    /** Select the newest mutually supported revision: 2027 switches to HTTP/2, anything older stays legacy. */
+    const pickNewest = (advertised: readonly string[]): FramingVerdict => {
+        let newest: string | undefined;
+        for (const version of supportedVersions) {
+            if (advertised.includes(version) && (newest === undefined || version > newest)) newest = version;
+        }
+        if (newest === undefined) return { kind: 'fail', error: unsupported(advertised) };
+        return newest === HTTP2_STDIO_REVISION
+            ? { kind: 'http2', version: HTTP2_STDIO_REVISION }
+            : { kind: 'legacy', reason: 'newest-mutual-is-legacy' };
+    };
 
     switch (outcome.kind) {
         case 'result': {
             const advertised = advertisedVersions(outcome.result);
             if (advertised === undefined) return fallback('no-usable-answer');
-            const mutual = modern.filter(version => advertised.includes(version));
-            if (mutual.length === 0) return fallback('newest-mutual-is-legacy', advertised);
-            // Only the newest modern framing revision switches; older mutual revisions stay on legacy framing.
-            return mutual[0] === HTTP2_STDIO_REVISION
-                ? { kind: 'http2', version: HTTP2_STDIO_REVISION }
-                : fallback('newest-mutual-is-legacy');
+            return pickNewest(advertised);
         }
         case 'rpc-error': {
-            // Recognized modern errors must not fall back to `initialize` (SEP "Fallback to 2025-11-25").
+            // `-32022` names the revisions the server supports; pick the newest mutual one (upgrading to HTTP/2
+            // when `2027-03-30` is listed) and never fall back to `initialize` (SEP "Fallback to 2025-11-25").
+            if (outcome.code === -32_022) {
+                const advertised = supportedFromErrorData(outcome.data);
+                if (advertised === undefined) return { kind: 'fail', error: unsupported([]) };
+                return pickNewest(advertised);
+            }
+            // Recognized modern errors must not fall back to `initialize`.
             if (NO_FALLBACK_ERROR_CODES.has(outcome.code)) {
                 return {
                     kind: 'fail',
                     error: new SdkError(
                         SdkErrorCode.EraNegotiationFailed,
-                        `The server rejected bootstrap discovery with ${outcome.code}: ${outcome.message}`,
+                        `The server rejected discovery with ${outcome.code}: ${outcome.message}`,
                         { code: outcome.code, data: outcome.data }
                     )
                 };
@@ -199,6 +211,14 @@ function advertisedVersions(result: unknown): string[] | undefined {
     return supportedVersions.filter((version): version is string => typeof version === 'string');
 }
 
+/** The `error.data.supported` list an `UnsupportedProtocolVersionError` (`-32022`) carries. */
+function supportedFromErrorData(data: unknown): string[] | undefined {
+    if (typeof data !== 'object' || data === null || !('supported' in data)) return undefined;
+    const { supported } = data as { supported: unknown };
+    if (!Array.isArray(supported)) return undefined;
+    return supported.filter((version): version is string => typeof version === 'string');
+}
+
 function unsupported(supported: readonly string[]): SdkError {
     return new SdkError(SdkErrorCode.EraNegotiationFailed, 'The server advertised no revision this client supports.', { supported });
 }
@@ -249,7 +269,18 @@ function waitForRemoteSettings(session: ClientHttp2Session, timeoutMs: number): 
         };
         const onError = (error: Error) => {
             cleanup();
-            reject(error);
+            // Non-HTTP/2 bytes (for example a legacy JSON-RPC reply) make node:http2 fail the session with
+            // ERR_HTTP2_ERROR before SETTINGS; report that as version incompatibility (SEP `Client Startup`).
+            reject(
+                error instanceof SdkError
+                    ? error
+                    : new SdkError(
+                          SdkErrorCode.EraNegotiationFailed,
+                          `The stdio server answered the HTTP/2 preface with non-HTTP/2 bytes (${error.message}); it is not compatible with HTTP/2 over stdio.`,
+                          undefined,
+                          { cause: error }
+                      )
+            );
         };
         const onClose = () => {
             cleanup();

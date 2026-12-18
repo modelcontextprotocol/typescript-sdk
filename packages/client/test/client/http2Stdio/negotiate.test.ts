@@ -1,10 +1,18 @@
 import { PassThrough } from 'node:stream';
 
+import { SdkErrorCode } from '@modelcontextprotocol/core-internal';
 import { describe, expect, it } from 'vitest';
 
 import { PipeInbox } from '../../../src/client/http2Stdio/inbox';
 import type { LegacyQuiescePort } from '../../../src/client/http2Stdio/negotiate';
-import { canSwitchNow, classifyDiscovery, IDLE_LEGACY, negotiateFraming } from '../../../src/client/http2Stdio/negotiate';
+import {
+    canSwitchNow,
+    classifyDiscovery,
+    IDLE_LEGACY,
+    negotiateFraming,
+    startHttp2Session
+} from '../../../src/client/http2Stdio/negotiate';
+import { createPipeDuplex } from '../../../src/client/http2Stdio/pipe';
 
 const MODERN = '2027-03-30';
 const BOOTSTRAP = '2026-07-28';
@@ -26,12 +34,41 @@ describe('classifyDiscovery', () => {
         expect(classifyDiscovery({ kind: 'rpc-error', code: -32_022, message: 'nope' }, ALL).kind).toBe('fail');
     });
 
+    it('upgrades to HTTP/2 on -32022 when error.data.supported lists 2027-03-30', () => {
+        expect(classifyDiscovery({ kind: 'rpc-error', code: -32_022, message: 'unsupported', data: { supported: [MODERN] } }, ALL)).toEqual(
+            { kind: 'http2', version: MODERN }
+        );
+    });
+
+    it('stays on legacy framing on -32022 when the newest mutual revision is older than 2027-03-30', () => {
+        expect(
+            classifyDiscovery({ kind: 'rpc-error', code: -32_022, message: 'unsupported', data: { supported: [BOOTSTRAP, LEGACY] } }, ALL)
+        ).toEqual({ kind: 'legacy', reason: 'newest-mutual-is-legacy' });
+    });
+
+    it('fails on -32022 when error.data.supported lists no mutual revision', () => {
+        expect(
+            classifyDiscovery({ kind: 'rpc-error', code: -32_022, message: 'unsupported', data: { supported: ['2028-01-01'] } }, ALL).kind
+        ).toBe('fail');
+        expect(
+            classifyDiscovery({ kind: 'rpc-error', code: -32_022, message: 'unsupported', data: { supported: [MODERN] } }, [
+                BOOTSTRAP,
+                LEGACY
+            ]).kind
+        ).toBe('fail');
+    });
+
+    it('fails when a discovery result lists no mutual revision', () => {
+        expect(classifyDiscovery(result([]), ALL).kind).toBe('fail');
+        expect(classifyDiscovery(result(['2030-01-01']), ALL).kind).toBe('fail');
+    });
+
     it.each([-32_020, -32_021])('fails on recognized modern error %i', code => {
         expect(classifyDiscovery({ kind: 'rpc-error', code, message: 'modern' }, ALL).kind).toBe('fail');
     });
 
-    it('falls back on an unrecognized discovery error', () => {
-        expect(classifyDiscovery({ kind: 'rpc-error', code: -32_601, message: 'unknown' }, ALL)).toEqual({
+    it.each([-32_601, -32_602])('falls back on an unrecognized discovery error %i', code => {
+        expect(classifyDiscovery({ kind: 'rpc-error', code, message: 'unknown' }, ALL)).toEqual({
             kind: 'legacy',
             reason: 'no-usable-answer'
         });
@@ -163,5 +200,74 @@ describe('negotiateFraming', () => {
 
         expect(verdict).toEqual({ kind: 'legacy', reason: 'no-usable-answer' });
         inbox.detach();
+    });
+
+    it('upgrades after -32022 on the same pipes without writing a preface before the verdict', async () => {
+        const { inbox, toServer, toClient, written } = pair();
+        toServer.on('data', (chunk: Buffer) => {
+            if (!chunk.toString('utf8').includes('server/discover')) return;
+            toClient.write(
+                `${JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 'http2-stdio-discover',
+                    error: {
+                        code: -32_022,
+                        message: 'Unsupported protocol version: 2026-07-28 (supported: 2027-03-30)',
+                        data: { supported: [MODERN], requested: BOOTSTRAP }
+                    }
+                })}\n`
+            );
+        });
+
+        const verdict = await negotiateFraming({ inbox, output: toServer, supportedVersions: ALL });
+
+        expect(verdict).toEqual({ kind: 'http2', version: MODERN });
+        expect(written()).toContain('server/discover');
+        expect(written()).not.toContain('PRI * HTTP/2.0');
+        inbox.detach();
+    });
+
+    it('fails on -32022 listing no mutually supported revision', async () => {
+        const { inbox, toServer, toClient } = pair();
+        toServer.on('data', (chunk: Buffer) => {
+            if (!chunk.toString('utf8').includes('server/discover')) return;
+            toClient.write(
+                `${JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 'http2-stdio-discover',
+                    error: { code: -32_022, message: 'Unsupported', data: { supported: ['2028-01-01'] } }
+                })}\n`
+            );
+        });
+
+        const verdict = await negotiateFraming({ inbox, output: toServer, supportedVersions: ALL });
+
+        expect(verdict.kind).toBe('fail');
+        inbox.detach();
+    });
+});
+
+describe('startHttp2Session', () => {
+    it('reports a legacy JSON peer as version incompatibility', async () => {
+        const toClient = new PassThrough();
+        const toServer = new PassThrough();
+        toServer.on('data', () => {
+            toClient.write('{"jsonrpc":"2.0","id":1,"result":{}}\n');
+        });
+        const duplex = createPipeDuplex({ input: toClient, output: toServer });
+
+        await expect(startHttp2Session(duplex, { settingsTimeoutMs: 200 })).rejects.toMatchObject({
+            code: SdkErrorCode.EraNegotiationFailed
+        });
+    });
+
+    it('reports a silent peer as a startup timeout', async () => {
+        const toClient = new PassThrough();
+        const toServer = new PassThrough();
+        const duplex = createPipeDuplex({ input: toClient, output: toServer });
+
+        await expect(startHttp2Session(duplex, { settingsTimeoutMs: 30 })).rejects.toMatchObject({
+            code: SdkErrorCode.RequestTimeout
+        });
     });
 });
