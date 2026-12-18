@@ -270,4 +270,18 @@ describe('startHttp2Session', () => {
             code: SdkErrorCode.RequestTimeout
         });
     });
+
+    it('accepts the server SETTINGS frame split across chunks', async () => {
+        const toClient = new PassThrough();
+        const toServer = new PassThrough();
+        const duplex = createPipeDuplex({ input: toClient, output: toServer });
+        const pending = startHttp2Session(duplex, { settingsTimeoutMs: 200 });
+        const settings = Buffer.from([0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
+
+        toClient.write(settings.subarray(0, 4));
+        process.nextTick(() => toClient.write(settings.subarray(4)));
+
+        const session = await pending;
+        session.close();
+    });
 });

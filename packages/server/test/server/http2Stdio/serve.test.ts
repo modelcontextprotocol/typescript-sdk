@@ -237,6 +237,27 @@ function walkFrames(buffer: Buffer): { frames: Array<{ type: number; streamId: n
     return { frames, trailing: buffer.length - offset };
 }
 
+function serverSettings(buffer: Buffer): Map<number, number> {
+    let offset = 0;
+    while (offset + 9 <= buffer.length) {
+        const length = buffer.readUIntBE(offset, 3);
+        const type = buffer.readUInt8(offset + 3);
+        const flags = buffer.readUInt8(offset + 4);
+        const streamId = buffer.readUInt32BE(offset + 5) & 0x7f_ff_ff_ff;
+        const payloadStart = offset + 9;
+        if (payloadStart + length > buffer.length) break;
+        if (type === 4 && streamId === 0 && (flags & 0x1) === 0) {
+            const settings = new Map<number, number>();
+            for (let cursor = payloadStart; cursor + 6 <= payloadStart + length; cursor += 6) {
+                settings.set(buffer.readUInt16BE(cursor), buffer.readUInt32BE(cursor + 2));
+            }
+            return settings;
+        }
+        offset = payloadStart + length;
+    }
+    throw new Error('no non-ACK SETTINGS frame in server output');
+}
+
 function factory(): McpServer {
     const server = new McpServer({ name: 'http2-stdio-test', version: '1.0.0' });
     server.registerTool('echo', { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => ({
@@ -286,6 +307,13 @@ describe('serveHttp2Stdio framing negotiation', () => {
         expect(connection.mode).toBe('http2');
         expect(status).toBe(200);
         expect(resultText(reply)).toBe('hello');
+
+        const settings = serverSettings(harness.capture());
+        expect(settings.get(2)).toBe(0);
+        expect(settings.get(3)).toBeGreaterThanOrEqual(100);
+        const frames = walkFrames(harness.capture()).frames;
+        expect(frames.some(frame => frame.type === 5)).toBe(false);
+        expect(frames.some(frame => frame.streamId !== 0 && frame.streamId % 2 === 0)).toBe(false);
     });
 
     it('answers server/discover on a multi-version server, then switches on the same pipes', async () => {
@@ -310,6 +338,7 @@ describe('serveHttp2Stdio framing negotiation', () => {
         expect(harness.capture().includes(HTTP2_CLIENT_PREFACE)).toBe(false);
 
         const legacyMark = harness.mark();
+        expect(harness.bytesSince(0)[legacyMark - 1]).toBe(0x0a);
         const session = connectHttp2(harness);
         const connection = await harness.serving;
         open.push(

@@ -82,4 +82,30 @@ describe('Http2StdioClientTransport startup failures', () => {
         expect(Number.isInteger(pid)).toBe(true);
         expect(isAlive(pid)).toBe(false);
     });
+
+    it('terminates a child that sends a truncated SETTINGS frame', async () => {
+        const pidPath = pidFile();
+        const transport = new Http2StdioClientTransport({
+            command: process.execPath,
+            args: [
+                '-e',
+                [
+                    'const fs = require("node:fs");',
+                    'fs.writeFileSync(process.env.PID_FILE, String(process.pid));',
+                    'process.stdout.write(Buffer.from([0x00, 0x00, 0x00, 0x04, 0x00]));',
+                    'process.stdin.resume();'
+                ].join(' ')
+            ],
+            env: { PID_FILE: pidPath },
+            stderr: 'ignore',
+            supportedVersions: [MODERN],
+            settingsTimeoutMs: 50
+        });
+
+        await expect(transport.start()).rejects.toMatchObject({ code: SdkErrorCode.RequestTimeout });
+
+        const pid = Number(readFileSync(pidPath, 'utf8'));
+        expect(Number.isInteger(pid)).toBe(true);
+        expect(isAlive(pid)).toBe(false);
+    });
 });
