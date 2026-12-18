@@ -29,6 +29,20 @@ describe('FramingDemux', () => {
         expect(demux.detach().equals(HTTP2_CLIENT_PREFACE)).toBe(true);
     });
 
+    it.each(Array.from({ length: 23 }, (_, index) => index + 1))('accepts a preface split at offset %i', async offset => {
+        const input = new PassThrough();
+        const demux = new FramingDemux(input);
+
+        input.write(HTTP2_CLIENT_PREFACE.subarray(0, offset));
+        await Promise.resolve();
+        expect(demux.prefaceReady).toBe(false);
+
+        input.write(HTTP2_CLIENT_PREFACE.subarray(offset));
+        await Promise.resolve();
+        expect(demux.prefaceReady).toBe(true);
+        expect(demux.detach().equals(HTTP2_CLIENT_PREFACE)).toBe(true);
+    });
+
     it('splits coalesced legacy-plus-preface bytes without losing either', async () => {
         const input = new PassThrough();
         const demux = new FramingDemux(input);

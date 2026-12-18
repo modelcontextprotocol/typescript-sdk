@@ -169,6 +169,45 @@ describe('stderr isolation', () => {
         expect(stderrText).toContain('echo');
         expect(errors).toEqual([]);
     });
+
+    it('serves concurrent calls while the server floods stderr past pipe buffering', async () => {
+        const transport = new Http2StdioClientTransport({
+            command: process.execPath,
+            args: ['--import', 'tsx', serverPath],
+            cwd: integrationRoot,
+            stderr: 'pipe',
+            settingsTimeoutMs: 5000
+        });
+        const errors: Error[] = [];
+        let stderrBytes = 0;
+        let stderrText = '';
+        transport.getStderr()?.on('data', chunk => {
+            stderrBytes += chunk.length;
+            stderrText += chunk.toString('utf8');
+        });
+        const client = track(new Client({ name: 'stderr-flood-client', version: '1.0.0' }, clientOptions()));
+        client.onerror = error => errors.push(error);
+
+        await client.connect(transport);
+        const flood = client.callTool({ name: 'floodStderr', arguments: { lines: 96 } });
+        const echoes = await Promise.all(
+            Array.from({ length: 8 }, (_, index) => client.callTool({ name: 'echo', arguments: { text: `during flood ${index}` } }))
+        );
+        const floodResult = await flood;
+
+        expect(floodResult.content).toEqual([{ type: 'text', text: 'wrote 96' }]);
+        for (const [index, reply] of echoes.entries()) {
+            expect(reply.content).toEqual([{ type: 'text', text: `during flood ${index}` }]);
+        }
+        expect(errors).toEqual([]);
+        expect(stderrBytes).toBeGreaterThan(128 * 1024);
+        expect(stderrText).toContain('[fixture]');
+        expect(stderrText).toContain('95');
+        expect(stderrText).toContain('✓');
+
+        await client.close();
+        expect(transport.getPid()).toBeUndefined();
+    });
 });
 
 describe('legacy fallback', () => {
@@ -278,6 +317,32 @@ describe('subscriptions/listen', () => {
 
         await subscription.close();
         await expect(subscription.closed).resolves.toBe('local');
+    });
+});
+
+describe('unexpected exit', () => {
+    it('does not replay a request when the child exits non-zero', async () => {
+        const dir = mkdtempSync(path.join(tmpdir(), 'h2-stdio-crash-'));
+        const countFile = path.join(dir, 'count');
+        try {
+            const transport = new Http2StdioClientTransport({
+                command: process.execPath,
+                args: ['--import', 'tsx', serverPath],
+                cwd: integrationRoot,
+                env: { CRASH_COUNT_FILE: countFile },
+                stderr: 'ignore',
+                settingsTimeoutMs: 5000
+            });
+            const client = track(new Client({ name: 'crash-client', version: '1.0.0' }, clientOptions()));
+
+            await client.connect(transport);
+            await expect(client.callTool({ name: 'crash', arguments: {} })).rejects.toBeTruthy();
+            expect(readFileSync(countFile, 'utf8')).toBe('1\n');
+
+            await client.close();
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
 

@@ -6,6 +6,8 @@
 
 /* eslint-disable unicorn/no-process-exit -- standalone spawned executable; exit codes are the behavior under test */
 
+import { appendFileSync } from 'node:fs';
+
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveHttp2Stdio } from '@modelcontextprotocol/server/http2Stdio';
 import { z } from 'zod/v4';
@@ -22,6 +24,18 @@ const connection = await serveHttp2Stdio(
             process.stderr.write(`[fixture] ✓ echo — 完了 (${text.length})\n`);
             return { content: [{ type: 'text', text }] };
         });
+
+        server.registerTool(
+            'floodStderr',
+            { inputSchema: z.object({ lines: z.number().int().positive().optional() }) },
+            async ({ lines = 96 }) => {
+                const line = `[fixture] ${'✓'.repeat(1024)} 完了\n`;
+                for (let i = 0; i < lines; i++) {
+                    await new Promise<void>(resolve => process.stderr.write(`${i} ${line}`, () => resolve()));
+                }
+                return { content: [{ type: 'text', text: `wrote ${lines}` }] };
+            }
+        );
 
         server.registerTool('park', { inputSchema: z.object({}) }, async (_args, ctx) => {
             // Announce that the request is in flight so the client can cancel without a timer.
@@ -42,6 +56,12 @@ const connection = await serveHttp2Stdio(
                 void connectionRef.close?.();
             });
             return { content: [{ type: 'text', text: 'closing' }] };
+        });
+
+        server.registerTool('crash', { inputSchema: z.object({}) }, async () => {
+            const countFile = process.env.CRASH_COUNT_FILE;
+            if (countFile !== undefined) appendFileSync(countFile, '1\n');
+            process.exit(7);
         });
 
         return server;
