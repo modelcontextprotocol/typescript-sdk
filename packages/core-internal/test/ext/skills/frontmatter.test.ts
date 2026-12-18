@@ -11,6 +11,14 @@ describe('splitFrontmatter', () => {
         expect(splitFrontmatter('\uFEFF---\r\nname: a\r\n---\r\nBody\r\n')).toEqual({ yaml: 'name: a\n', body: 'Body\n' });
     });
 
+    it('keeps Unicode line and paragraph separators inside a YAML scalar', () => {
+        const description = 'first\u2028---\u2029last';
+        expect(parseSkillMarkdown(`---\ndescription: ${description}\n---\nBody`)).toEqual({
+            frontmatter: { description },
+            body: 'Body'
+        });
+    });
+
     it('rejects a file without frontmatter or without a closing line', () => {
         expect(() => splitFrontmatter('# no frontmatter')).toThrow(FrontmatterError);
         expect(() => splitFrontmatter('---\nname: a\n')).toThrow(/closing/);
