@@ -11,4 +11,5 @@
  * const validator = new AjvJsonSchemaValidator(ajv);
  * ```
  */
+export type { AjvJsonSchemaValidatorConfig, AjvOptions } from '@modelcontextprotocol/core-internal/validators/ajv';
 export { addFormats, Ajv, AjvJsonSchemaValidator } from '@modelcontextprotocol/core-internal/validators/ajv';
