@@ -40,6 +40,7 @@ import {
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 
 import type { SpecVersion, Transport } from '../types';
+import { startInProcessHttp2Stdio } from './http2StdioInProcess';
 import { startLegacySseHost } from './sse-host';
 import type { SnifferOptions } from './wire-sniffer';
 import { sniffTransport } from './wire-sniffer';
@@ -130,6 +131,23 @@ export async function wire(
             await server.connect(new StdioServerTransport(c2s, s2c));
             await client.connect(sniffTransport(stdioClientOverPipes(s2c, c2s), 'client', sniff));
             return { [Symbol.asyncDispose]: () => Promise.all([client.close(), server.close()]).then(() => {}) };
+        }
+        case 'http2Stdio': {
+            const pair = startInProcessHttp2Stdio(makeServer);
+            let connection;
+            try {
+                await client.connect(sniffTransport(pair.clientTransport, 'client', sniff));
+                connection = await pair.server;
+            } catch (error) {
+                await pair.close();
+                throw error;
+            }
+            return {
+                [Symbol.asyncDispose]: async () => {
+                    await client.close();
+                    await pair.close(connection);
+                }
+            };
         }
         case 'streamableHttp':
         case 'streamableHttpStateless': {

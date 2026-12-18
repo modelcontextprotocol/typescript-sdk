@@ -78,7 +78,7 @@ export async function serveHttp2Stdio(factory: McpServerFactory, options: Http2S
         const server = http2.createServer({ settings: PIPE_SERVER_SETTINGS });
         handler = createMcpHandler(factory, {
             ...options.handler,
-            modernVersions: supportedVersions.filter(version => version >= HTTP2_STDIO_REVISION),
+            modernVersions: supportedVersions.filter(version => version >= '2026-07-28'),
             onerror: options.onerror
         });
         session = await acceptHttp2Session(server, duplex, { prefaceTimeoutMs });

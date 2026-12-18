@@ -56,10 +56,18 @@ export function handleRequestStream(stream: ServerHttp2Stream, headers: Incoming
         },
         (error: unknown) => {
             completed = true;
-            if (!stream.headersSent) {
-                stream.respond({ ':status': 500, 'content-type': 'text/plain' });
+            if (stream.destroyed || stream.closed) return;
+            try {
+                if (!stream.headersSent) {
+                    stream.respond({ ':status': 500, 'content-type': 'text/plain' });
+                }
+                stream.end(error instanceof Error ? error.message : String(error));
+            } catch (writeError) {
+                // The stream can be reset between the guard above and the write; that is a cancelled exchange, not a server fault.
+                if (!(writeError instanceof Error && 'code' in writeError && writeError.code === 'ERR_HTTP2_INVALID_STREAM')) {
+                    throw writeError;
+                }
             }
-            stream.end(error instanceof Error ? error.message : String(error));
         }
     );
 }

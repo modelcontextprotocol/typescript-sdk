@@ -175,7 +175,7 @@ export interface CreateMcpHandlerOptions {
     legacy?: 'stateless' | 'reject';
     /**
      * Modern revisions this endpoint serves, newest first. Defaults to
-     * {@linkcode SUPPORTED_MODERN_PROTOCOL_VERSIONS} (2026-07-28).
+     * `SUPPORTED_MODERN_PROTOCOL_VERSIONS` (2026-07-28).
      *
      * A revision listed here is accepted in the per-request `_meta` envelope and named by the instance's
      * `server/discover` advertisement. Listing a revision this SDK build does not ship a codec for is a caller

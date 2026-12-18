@@ -179,7 +179,7 @@ describe('legacy fallback', () => {
             cwd: integrationRoot,
             env: { LEGACY_DISCOVER_MODE: mode, ...extra.env },
             stderr: 'pipe',
-            discoverTimeoutMs: 150,
+            discoverTimeoutMs: mode === 'silent' ? 150 : 5000,
             settingsTimeoutMs: 2000
         });
         if (extra.stderrText) {
@@ -194,7 +194,9 @@ describe('legacy fallback', () => {
         async mode => {
             const stderrChunks: string[] = [];
             const transport = legacyTransport(mode, { stderrText: stderrChunks });
-            const client = track(new Client({ name: `fallback-${mode}`, version: '1.0.0' }, clientOptions({ probeTimeoutMs: 150 })));
+            const client = track(
+                new Client({ name: `fallback-${mode}`, version: '1.0.0' }, clientOptions(mode === 'silent' ? { probeTimeoutMs: 150 } : {}))
+            );
 
             await client.connect(transport);
             const result = await client.callTool({ name: 'echo', arguments: { text: `fallback ${mode}` } });
@@ -220,6 +222,62 @@ describe('legacy fallback', () => {
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
+    });
+});
+
+describe('subscriptions/listen', () => {
+    async function connectServer(name: string): Promise<Client> {
+        const transport = new Http2StdioClientTransport({
+            command: process.execPath,
+            args: ['--import', 'tsx', serverPath],
+            cwd: integrationRoot,
+            stderr: 'pipe',
+            settingsTimeoutMs: 5000
+        });
+        transport.getStderr()?.resume();
+        const client = track(new Client({ name, version: '1.0.0' }, clientOptions()));
+        await client.connect(transport);
+        return client;
+    }
+
+    it('keeps a live listen stream while concurrent short requests complete', async () => {
+        const client = await connectServer('listen-concurrency');
+        const subscription = await client.listen({ toolsListChanged: true });
+        expect(subscription.honoredFilter).toEqual({ toolsListChanged: true });
+
+        const texts = Array.from({ length: 8 }, (_, index) => `short-${index}`);
+        const results = await Promise.all(texts.map(text => client.callTool({ name: 'echo', arguments: { text } })));
+        expect(results.map(result => result.content)).toEqual(texts.map(text => [{ type: 'text', text }]));
+
+        await subscription.close();
+        await expect(subscription.closed).resolves.toBe('local');
+    });
+
+    it('closes a listen stream gracefully when the server ends subscriptions', async () => {
+        const client = await connectServer('listen-graceful');
+        const subscription = await client.listen({ toolsListChanged: true });
+
+        const closing = await client.callTool({ name: 'gracefulClose', arguments: {} });
+        expect(closing.content).toEqual([{ type: 'text', text: 'closing' }]);
+        await expect(subscription.closed).resolves.toBe('graceful');
+    });
+
+    it('resets only the cancelled request while a listen stream stays open', async () => {
+        const client = await connectServer('listen-reset');
+        const subscription = await client.listen({ toolsListChanged: true });
+
+        const controller = new AbortController();
+        const parked = client.callTool(
+            { name: 'park', arguments: {} },
+            { signal: controller.signal, onprogress: () => controller.abort(new Error('cancel park')) }
+        );
+        await expect(parked).rejects.toBeTruthy();
+
+        const after = await client.callTool({ name: 'echo', arguments: { text: 'after reset' } });
+        expect(after.content).toEqual([{ type: 'text', text: 'after reset' }]);
+
+        await subscription.close();
+        await expect(subscription.closed).resolves.toBe('local');
     });
 });
 

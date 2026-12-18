@@ -12,6 +12,8 @@ import { z } from 'zod/v4';
 
 process.stderr.write('[fixture] ✓ 启动 — serving HTTP/2 over stdio 完了\n');
 
+const connectionRef: { close?: () => Promise<void> } = {};
+
 const connection = await serveHttp2Stdio(
     () => {
         const server = new McpServer({ name: 'http2-stdio-runtime-fixture', version: '1.0.0' });
@@ -35,10 +37,18 @@ const connection = await serveHttp2Stdio(
             return { content: [{ type: 'text', text: 'aborted' }] };
         });
 
+        server.registerTool('gracefulClose', { inputSchema: z.object({}) }, async () => {
+            setImmediate(() => {
+                void connectionRef.close?.();
+            });
+            return { content: [{ type: 'text', text: 'closing' }] };
+        });
+
         return server;
     },
     { onerror: error => process.stderr.write(`[fixture] error: ${error.stack ?? error.message}\n`) }
 );
+connectionRef.close = () => connection.close();
 
 process.stdin.once('end', async () => {
     await connection.close();

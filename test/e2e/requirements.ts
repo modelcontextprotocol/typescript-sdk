@@ -283,6 +283,8 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'protocol:timeout:reset-on-progress': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#timeouts',
         behavior: "When configured to do so, each progress notification resets the request's read timeout.",
+        transports: ['inMemory', 'stdio', 'streamableHttp', 'streamableHttpStateless', 'sse', 'entryStateless', 'entryModern'],
+        note: 'The http2Stdio e2e arm runs client and server in one event loop over pipe streams; under vi.useFakeTimers the server-side delay timer is scheduled after the test advances time. Reset-on-progress timing is covered by the spawned HTTP/2 integration tests.',
         knownFailures: [
             {
                 transport: 'sse',

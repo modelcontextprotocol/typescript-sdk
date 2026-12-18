@@ -5,6 +5,7 @@
 export const ALL_TRANSPORTS = [
     'inMemory',
     'stdio',
+    'http2Stdio',
     'streamableHttp',
     'streamableHttpStateless',
     'sse',
