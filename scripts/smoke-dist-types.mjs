@@ -18,14 +18,16 @@ try {
             "import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';",
             "import { CfWorkerJsonSchemaValidator as ClientCf } from '@modelcontextprotocol/client/validators/cf-worker';",
             "import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';",
+            "import { Http2StdioClientTransport } from '@modelcontextprotocol/client/http2Stdio';",
             "import { McpServer } from '@modelcontextprotocol/server';",
             "import { AjvJsonSchemaValidator as ServerAjv } from '@modelcontextprotocol/server/validators/ajv';",
             "import { CfWorkerJsonSchemaValidator as ServerCf } from '@modelcontextprotocol/server/validators/cf-worker';",
             "import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';",
+            "import { serveHttp2Stdio } from '@modelcontextprotocol/server/http2Stdio';",
             "export const c = new Client({ name: 'smoke', version: '1.0.0' });",
             "export const s = new McpServer({ name: 'smoke', version: '1.0.0' });",
             'export type T = ClientSchema;',
-            'export { AjvJsonSchemaValidator, ServerAjv, ClientCf, ServerCf, StdioClientTransport, StdioServerTransport };',
+            'export { AjvJsonSchemaValidator, ServerAjv, ClientCf, ServerCf, StdioClientTransport, Http2StdioClientTransport, StdioServerTransport, serveHttp2Stdio };',
             ''
         ].join('\n')
     );
@@ -49,12 +51,14 @@ try {
                             path.join(repo, 'packages/client/dist/validators/cfWorker.d.mts')
                         ],
                         '@modelcontextprotocol/client/stdio': [path.join(repo, 'packages/client/dist/stdio.d.mts')],
+                        '@modelcontextprotocol/client/http2Stdio': [path.join(repo, 'packages/client/dist/http2Stdio.d.mts')],
                         '@modelcontextprotocol/server': [path.join(repo, 'packages/server/dist/index.d.mts')],
                         '@modelcontextprotocol/server/validators/ajv': [path.join(repo, 'packages/server/dist/validators/ajv.d.mts')],
                         '@modelcontextprotocol/server/validators/cf-worker': [
                             path.join(repo, 'packages/server/dist/validators/cfWorker.d.mts')
                         ],
-                        '@modelcontextprotocol/server/stdio': [path.join(repo, 'packages/server/dist/stdio.d.mts')]
+                        '@modelcontextprotocol/server/stdio': [path.join(repo, 'packages/server/dist/stdio.d.mts')],
+                        '@modelcontextprotocol/server/http2Stdio': [path.join(repo, 'packages/server/dist/http2Stdio.d.mts')]
                     }
                 },
                 include: ['consumer.ts']
@@ -77,11 +81,13 @@ try {
         [
             "import { Client } from '@modelcontextprotocol/client';",
             "import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';",
+            "import { Http2StdioClientTransport } from '@modelcontextprotocol/client/http2Stdio';",
             "import { McpServer } from '@modelcontextprotocol/server';",
             "import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';",
+            "import { serveHttp2Stdio } from '@modelcontextprotocol/server/http2Stdio';",
             "export const c = new Client({ name: 'smoke', version: '1.0.0' });",
             "export const s = new McpServer({ name: 'smoke', version: '1.0.0' });",
-            'export { StdioClientTransport, StdioServerTransport };',
+            'export { StdioClientTransport, Http2StdioClientTransport, StdioServerTransport, serveHttp2Stdio };',
             ''
         ].join('\n')
     );
