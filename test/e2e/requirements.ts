@@ -278,7 +278,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     },
     'protocol:timeout:max-total': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#timeouts',
-        behavior: 'A maximum total timeout is enforced even when progress notifications keep arriving.'
+        behavior: 'A maximum total timeout is enforced even when progress notifications keep arriving.',
+        knownFailures: [
+            {
+                transport: 'sse',
+                note: 'Same real-socket SSE batching race as protocol:progress:callback: progress notifications are queued behind the loopback socket while fake timers advance, so none reach the client before maxTotalTimeout fires and ticks stays empty.'
+            }
+        ]
     },
     'protocol:timeout:reset-on-progress': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#timeouts',

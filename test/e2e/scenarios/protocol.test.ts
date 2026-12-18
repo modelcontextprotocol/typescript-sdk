@@ -765,6 +765,7 @@ verifies('protocol:timeout:reset-on-progress', async ({ transport }: TestArgs) =
                 r => ((settled = 'resolved'), r),
                 error => ((settled = 'rejected'), Promise.reject(error))
             );
+        call.catch(() => {});
 
         for (let i = 1; i <= steps; i++) {
             await vi.advanceTimersByTimeAsync(delayMs);
