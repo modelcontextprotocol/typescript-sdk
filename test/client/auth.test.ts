@@ -1959,6 +1959,78 @@ describe('OAuth Authorization', () => {
             );
         });
 
+        it('keeps registration_access_token and registration_client_uri from the response', async () => {
+            const registrationFields = {
+                registration_access_token: 'reg-token-123',
+                registration_client_uri: 'https://auth.example.com/register/client123'
+            };
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({ ...validClientInfo, ...registrationFields })
+            });
+
+            const clientInfo = await registerClient('https://auth.example.com', {
+                clientMetadata: validClientMetadata
+            });
+
+            expect(clientInfo).toEqual({ ...validClientInfo, ...registrationFields });
+            expect(clientInfo.registration_access_token).toBe('reg-token-123');
+            expect(clientInfo.registration_client_uri).toBe('https://auth.example.com/register/client123');
+        });
+
+        it('accepts a client_credentials response without redirect_uris and yields an empty array', async () => {
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    client_id: 'client123',
+                    client_secret: 'secret123',
+                    grant_types: ['client_credentials']
+                })
+            });
+
+            const clientInfo = await registerClient('https://auth.example.com', {
+                clientMetadata: { ...validClientMetadata, grant_types: ['client_credentials'] }
+            });
+
+            expect(clientInfo.client_id).toBe('client123');
+            expect(clientInfo.redirect_uris).toEqual([]);
+        });
+
+        it.each(['', '/register/c', null, 'javascript:alert(1)'])(
+            'does not fail registration when registration_client_uri is %j',
+            async registrationClientUri => {
+                mockFetch.mockResolvedValueOnce({
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ ...validClientInfo, registration_client_uri: registrationClientUri })
+                });
+
+                const clientInfo = await registerClient('https://auth.example.com', {
+                    clientMetadata: validClientMetadata
+                });
+
+                expect(clientInfo.client_id).toBe('client123');
+                expect(clientInfo.registration_client_uri).toBeUndefined();
+            }
+        );
+
+        it('does not fail registration when registration_access_token is null', async () => {
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({ ...validClientInfo, registration_access_token: null })
+            });
+
+            const clientInfo = await registerClient('https://auth.example.com', {
+                clientMetadata: validClientMetadata
+            });
+
+            expect(clientInfo.client_id).toBe('client123');
+            expect(clientInfo.registration_access_token).toBeUndefined();
+        });
+
         it('validates client information response schema', async () => {
             mockFetch.mockResolvedValueOnce({
                 ok: true,
