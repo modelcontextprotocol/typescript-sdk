@@ -18,11 +18,27 @@ npm install @modelcontextprotocol/server @modelcontextprotocol/hono hono
 
 ## Exports
 
+- `mcp(factory, options?)`
 - `createMcpHonoApp(options?)`
 - `hostHeaderValidation(allowedHostnames)`
 - `localhostHostValidation()`
 
 ## Usage
+
+### Add MCP to an existing app
+
+```ts
+import { mcp } from '@modelcontextprotocol/hono';
+import { McpServer } from '@modelcontextprotocol/server';
+import { Hono } from 'hono';
+
+const createServer = () => new McpServer({ name: 'my-server', version: '1.0.0' });
+
+const app = new Hono();
+app.all('/mcp', mcp(createServer));
+```
+
+The route accepts only localhost `Host` and `Origin` headers by default: pass `allowedHosts` when you deploy. Browser clients also need their hostname in `allowedOrigins`, and Hono's `cors()`. To forward auth, type the app as `Hono<{ Variables: { authInfo: AuthInfo } }>` and call `c.set('authInfo', authInfo)` in earlier middleware.
 
 ### Streamable HTTP endpoint (Hono)
 
