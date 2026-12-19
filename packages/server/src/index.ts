@@ -113,6 +113,11 @@ export type { CacheHint, CacheScope } from '@modelcontextprotocol/core-internal'
 export type { ElicitInputParams, InputRequiredSpec, InputResponseView } from '@modelcontextprotocol/core-internal';
 export { acceptedContent, inputRequired, inputResponse } from '@modelcontextprotocol/core-internal';
 
+// Client-capability requirements (protocol revision 2026-07-28): what an input
+// request needs the client to have declared, and what a declaration lacks, for
+// code that decides whether it may ask a client for input.
+export { missingClientCapabilities, requiredClientCapabilitiesForInputRequest } from '@modelcontextprotocol/core-internal';
+
 // Explicit opt-in to eager wire-schema construction, for platforms that bill
 // request CPU but not module evaluation (isolate-based edge/serverless
 // runtimes). The package's workerd build calls it automatically at module
