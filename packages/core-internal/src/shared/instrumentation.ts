@@ -89,6 +89,7 @@ export function outcomeForError(error: unknown): OperationOutcome {
     if (error instanceof SdkError) {
         if (error.code === SdkErrorCode.ConnectionClosed) return { type: 'closed' };
         if (error.code === SdkErrorCode.RequestTimeout) return { type: 'timeout' };
+        if (error.code === SdkErrorCode.RequestAborted) return { type: 'cancelled' };
     }
     return { type: 'failed', error };
 }
