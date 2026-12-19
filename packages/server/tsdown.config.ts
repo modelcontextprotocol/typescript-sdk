@@ -14,7 +14,8 @@ export default defineConfig({
         'src/ext/skills/index.ts',
         'src/ext/skills/node.ts',
         'src/ext/events/index.ts',
-        'src/ext/events/node.ts'
+        'src/ext/events/node.ts',
+        'src/opentelemetry.ts'
     ],
     format: ['esm', 'cjs'],
     fixedExtension: true,

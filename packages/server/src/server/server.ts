@@ -71,7 +71,7 @@ import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/server/_shims'
 
 import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimOptions } from './legacyInputRequiredShim';
 import { legacyAdvertisedCapabilities } from './modernOnlyExtensions';
-import { defaultInstrumentation } from './openTelemetry';
+import { loadDefaultInstrumentation } from './openTelemetryLoader';
 import { perRequestClassificationOf } from './perRequestTransport';
 
 /**
@@ -299,6 +299,7 @@ export class Server extends Protocol<ServerContext> {
     private _inputRequiredServing: { maxRounds: number; roundTimeoutMs: number; legacyShim: boolean };
     private _legacyShim?: LegacyInputRequiredShim;
     private _boundFromTransport = false;
+    private readonly _openTelemetry: boolean;
 
     /** Lazily-built legacy shim; the loop lives in legacyInputRequiredShim.ts behind a narrow host contract. */
     private _legacyInputRequiredShim(): LegacyInputRequiredShim {
@@ -326,7 +327,7 @@ export class Server extends Protocol<ServerContext> {
         options?: ServerOptions
     ) {
         super(options);
-        if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
+        this._openTelemetry = options?.openTelemetry === true;
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._instructions = options?.instructions;
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
@@ -365,6 +366,7 @@ export class Server extends Protocol<ServerContext> {
         // Waited for here, before the one-connection check, so that check and the attach below stay synchronous.
         const extensionsReady = extensionStateOf(this)?.ready;
         if (extensionsReady !== undefined) await extensionsReady;
+        if (this._openTelemetry) setProtocolInstrumentation(this, await loadDefaultInstrumentation());
         if (this.transport !== undefined) {
             throw new SdkError(
                 SdkErrorCode.AlreadyConnected,

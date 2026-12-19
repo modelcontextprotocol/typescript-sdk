@@ -43,6 +43,16 @@
                 "default": "./dist/stdio.cjs"
             }
         },
+        "./opentelemetry": {
+            "import": {
+                "types": "./dist/opentelemetry.d.mts",
+                "default": "./dist/opentelemetry.mjs"
+            },
+            "require": {
+                "types": "./dist/opentelemetry.d.cts",
+                "default": "./dist/opentelemetry.cjs"
+            }
+        },
         "./ext/skills": {
             "import": {
                 "types": "./dist/ext/skills/index.d.mts",
@@ -181,6 +191,9 @@
             "stdio": [
                 "dist/stdio.d.mts"
             ],
+            "opentelemetry": [
+                "dist/opentelemetry.d.mts"
+            ],
             "ext/tasks": [
                 "dist/ext/tasks/index.d.mts"
             ]
@@ -218,6 +231,7 @@
         "@valibot/to-json-schema": "catalog:devTools",
         "ajv": "catalog:runtimeShared",
         "ajv-formats": "catalog:runtimeShared",
+        "esbuild": "^0.27.7",
         "arktype": "catalog:devTools",
         "eslint": "catalog:devTools",
         "eslint-config-prettier": "catalog:devTools",

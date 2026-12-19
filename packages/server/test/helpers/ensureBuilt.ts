@@ -19,6 +19,7 @@ const execFileAsync = promisify(execFile);
  * prevent.
  */
 const DIST_SENTINELS: Record<string, string[]> = {
+    core: ['index.mjs', 'internal.mjs', 'index.d.mts', 'internal.d.mts'],
     server: [
         'index.mjs',
         'stdio.mjs',
@@ -27,7 +28,9 @@ const DIST_SENTINELS: Record<string, string[]> = {
         'shimsNode.mjs',
         'shimsNode.cjs',
         'shimsBrowser.mjs',
-        'shimsBrowser.cjs'
+        'shimsBrowser.cjs',
+        'opentelemetry.mjs',
+        'opentelemetry.cjs'
     ]
 };
 
