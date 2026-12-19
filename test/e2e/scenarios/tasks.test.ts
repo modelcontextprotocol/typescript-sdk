@@ -122,6 +122,18 @@ verifies('typescript:tasks:input-request:needs-declared-capability', async ({ tr
     expect(done.status === 'failed' && done.error.message).toMatch(/cannot request input "confirm" \(elicitation\/create\)/);
 });
 
+verifies('typescript:tasks:call-tool:follows-task', async ({ transport }: TestArgs) => {
+    using h = harness(async (handle, { name }) => {
+        await handle.complete({ content: [], _meta: { 'com.example/answers': await handle.requireInput(confirm(name)) } });
+    });
+    const client = h.newClient(ELICIT_FORM);
+    client.setRequestHandler('elicitation/create', () => ({ action: 'decline' }));
+    await using _ = await wire(transport, h.makeServer, client, WIRE);
+
+    const result = await client.callTool({ name: 'greet', arguments: { name: 'ada' } });
+    expect(result).toEqual({ content: [], _meta: { 'com.example/answers': { confirm: { action: 'decline' } } } });
+});
+
 verifies('tasks:failed:error-inlined', async ({ transport }: TestArgs) => {
     using h = harness(async handle => handle.fail({ code: -32_000, message: 'upstream down' }));
     const client = h.newClient();

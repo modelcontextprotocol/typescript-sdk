@@ -14,6 +14,7 @@ import type {
     GetPromptRequest,
     GetPromptResult,
     Implementation,
+    InputRequiredEngineHost,
     InputRequiredOptions,
     JSONRPCNotification,
     JSONRPCRequest,
@@ -829,17 +830,16 @@ export class Client extends Protocol<ClientContext> {
                 )
             );
         }
-        return runInputRequiredFlow(
-            {
-                getRequestHandler: method =>
-                    this._getRequestHandler(method) as ((request: JSONRPCRequest, ctx: unknown) => Promise<Result>) | undefined,
-                buildContext: baseCtx => this.buildContext(baseCtx, undefined),
-                sessionId: this.transport?.sessionId
-            },
-            this._inputRequiredDriverConfig,
-            decoded,
-            flow
-        );
+        return runInputRequiredFlow(this._inputRequestHost(), this._inputRequiredDriverConfig, decoded, flow);
+    }
+
+    private _inputRequestHost(): InputRequiredEngineHost {
+        return {
+            getRequestHandler: method =>
+                this._getRequestHandler(method) as ((request: JSONRPCRequest, ctx: unknown) => Promise<Result>) | undefined,
+            buildContext: baseCtx => this.buildContext(baseCtx, undefined),
+            sessionId: this.transport?.sessionId
+        };
     }
 
     /**

@@ -8,6 +8,7 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/core-internal';
 import { CLIENT_CAPABILITIES_META_KEY, InMemoryTransport } from '@modelcontextprotocol/core-internal';
 import { describe, expect, it } from 'vitest';
 
+import type { ClientOptions } from '../../../src/client/client';
 import { Client } from '../../../src/client/client';
 import { TASKS_EXTENSION_ID, TasksClientExtension } from '../../../src/ext/tasks/index';
 
@@ -17,7 +18,7 @@ const NOW = '2026-09-17T10:00:00.000Z';
 type Snapshot = Record<string, unknown>;
 
 /** A scripted server: a task whose `tasks/get` answers walk through `script`, one per poll. */
-async function scriptedServer(script: Snapshot[]) {
+async function scriptedServer(script: Snapshot[], options?: ClientOptions) {
     const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
     const written: JSONRPCMessage[] = [];
     let polls = 0;
@@ -73,7 +74,7 @@ async function scriptedServer(script: Snapshot[]) {
     };
     await serverTx.start();
     const tasks = new TasksClientExtension();
-    const client = new Client({ name: 'c', version: '1' }, { versionNegotiation: { mode: 'auto' }, extensions: [tasks] });
+    const client = new Client({ name: 'c', version: '1' }, { versionNegotiation: { mode: 'auto' }, extensions: [tasks], ...options });
     await client.connect(clientTx);
     return { client, tasks, written, pollCount: () => polls };
 }
@@ -255,5 +256,58 @@ describe('TasksClientExtension', () => {
         const { client, tasks } = await scriptedServer([{ status: 'failed', error: { reason: 'nope' } }]);
         await expect(tasks.get('t-1')).rejects.toThrow();
         await client.close();
+    });
+});
+
+describe('client.callTool on a task', () => {
+    const slow = { name: 'slow' };
+    const asking = { status: 'input_required', inputRequests: { q: { method: 'roots/list' } } };
+
+    it('answers a repeated input request once', async () => {
+        const { client, written } = await scriptedServer([asking, asking, { status: 'completed', result: { content: [] } }], {
+            capabilities: { roots: {} }
+        });
+        client.setRequestHandler('roots/list', () => ({ roots: [] }));
+        expect(await client.callTool(slow)).toEqual({ content: [] });
+        expect(methodsWritten(written).filter(method => method === 'tasks/update')).toHaveLength(1);
+    });
+
+    it.each([
+        ['boom', { status: 'failed', error: { code: -32_000, message: 'boom' } }],
+        ['was cancelled', { status: 'cancelled' }],
+        ['Invalid result', { status: 'completed', result: { content: 'nope' } }],
+        ['autoFulfill', asking]
+    ])('rejects with %s', async (message, snapshot) => {
+        const { client } = await scriptedServer([snapshot], { inputRequired: { autoFulfill: false } });
+        await expect(client.callTool(slow)).rejects.toThrow(message);
+    });
+
+    it.each([() => ({ signal: AbortSignal.timeout(20) }), () => ({ maxTotalTimeout: 20 })])(
+        'cancels the task when the caller gives up (%#)',
+        async options => {
+            const { client, written } = await scriptedServer([{ status: 'working' }]);
+            await expect(client.callTool(slow, options())).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' });
+            expect(methodsWritten(written)).toContain('tasks/cancel');
+        }
+    );
+
+    it('does not run the tool again when its task fails with a header mismatch', async () => {
+        const { client, written } = await scriptedServer([{ status: 'failed', error: { code: -32_020, message: 'upstream' } }]);
+        await expect(client.callTool(slow, { timeout: 500 })).rejects.toMatchObject({ code: -32_603, message: 'upstream' });
+        expect(methodsWritten(written).filter(method => method === 'tools/call')).toHaveLength(1);
+    });
+
+    it('stops answering after inputRequired.maxRounds', async () => {
+        const script = ['a', 'a', 'b', 'c'].map(key => ({ ...asking, inputRequests: { [key]: { method: 'roots/list' } } }));
+        const { client, written } = await scriptedServer(script, { capabilities: { roots: {} }, inputRequired: { maxRounds: 2 } });
+        client.setRequestHandler('roots/list', () => ({ roots: [] }));
+        await expect(client.callTool(slow)).rejects.toMatchObject({ code: 'INPUT_REQUIRED_ROUNDS_EXCEEDED' });
+        expect(methodsWritten(written).filter(method => method === 'tasks/update')).toHaveLength(2);
+    });
+
+    it('stops waiting when the client closes', async () => {
+        const { client } = await scriptedServer([{ status: 'working', pollIntervalMs: 60_000 }]);
+        setTimeout(() => void client.close(), 20);
+        await expect(client.callTool(slow)).rejects.toThrow('Connection closed');
     });
 });
