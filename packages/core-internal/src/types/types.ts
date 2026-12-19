@@ -709,16 +709,20 @@ export type ResultTypeMap = {
  * registered request handler may RETURN for each method. Identical to
  * `ResultTypeMap` except that the multi-round-trip methods (`tools/call`,
  * `prompts/get`, `resources/read`) additionally accept an
- * {@linkcode InputRequiredResult} (protocol revision 2026-07-28).
+ * {@linkcode InputRequiredResult} (protocol revision 2026-07-28), and
+ * `tools/call` additionally accepts a {@linkcode CreateTaskResult} for the
+ * 2025-11-25 core tasks path (a task-augmented call answered with a task).
  *
  * `ResultTypeMap` itself — what a *requester* receives — is deliberately NOT
  * widened: `client.callTool()` returns a plain {@linkcode CallToolResult} on
  * both protocol eras.
  */
 export type HandlerResultTypeMap = {
-    [M in keyof ResultTypeMap]: M extends 'tools/call' | 'prompts/get' | 'resources/read'
-        ? ResultTypeMap[M] | InputRequiredResult
-        : ResultTypeMap[M];
+    [M in keyof ResultTypeMap]: M extends 'tools/call'
+        ? ResultTypeMap[M] | InputRequiredResult | CreateTaskResult
+        : M extends 'prompts/get' | 'resources/read'
+          ? ResultTypeMap[M] | InputRequiredResult
+          : ResultTypeMap[M];
 };
 
 /**
