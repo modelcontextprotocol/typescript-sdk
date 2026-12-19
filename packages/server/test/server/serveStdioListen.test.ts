@@ -32,7 +32,8 @@ function listenReq(id: number | string, filter: Record<string, unknown>): JSONRP
     return { jsonrpc: '2.0', id, method: 'subscriptions/listen', params: { _meta: ENVELOPE, notifications: filter } };
 }
 
-async function bootModern(options?: { maxSubscriptions?: number }) {
+async function bootModern(options?: { maxSubscriptions?: number; withPrompt?: boolean }) {
+    const { withPrompt, ...serveOptions } = options ?? {};
     const [peerTx, wireTx] = InMemoryTransport.createLinkedPair();
     const inbound: JSONRPCMessage[] = [];
     peerTx.onmessage = m => inbound.push(m);
@@ -43,9 +44,10 @@ async function bootModern(options?: { maxSubscriptions?: number }) {
         () => {
             server = new McpServer({ name: 's', version: '1' });
             server.registerTool('a', { inputSchema: z.object({}) }, async () => ({ content: [] }));
+            if (withPrompt) server.registerPrompt('p', {}, async () => ({ messages: [] }));
             return server;
         },
-        { transport: wireTx as Transport, ...options }
+        { transport: wireTx as Transport, ...serveOptions }
     );
     // Pin modern with a tools/list (any non-discover enveloped request).
     await peerTx.send({ jsonrpc: '2.0', id: 'pin', method: 'tools/list', params: { _meta: ENVELOPE } });
@@ -71,7 +73,7 @@ describe('serveStdio — subscriptions/listen', () => {
     });
 
     it("the pinned instance's sendToolListChanged() reaches only opted-in subscriptions, stamped per stream", async () => {
-        const { handle, server, inbound, send, flush } = await bootModern();
+        const { handle, server, inbound, send, flush } = await bootModern({ withPrompt: true });
         await send(listenReq(1, { toolsListChanged: true }));
         await send(listenReq(2, { promptsListChanged: true }));
         await flush();
@@ -87,7 +89,7 @@ describe('serveStdio — subscriptions/listen', () => {
     });
 
     it('drops change notifications no subscription opted in to (modern era never delivers unsolicited)', async () => {
-        const { handle, server, inbound, send, flush } = await bootModern();
+        const { handle, server, inbound, send, flush } = await bootModern({ withPrompt: true });
         await send(listenReq(1, { promptsListChanged: true }));
         await flush();
         inbound.length = 0;
@@ -111,7 +113,7 @@ describe('serveStdio — subscriptions/listen', () => {
     });
 
     it('handle.close() emits one empty subscriptions/listen result per active subscription id (graceful-close signal)', async () => {
-        const { handle, inbound, send, flush } = await bootModern();
+        const { handle, inbound, send, flush } = await bootModern({ withPrompt: true });
         await send(listenReq('s1', { toolsListChanged: true }));
         await send(listenReq('s2', { promptsListChanged: true }));
         await flush();
@@ -140,6 +142,38 @@ describe('serveStdio — subscriptions/listen', () => {
         expect(err?.id).toBe(2);
         expect(err?.error.code).toBe(-32_603);
         expect(err?.error.message).toBe('Subscription limit reached');
+        await handle.close();
+    });
+
+    it('completes a listen with nothing honored right after the ack, holding no subscription slot', async () => {
+        const { handle, inbound, send, flush } = await bootModern({ maxSubscriptions: 1 });
+        await send(listenReq(3, { promptsListChanged: true }));
+        await flush();
+        expect(inbound).toEqual([
+            {
+                jsonrpc: '2.0',
+                method: 'notifications/subscriptions/acknowledged',
+                params: { _meta: { [SUBSCRIPTION_ID_META_KEY]: 3 }, notifications: {} }
+            },
+            {
+                jsonrpc: '2.0',
+                id: 3,
+                result: {
+                    resultType: 'complete',
+                    _meta: { [SUBSCRIPTION_ID_META_KEY]: 3, 'io.modelcontextprotocol/serverInfo': { name: 's', version: '1' } }
+                }
+            }
+        ]);
+        inbound.length = 0;
+        await send(listenReq(4, { toolsListChanged: true }));
+        await flush();
+        expect(inbound).toEqual([
+            {
+                jsonrpc: '2.0',
+                method: 'notifications/subscriptions/acknowledged',
+                params: { _meta: { [SUBSCRIPTION_ID_META_KEY]: 4 }, notifications: { toolsListChanged: true } }
+            }
+        ]);
         await handle.close();
     });
 
@@ -240,7 +274,7 @@ describe('StdioListenRouter — capability gate', () => {
         // Once capabilities are supplied (as serveStdio does at modern-instance
         // construction) the same call succeeds and narrows.
         router.setServerCapabilities({ tools: { listChanged: true } });
-        const ack = router.serve(listenReq(1, { toolsListChanged: true, promptsListChanged: true }));
+        const [ack] = router.serve(listenReq(1, { toolsListChanged: true, promptsListChanged: true }));
         expect(ack).toMatchObject({
             method: 'notifications/subscriptions/acknowledged',
             params: { notifications: { toolsListChanged: true } }
