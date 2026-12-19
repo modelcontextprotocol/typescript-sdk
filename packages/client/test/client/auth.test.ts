@@ -2494,6 +2494,46 @@ describe('OAuth Authorization', () => {
             expect(rre.submittedMetadata.redirect_uris).toEqual(['https://app.example.com/cb']);
         });
 
+        it('preserves RFC 7592 registration fields and unknown response fields', async () => {
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    ...validClientInfo,
+                    registration_access_token: 'registration-token',
+                    registration_client_uri: 'https://auth.example.com/clients/client123',
+                    custom_field: 'kept'
+                })
+            });
+
+            const clientInfo = await registerClient('https://auth.example.com', { clientMetadata: validClientMetadata });
+
+            expect(clientInfo).toMatchObject({
+                registration_access_token: 'registration-token',
+                registration_client_uri: 'https://auth.example.com/clients/client123',
+                custom_field: 'kept'
+            });
+        });
+
+        it('accepts a registration response without redirect_uris', async () => {
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    client_id: 'client123',
+                    client_secret: 'secret123',
+                    grant_types: ['client_credentials']
+                })
+            });
+
+            const clientInfo = await registerClient('https://auth.example.com', {
+                clientMetadata: validClientMetadata
+            });
+
+            expect(clientInfo.redirect_uris).toEqual([]);
+            expect(clientInfo.client_id).toBe('client123');
+        });
+
         it('validates client information response schema', async () => {
             mockFetch.mockResolvedValueOnce({
                 ok: true,

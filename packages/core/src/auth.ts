@@ -242,7 +242,15 @@ export const OAuthClientInformationSchema = z
 /**
  * RFC 7591 OAuth 2.0 Dynamic Client Registration full response (client information plus metadata)
  */
-export const OAuthClientInformationFullSchema = OAuthClientMetadataSchema.merge(OAuthClientInformationSchema);
+export const OAuthClientInformationFullSchema = z.looseObject({
+    ...OAuthClientMetadataSchema.shape,
+    ...OAuthClientInformationSchema.shape,
+    // RFC 7591 §3.2.1 allows non-redirect grants (e.g. client_credentials) to register without redirect URIs.
+    redirect_uris: OAuthClientMetadataSchema.shape.redirect_uris.default([]),
+    // RFC 7592 §3 registration response fields; kept so clients can manage their registration.
+    registration_access_token: z.string().optional(),
+    registration_client_uri: SafeUrlSchema.optional()
+});
 
 /**
  * RFC 7591 OAuth 2.0 Dynamic Client Registration error response
