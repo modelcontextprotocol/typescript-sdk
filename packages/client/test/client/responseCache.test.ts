@@ -749,6 +749,29 @@ describe('Client honours cacheHints (SEP-2549)', () => {
         expect(listCount()).toBe(3);
     });
 
+    it('list methods reject Not connected after close even when a user-supplied store holds a fresh entry', async () => {
+        const store = new InMemoryResponseCacheStore();
+        const { clientTx, listCount } = await scriptedModernServer([[TOOL_A]], { listHint: { ttlMs: 60_000 } });
+        const client = modernClient(store);
+        await client.connect(clientTx);
+        setNow(client, 1_000_000);
+
+        await client.listTools();
+        expect(listCount()).toBe(1);
+        expect(store.get({ method: 'tools/list', partition: part() })).toBeDefined();
+
+        await client.close();
+        for (const list of [
+            () => client.listTools(),
+            () => client.listPrompts(),
+            () => client.listResources(),
+            () => client.listResourceTemplates()
+        ]) {
+            await expect(list()).rejects.toMatchObject({ code: SdkErrorCode.NotConnected, message: 'Not connected' });
+        }
+        expect(listCount()).toBe(1);
+    });
+
     it('listChanged eviction beats TTL: a still-fresh entry is dropped on the relevant notification', async () => {
         const { clientTx, serverTx, listCount } = await scriptedModernServer([[TOOL_A]], { listHint: { ttlMs: 60_000 } });
         const client = modernClient();

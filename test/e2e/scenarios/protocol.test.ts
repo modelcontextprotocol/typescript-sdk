@@ -1598,9 +1598,16 @@ verifies('typescript:protocol:error:not-connected', async ({ transport }: TestAr
     // Never-connected client: no transport yet, and request methods reject immediately.
     const client = newClient();
     expect(client.transport).toBeUndefined();
-    const beforeConnect = client.listTools();
-    await expect(beforeConnect).rejects.toBeInstanceOf(Error);
-    await expect(beforeConnect).rejects.toMatchObject({ message: 'Not connected' });
+    for (const list of [
+        () => client.listTools(),
+        () => client.listPrompts(),
+        () => client.listResources(),
+        () => client.listResourceTemplates()
+    ]) {
+        const beforeConnect = list();
+        await expect(beforeConnect).rejects.toBeInstanceOf(Error);
+        await expect(beforeConnect).rejects.toMatchObject({ message: 'Not connected' });
+    }
 
     // Once connected over the matrix transport, the same client serves requests normally.
     await using _ = await wire(transport, makeServer, client);
@@ -1622,9 +1629,16 @@ verifies('typescript:protocol:error:not-connected', async ({ transport }: TestAr
         await closedClient.close();
 
         expect(closedClient.transport).toBeUndefined();
-        const afterClose = closedClient.listTools();
-        await expect(afterClose).rejects.toBeInstanceOf(Error);
-        await expect(afterClose).rejects.toMatchObject({ message: 'Not connected' });
+        for (const list of [
+            () => closedClient.listTools(),
+            () => closedClient.listPrompts(),
+            () => closedClient.listResources(),
+            () => closedClient.listResourceTemplates()
+        ]) {
+            const afterClose = list();
+            await expect(afterClose).rejects.toBeInstanceOf(Error);
+            await expect(afterClose).rejects.toMatchObject({ message: 'Not connected' });
+        }
     } finally {
         await closedClient.close();
         await closedServer.close();
