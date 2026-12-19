@@ -239,6 +239,33 @@ verifies('resources:read:template-vars', async ({ transport }: TestArgs) => {
     ]);
 });
 
+verifies('typescript:resources:read:template-encoded-literal', async ({ transport }: TestArgs) => {
+    const cases = [
+        { template: 'wiki://café/{page}', written: 'wiki://café/intro', encoded: 'wiki://caf%C3%A9/intro' },
+        { template: 'file:///Team Notes/{page}', written: 'file:///Team Notes/intro', encoded: 'file:///Team%20Notes/intro' },
+        { template: 'docs://{page}/📖', written: 'docs://intro/📖', encoded: 'docs://intro/%F0%9F%93%96' },
+        { template: 'file:///Old%20Notes/{page}', written: 'file:///Old Notes/intro', encoded: 'file:///Old%20Notes/intro' }
+    ];
+    const makeServer = () => {
+        const s = new McpServer({ name: 's', version: '0' });
+        for (const { template } of cases) {
+            s.registerResource(template, new ResourceTemplate(template, { list: undefined }), {}, (uri, { page }) => ({
+                contents: [{ uri: uri.href, text: `${page} from ${template}` }]
+            }));
+        }
+        return s;
+    };
+    const client = newClient();
+    await using _ = await wire(transport, makeServer, client);
+
+    for (const { template, written, encoded } of cases) {
+        for (const uri of [written, encoded]) {
+            const result = await client.readResource({ uri });
+            expect(result.contents).toEqual([{ uri: encoded, text: `intro from ${template}` }]);
+        }
+    }
+});
+
 verifies('resources:list-changed', async ({ transport }: TestArgs) => {
     let server!: McpServer;
     const makeServer = () => {
@@ -622,6 +649,40 @@ verifies('mcpserver:resource:handle-update-remove', async ({ transport }: TestAr
     const finalList = await client.listResources();
     const gone = finalList.resources.find(r => r.uri === 'file:///probe.txt');
     expect(gone).toBeUndefined();
+});
+
+verifies('typescript:mcpserver:resource:normalized-uri', async ({ transport }: TestArgs) => {
+    const cases = [
+        { name: 'site', registered: 'https://example.com', normalized: 'https://example.com/' },
+        { name: 'report', registered: 'file:///Q3 report.md', normalized: 'file:///Q3%20report.md' },
+        { name: 'menu', registered: 'docs://menus/café', normalized: 'docs://menus/caf%C3%A9' }
+    ];
+    const makeServer = () => {
+        const s = new McpServer({ name: 's', version: '0' });
+        // An unparseable registration must not break reads of the others.
+        s.registerResource('unparseable', 'no-scheme', {}, () => ({ contents: [] }));
+        s.registerResource('files', new ResourceTemplate('file:///{+path}', { list: undefined }), {}, uri => ({
+            contents: [{ uri: uri.href, text: 'template' }]
+        }));
+        for (const { name, registered } of cases) {
+            s.registerResource(name, registered, {}, uri => ({ contents: [{ uri: uri.href, text: name }] }));
+        }
+        return s;
+    };
+    const client = newClient();
+    await using _ = await wire(transport, makeServer, client);
+
+    const { resources } = await client.listResources();
+    for (const { name, registered, normalized } of cases) {
+        expect(resources).toContainEqual({ name, uri: registered });
+        for (const uri of [registered, normalized]) {
+            const result = await client.readResource({ uri });
+            expect(result.contents).toEqual([{ uri: normalized, text: name }]);
+        }
+    }
+
+    const other = await client.readResource({ uri: 'file:///Q4%20report.md' });
+    expect(other.contents).toEqual([{ uri: 'file:///Q4%20report.md', text: 'template' }]);
 });
 
 verifies('mcpserver:resource:read-throws-surfaced', async ({ transport }: TestArgs) => {

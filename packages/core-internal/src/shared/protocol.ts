@@ -100,11 +100,12 @@ export type ProtocolOptions = {
     debouncedNotificationMethods?: string[];
 
     /**
-     * Set to `false` to turn off this instance's OpenTelemetry instrumentation: no MCP spans or metrics, and no trace
-     * context added to outgoing `params._meta`. By default the SDK uses the global OpenTelemetry API, which records
-     * nothing until the application registers an OpenTelemetry SDK.
+     * Set to `true` to record MCP spans and metrics for this instance through the global OpenTelemetry API, and to add
+     * trace context to its outgoing `params._meta`. Nothing is recorded until the application registers an OpenTelemetry SDK.
+     *
+     * @default false
      */
-    openTelemetry?: false;
+    openTelemetry?: boolean;
 };
 
 /**
@@ -694,7 +695,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         });
 
         this.setNotificationHandler('notifications/progress', notification => {
-            this._onprogress(notification);
+            return this._onprogress(notification);
         });
 
         this.setRequestHandler(
@@ -1017,7 +1018,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
             () => scope?.end({ type: 'delivered' }),
             error => {
                 scope?.end({ type: 'failed', error });
-                this._onerror(new Error(`Uncaught error in notification handler: ${error}`));
+                this._onerror(new Error(`Uncaught error in notification handler: ${error}`, { cause: error }));
             }
         );
     }
@@ -1061,7 +1062,9 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 id: request.id,
                 error: { code, message, ...(data !== undefined && { data }) }
             };
-            capturedTransport?.send(errorResponse).catch(error => this._onerror(new Error(`Failed to send an error response: ${error}`)));
+            capturedTransport
+                ?.send(errorResponse)
+                .catch(error => this._onerror(new Error(`Failed to send an error response: ${error}`, { cause: error })));
         };
 
         // Edge→instance handoff check: a classification that disagrees with
@@ -1235,7 +1238,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     try {
                         encoded = codec.encodeResult(request.method, result, this._outboundServerInfo());
                     } catch (error) {
-                        this._onerror(new Error(`Failed to encode result for ${request.method}: ${error}`));
+                        this._onerror(new Error(`Failed to encode result for ${request.method}: ${error}`, { cause: error }));
                         sendErrorResponse(ProtocolErrorCode.InternalError, 'Internal error');
                         return;
                     }
@@ -1277,7 +1280,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     await capturedTransport?.send(errorResponse);
                 }
             )
-            .catch(error => this._onerror(new Error(`Failed to send response: ${error}`)))
+            .catch(error => this._onerror(new Error(`Failed to send response: ${error}`, { cause: error })))
             .finally(() => {
                 if (this._requestHandlerAbortControllers.get(request.id) === abortController) {
                     this._requestHandlerAbortControllers.delete(request.id);
@@ -1311,7 +1314,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
             }
         }
 
-        handler(params);
+        // Returned so an async callback's rejection reaches onerror, like a synchronous throw.
+        return handler(params);
     }
 
     /**
@@ -1331,7 +1335,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
 
         this._responseHandlers.delete(messageId);
         this._cleanupTimeout(messageId);
-        this._progressHandlers.delete(messageId);
+        // Deferred so progress notifications received before this response, still queued on microtasks, reach the handler.
+        void Promise.resolve().then(() => this._progressHandlers.delete(messageId));
 
         if (isJSONRPCResultResponse(response)) {
             handler(response);
@@ -1601,7 +1606,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                                 }
                             }),
                             { relatedRequestId, resumptionToken, onresumptiontoken }
-                        ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`)));
+                        ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`, { cause: error })));
                     }
                 } else {
                     // Modern-era per-request-stream transport: aborting the
@@ -1900,7 +1905,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     knownMethod,
                     ...(extra?.request !== undefined && { httpRequest: extra.request })
                 }),
-            error => this._onerror(error)
+            // Not a closure here: the scope keeps `report` while the handler runs, and must not keep the message with it.
+            this._onerror.bind(this)
         );
     }
 
@@ -1976,10 +1982,15 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         // handler runs.
                         throw new ProtocolError(ProtocolErrorCode.InternalError, `No wire schema for ${method} in the resolved era`);
                     }
-                    // Preserves the pre-function-only error surface: the Zod
-                    // parse threw out of the handler and the funnel mapped it
-                    // to −32603 Internal error (specCorpusDispatch pins this).
-                    throw new Error(outcome.message);
+                    // Spec-method params that fail the wire schema are the
+                    // caller's error, not the server's: answer −32602 Invalid
+                    // params (JSON-RPC 2.0), matching the custom-handler path
+                    // below (specCorpusDispatch pins this). Before the
+                    // function-only WireCodec contract, the Zod parse threw
+                    // out of the handler and the funnel mapped it to −32603
+                    // Internal error — callers were told the server broke
+                    // rather than that their params were wrong.
+                    throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid params for ${method}: ${outcome.message}`);
                 }
                 return Promise.resolve(schemasOrHandler(outcome.value, ctx));
             };

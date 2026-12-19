@@ -701,8 +701,8 @@ export async function negotiateStdioViaSibling(
     return result;
 }
 
-/** The typed abort for a caller `close()` landing while the sibling probes. */
-function callerCloseAbortError(): SdkError {
+/** The typed abort for a caller `close()` landing before its transport is started. */
+export function callerCloseAbortError(): SdkError {
     return new SdkError(
         SdkErrorCode.EraNegotiationFailed,
         'Version negotiation failed: the transport was closed during the server/discover probe'

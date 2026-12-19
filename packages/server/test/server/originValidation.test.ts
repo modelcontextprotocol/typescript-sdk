@@ -39,6 +39,24 @@ describe('validateOriginHeader', () => {
         expect(validateOriginHeader('chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba', allowed).ok).toBe(false);
     });
 
+    it('matches an uppercase extension ID, which URL parsing does not lowercase', () => {
+        const id = '0A1B2C3D-0000-4000-8000-000000000000';
+        expect(validateOriginHeader(`safari-web-extension://${id}`, [id]).ok).toBe(true);
+        expect(validateOriginHeader(`safari-web-extension://${id}`, [id.toLowerCase()]).ok).toBe(true);
+    });
+
+    it('treats a lone hostname as a one-entry allowlist', () => {
+        const allowed = 'myapp.local' as unknown as string[];
+        expect(validateOriginHeader('http://myapp.local', allowed).ok).toBe(true);
+        expect(validateOriginHeader('http://app.local', allowed).ok).toBe(false);
+    });
+
+    it('skips allowlist entries that are not strings', () => {
+        const allowed = [undefined, false, 'localhost'] as string[];
+        expect(validateOriginHeader('http://localhost', allowed).ok).toBe(true);
+        expect(validateOriginHeader('http://undefined', allowed).ok).toBe(false);
+    });
+
     it('allows every origin of a scheme listed as `<scheme>://*`', () => {
         const allowed = ['myapp.local', 'chrome-extension://*'];
         expect(validateOriginHeader('chrome-extension://abcdefghijklmnopabcdefghijklmnop', allowed).ok).toBe(true);

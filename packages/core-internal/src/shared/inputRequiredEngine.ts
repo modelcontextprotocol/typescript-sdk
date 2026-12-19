@@ -39,10 +39,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * handler can re-issue the corresponding input request.
  */
 export function partitionInputResponses(inputResponses: unknown): { accepted: Record<string, unknown>; droppedKeys: string[] } {
-    const accepted: Record<string, unknown> = {};
+    const acceptedEntries: [string, unknown][] = [];
     const droppedKeys: string[] = [];
     if (!isPlainObject(inputResponses)) {
-        return { accepted, droppedKeys };
+        return { accepted: {}, droppedKeys };
     }
     for (const [key, entry] of Object.entries(inputResponses)) {
         // Bare responses never carry `method` or `result` members — both are
@@ -51,9 +51,10 @@ export function partitionInputResponses(inputResponses: unknown): { accepted: Re
             droppedKeys.push(key);
             continue;
         }
-        accepted[key] = entry;
+        acceptedEntries.push([key, entry]);
     }
-    return { accepted, droppedKeys };
+    // fromEntries keeps a `__proto__` key as an own entry; assigning it would set the prototype.
+    return { accepted: Object.fromEntries(acceptedEntries), droppedKeys };
 }
 
 /**
