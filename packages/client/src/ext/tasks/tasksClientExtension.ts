@@ -5,7 +5,7 @@
  * capability on every request, lets `tools/call` answer with a
  * task handle, and wraps the extension's methods: `get`, `update`, `cancel`,
  * and a `waitFor` that polls at the server's suggested interval until the
- * task is terminal.
+ * task is terminal. With it installed, `client.callTool` waits for a task's result.
  *
  * ```ts
  * const tasks = new TasksClientExtension();
@@ -24,8 +24,26 @@
 
 import type { CreateTaskResult, DetailedTask } from '@modelcontextprotocol/core/ext/tasks';
 import { CreateTaskResultSchema, DetailedTaskSchema, TASKS_EXTENSION_ID } from '@modelcontextprotocol/core/ext/tasks';
-import type { CallToolRequestParams, CallToolResult, InputResponses, RequestOptions } from '@modelcontextprotocol/core-internal';
-import { CallToolResultSchema, SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal';
+import type {
+    CallToolRequestParams,
+    CallToolResult,
+    FollowedResultFlow,
+    InputResponses,
+    RequestOptions,
+    Result
+} from '@modelcontextprotocol/core-internal';
+import {
+    CallToolResultSchema,
+    dispatchInputRequest,
+    HEADER_MISMATCH_ERROR_CODE,
+    inputRequiredRoundsExceededMessage,
+    linkedRoundAbort,
+    ProtocolError,
+    ProtocolErrorCode,
+    SdkError,
+    SdkErrorCode,
+    validateStandardSchema
+} from '@modelcontextprotocol/core-internal';
 import * as z from 'zod/v4';
 
 import type { CallToolRequestOptions, Client } from '../../client/client';
@@ -104,6 +122,7 @@ export class TasksClientExtension implements ClientExtension {
         if (this.#client !== undefined) throw new Error('TasksClientExtension is already set up on a client');
         this.#client = ctx.client;
         ctx.acceptResultType('tools/call', 'task');
+        ctx.client['_resultFollowers'].set('tools/call task', (handle, flow) => this.#follow(handle, flow).catch(rethrowWithoutRetry));
     }
 
     get client(): Client {
@@ -172,15 +191,98 @@ export class TasksClientExtension implements ClientExtension {
      * there. A rejection from `onUpdate` rejects `waitFor`.
      */
     async waitFor(taskId: string, options?: WaitForOptions): Promise<TerminalTask> {
+        return this.#poll(taskId, options);
+    }
+
+    async #poll(taskId: string, options?: WaitForOptions, send?: RequestOptions): Promise<TerminalTask> {
         for (;;) {
             options?.signal?.throwIfAborted();
-            const task = await this.get(taskId, { signal: options?.signal });
+            const task = await this.get(taskId, { ...send, signal: options?.signal });
             await options?.onUpdate?.(task);
             if (TERMINAL.has(task.status)) return task as TerminalTask;
             const delay = options?.pollIntervalMs ?? task.pollIntervalMs ?? options?.defaultPollIntervalMs ?? 1000;
             await sleep(Math.min(delay, MAX_TIMEOUT_MS), options?.signal);
         }
     }
+
+    // Settles `client.callTool` as if the tool had answered directly.
+    async #follow(handle: Result, flow: FollowedResultFlow): Promise<unknown> {
+        const created = CreateTaskResultSchema.safeParse(handle);
+        if (!created.success) throw new SdkError(SdkErrorCode.InvalidResult, `Invalid result for tools/call: ${created.error.message}`);
+        const task = await this.#drive(created.data.taskId, flow);
+        if (task.status === 'failed') throw ProtocolError.fromError(task.error.code, task.error.message, task.error.data);
+        if (task.status === 'cancelled') throw new ProtocolError(ProtocolErrorCode.InternalError, `Task "${task.taskId}" was cancelled`);
+        const { result } = task;
+        delete result['resultType'];
+        const parsed = await validateStandardSchema(flow.resultSchema, result);
+        if (!parsed.success) throw new SdkError(SdkErrorCode.InvalidResult, `Invalid result for tools/call: ${parsed.error}`);
+        return parsed.data;
+    }
+
+    async #drive(taskId: string, { codec, options = {}, flowStartedAt }: FollowedResultFlow): Promise<TerminalTask> {
+        const { client } = this;
+        const { transport } = client;
+        const { timeout, maxTotalTimeout } = options;
+        const headers = Object.fromEntries(Object.entries(options.headers ?? {}).filter(([name]) => !/^mcp-param-/i.test(name)));
+        const { signal, abort, dispose } = linkedRoundAbort(options.signal);
+        const unwatch = clientInternals.onClose(client, () => abort(new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed')));
+        const expire = () => abort(new SdkError(SdkErrorCode.RequestTimeout, 'Maximum total timeout exceeded', { maxTotalTimeout }));
+        const timer =
+            maxTotalTimeout === undefined
+                ? undefined
+                : setTimeout(expire, Math.min(Math.max(flowStartedAt + maxTotalTimeout - Date.now(), 0), MAX_TIMEOUT_MS));
+
+        const { autoFulfill, maxRounds } = client['_inputRequiredDriverConfig'];
+        const answered = new Set<string>();
+        let rounds = 0;
+        const onUpdate = async (task: DetailedTask) => {
+            if (task.status !== 'input_required') return;
+            if (!autoFulfill) {
+                throw new SdkError(
+                    SdkErrorCode.UnsupportedResultType,
+                    'The task needs input: enable inputRequired.autoFulfill or use tasks.callTool',
+                    { resultType: 'task', method: 'tools/call' }
+                );
+            }
+            const pending = Object.entries(task.inputRequests).filter(([key]) => !answered.has(key));
+            if (pending.length > 0 && ++rounds > maxRounds) {
+                throw new SdkError(SdkErrorCode.InputRequiredRoundsExceeded, inputRequiredRoundsExceededMessage('tools/call', maxRounds), {
+                    rounds: maxRounds,
+                    lastResult: { inputRequests: task.inputRequests }
+                });
+            }
+            for (const [key, request] of pending) {
+                answered.add(key);
+                const response = await dispatchInputRequest(client['_inputRequestHost'](), codec, key, request, signal);
+                await this.update(taskId, { [key]: response } as InputResponses, { timeout, headers, signal });
+            }
+        };
+
+        try {
+            return await new Promise<TerminalTask>((resolve, reject) => {
+                signal.addEventListener('abort', () =>
+                    reject(
+                        signal.reason instanceof SdkError ? signal.reason : new SdkError(SdkErrorCode.RequestTimeout, String(signal.reason))
+                    )
+                );
+                this.#poll(taskId, { signal, onUpdate }, { timeout, headers }).then(resolve, reject);
+            });
+        } catch (error) {
+            // The caller never saw the task id, so nothing else can stop the work.
+            if (client.transport === transport) this.cancel(taskId, { timeout, headers }).catch(() => {});
+            throw error;
+        } finally {
+            clearTimeout(timer);
+            unwatch();
+            dispose();
+        }
+    }
+}
+
+// `callTool` resends on a header mismatch, which would run the tool again now that its task exists.
+function rethrowWithoutRetry(error: unknown): never {
+    const retried = error instanceof ProtocolError && error.code === HEADER_MISMATCH_ERROR_CODE;
+    throw retried ? new ProtocolError(ProtocolErrorCode.InternalError, error.message, error.data) : error;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

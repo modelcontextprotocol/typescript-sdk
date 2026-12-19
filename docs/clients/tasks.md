@@ -23,11 +23,24 @@ const client = new Client({ name: 'report-client', version: '1.0.0' }, { version
 await client.connect(transport);
 ```
 
-The client declares `io.modelcontextprotocol/tasks` in the capabilities envelope of every request — the server refuses task handles to clients that do not — and accepts `resultType: "task"` on `tools/call`, which the plain `client.callTool` cannot describe. Declare the capabilities for the input you can answer, such as `elicitation` above: a task may only ask for what the request that created it declared.
+The client declares `io.modelcontextprotocol/tasks` in the capabilities envelope of every request — the server refuses task handles to clients that do not — and accepts `resultType: "task"` on `tools/call`. Declare the capabilities for the input you can answer, such as `elicitation` above: a task may only ask for what the request that created it declared.
+
+## Wait for the result
+
+`client.callTool` returns the tool's result whether or not the server runs it as a task.
+
+```ts
+const result = await client.callTool({ name: 'send_report', arguments: { to: 'ops' } }, { maxTotalTimeout: 600_000 });
+```
+
+- A task's input requests go to the client's request handlers, even with `allowInputRequired`, for up to `inputRequired.maxRounds` rounds. With `inputRequired.autoFulfill` off, they reject the call.
+- A failed task throws its error, and one cancelled elsewhere throws a `ProtocolError`. A header mismatch (`-32020`) after the task exists is thrown as `-32603`, so the tool isn't run again.
+- `timeout` applies to each request. Only `maxTotalTimeout` or `signal` limits the whole wait.
+- If the wait is aborted, times out or hits an error, such as one failed poll, the client sends `tasks/cancel` without awaiting it. Closing the client only stops the wait.
 
 ## Call a tool that may become a task
 
-`tasks.callTool` returns a discriminated outcome: a task handle to follow, or the ordinary result for tools that answered synchronously. Use it for every tool call on this client: the server may answer any call with a task, and `client.callTool` then throws without the task id while the work keeps running.
+`tasks.callTool` returns a discriminated outcome: a task handle to follow, or the ordinary result for tools that answered synchronously. Use it when you need the task id, to show status or to resume after a restart or a failed poll.
 
 Around the request it does what `client.callTool` does: it mirrors `x-mcp-header` arguments into `Mcp-Param-*` headers and takes the same `toolDefinition` option. It checks `structuredContent` against the tool's `outputSchema` too: on a synchronous result straight away, and on a task's final result when `tasks.get` or `tasks.waitFor` on the same extension sees it completed. A mismatch throws. A task picked up by its id alone, such as after a restart, is not checked, because the client no longer knows which tool started it.
 
@@ -42,7 +55,7 @@ if (outcome.kind === 'result') {
 
 ## Poll to the end
 
-`waitFor` polls `tasks/get` at the server's suggested `pollIntervalMs` until the task is terminal. Every snapshot passes through `onUpdate`, which is where an `input_required` task gets answered. The client's request handlers, such as `elicitation/create`, are not called for a task. A server may still list a request just after you answered it; a key is used once per task, so skip keys you have answered before asking the user again.
+`waitFor` polls `tasks/get` at the server's suggested `pollIntervalMs` until the task is terminal. Every snapshot passes through `onUpdate`, which is where an `input_required` task gets answered. The client's request handlers, such as `elicitation/create`, are not called by `waitFor`. A server may still list a request just after you answered it; a key is used once per task, so skip keys you have answered before asking the user again.
 
 ```ts
 if (outcome.kind !== 'task') throw new Error('expected a task');
@@ -84,6 +97,7 @@ Each takes the usual `RequestOptions` (`signal`, `timeout`) as a last argument.
 ## Recap
 
 - `new TasksClientExtension()` in `ClientOptions.extensions`; one instance per client.
+- `client.callTool(params)` waits for a task's result.
 - `tasks.callTool(params)` yields `{ kind: 'task', task }` or `{ kind: 'result', result }`.
 - `tasks.waitFor(taskId, { onUpdate, signal })` polls at the server's interval to a terminal snapshot.
 - `get`, `update`, `cancel` are the extension's three methods, one to one.

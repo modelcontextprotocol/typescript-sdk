@@ -96,7 +96,7 @@ How the work behind a task runs — a queue, a workflow engine, a durable-execut
 - An input request key is used once per task. `InMemoryTaskStore`'s `requireInput` rejects a key the task used before.
 - A request that does not declare `io.modelcontextprotocol/tasks` in its client capabilities is refused with `-32021` — from `tasks.create`, from the `tasks/*` methods, and by the extension's `tools/call` middleware for any handle minted some other way.
 - `tasks/update`'s `inputResponses` shares its name with the multi-round-trip retry field: the protocol layer lifts it out of the params and the extension reads it back from `ctx.mcpReq.inputResponses`.
-- A plain `client.callTool` rejects `resultType: "task"`; the requester half of the extension is `TasksClientExtension` from `@modelcontextprotocol/client/ext/tasks` ([Tasks on the client](../clients/tasks.md)).
+- The requester half of the extension is `TasksClientExtension` from `@modelcontextprotocol/client/ext/tasks` ([Tasks on the client](../clients/tasks.md)).
 - The wire schemas, types and constants live in `@modelcontextprotocol/core/ext/tasks`, for code that implements either side without the SDK's server or client. The server and client subpaths re-export the types and constants, not the schemas.
 - `notifications/tasks` over `subscriptions/listen` is not implemented (typescript-sdk#2569); polling only. A `subscriptions/listen` that names task ids is acknowledged without them, not refused with `-32021` when the client did not declare the extension.
 

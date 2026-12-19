@@ -185,6 +185,8 @@ export interface NonCompleteResultFlow<T extends StandardSchemaV1 = StandardSche
     retry(params: Record<string, unknown> | undefined, legOptions: RequestOptions): Promise<unknown>;
 }
 
+export type FollowedResultFlow = Omit<NonCompleteResultFlow<StandardSchemaV1>, 'request' | 'retry'>;
+
 /**
  * Options that can be given per notification.
  */
@@ -635,6 +637,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
     private _extensionMiddleware: Array<{ method: string; middleware: RequestMiddleware<ContextT> }> = [];
     /** Extension result kinds accepted per method (see `acceptResultType`). */
     private _acceptedResultTypes: Map<string, Set<string>> = new Map();
+    // Keyed by method and result type: turns an extension result into the final result a typed call expects.
+    private _resultFollowers = new Map<string, (result: Result, flow: FollowedResultFlow) => Promise<unknown>>();
     private _requestHandlerAbortControllers: Map<RequestId, AbortController> = new Map();
     private _notificationHandlers: Map<string, (notification: JSONRPCNotification, codec: WireCodec) => Promise<void>> = new Map();
     private _responseHandlers: Map<number, (response: JSONRPCResultResponse | Error) => void> = new Map();
@@ -1496,7 +1500,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         request: Request,
         resultSchema: T,
         options?: RequestOptions,
-        // Whether an `acceptResultType` kind reaches the caller's schema (explicit-schema calls) or is refused (typed calls).
+        // Whether an `acceptResultType` kind reaches the caller's schema (explicit-schema calls) or is followed or refused (typed calls).
         acceptExtensionResultTypes = false
     ): Promise<StandardSchemaV1.InferOutput<T>> {
         const { relatedRequestId, resumptionToken, onresumptiontoken, headers } = options ?? {};
@@ -1633,10 +1637,17 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     return reject(response);
                 }
 
-                // Extension result kinds (see `acceptResultType`) reach an explicit schema as-is; typed calls refuse them on every era.
+                // Extension result kinds (see `acceptResultType`) reach an explicit schema as-is; typed calls follow or refuse them.
                 if (this._isAcceptedResultType(request.method, response.result)) {
                     if (!acceptExtensionResultTypes) {
                         const resultType = (response.result as { resultType: string }).resultType;
+                        const follow = this._resultFollowers.get(`${request.method} ${resultType}`);
+                        if (follow !== undefined && codec.era === MODERN_WIRE_REVISION) {
+                            scope?.end({ type: 'result', result: response.result });
+                            return resolve(
+                                runInScope(scope, () => follow(response.result, { codec, resultSchema, options, flowStartedAt }))
+                            );
+                        }
                         reject(
                             new SdkError(
                                 SdkErrorCode.UnsupportedResultType,
@@ -2082,8 +2093,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
      * result schema as-is, discriminator included, on the explicit-schema
      * `request(request, resultSchema)` path. Typed spec calls such as
      * `callTool` reject it with `UnsupportedResultType` on either protocol
-     * version. Client extensions reach this through
-     * `ctx.acceptResultType` in their `setup`.
+     * version, except a task that `TasksClientExtension` waits for. Client
+     * extensions reach this through `ctx.acceptResultType` in their `setup`.
      *
      * Experimental: may change in a minor release while the extensions SEPs settle.
      *
