@@ -1,5 +1,12 @@
 # @modelcontextprotocol/core-internal
 
+## 2.2.1
+
+### Patch Changes
+
+- Updated dependencies []:
+    - @modelcontextprotocol/core@2.6.1
+
 ## 2.2.0
 
 ### Minor Changes

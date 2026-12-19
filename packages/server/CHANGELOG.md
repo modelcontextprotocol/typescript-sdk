@@ -1,5 +1,12 @@
 # @modelcontextprotocol/server
 
+## 2.6.1
+
+### Patch Changes
+
+- Updated dependencies []:
+    - @modelcontextprotocol/core@2.6.1
+
 ## 2.6.0
 
 ### Minor Changes
