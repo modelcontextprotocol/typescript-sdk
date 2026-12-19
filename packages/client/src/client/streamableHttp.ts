@@ -1,6 +1,6 @@
 import type { ReadableWritablePair } from 'node:stream/web';
 
-import type { FetchLike, JSONRPCMessage, Transport } from '@modelcontextprotocol/core-internal';
+import type { FetchLike, JSONRPCMessage, MessageExtraInfo, RequestId, Transport } from '@modelcontextprotocol/core-internal';
 import {
     createFetchWithInit,
     encodeMcpParamValue,
@@ -60,6 +60,12 @@ const DEFAULT_STREAMABLE_HTTP_RECONNECTION_OPTIONS: StreamableHTTPReconnectionOp
  * Options for starting or authenticating an SSE connection
  */
 export interface StartSSEOptions {
+    /**
+     * The client request whose POST response stream carries this SSE stream.
+     * Standalone GET streams have no related request.
+     */
+    relatedRequestId?: RequestId;
+
     /**
      * The resumption token used to continue long-running requests that were interrupted.
      *
@@ -366,7 +372,7 @@ export class StreamableHTTPClientTransport implements Transport {
 
     onclose?: () => void;
     onerror?: (error: Error) => void;
-    onmessage?: (message: JSONRPCMessage) => void;
+    onmessage?: (message: JSONRPCMessage, extra?: MessageExtraInfo) => void;
 
     /**
      * Streamable HTTP opens one POST (and SSE response stream) per outbound
@@ -775,7 +781,7 @@ export class StreamableHTTPClientTransport implements Transport {
             options.onRequestStreamEnd?.();
             return;
         }
-        const { onresumptiontoken, replayMessageId, requestSignal, onRequestStreamEnd } = options;
+        const { onresumptiontoken, replayMessageId, relatedRequestId, requestSignal, onRequestStreamEnd } = options;
         // An intentional abort — transport-wide close OR a per-request abort
         // (McpSubscription.close() aborting its `requestSignal`) — must read as
         // a clean shutdown: no misleading "SSE stream disconnected" onerror,
@@ -783,7 +789,7 @@ export class StreamableHTTPClientTransport implements Transport {
         // caller just tore down.
         const isIntentionalAbort = (): boolean => this._abortController?.signal.aborted === true || requestSignal?.aborted === true;
 
-        let lastEventId: string | undefined;
+        let lastEventId: string | undefined = options.resumptionToken;
         // Track whether we've received a priming event (event with ID)
         // Per spec, server SHOULD send a priming event with ID before closing
         let hasPrimingEvent = false;
@@ -837,7 +843,11 @@ export class StreamableHTTPClientTransport implements Transport {
                                     message.id = replayMessageId;
                                 }
                             }
-                            this.onmessage?.(message);
+                            if (relatedRequestId === undefined || !isJSONRPCRequest(message)) {
+                                this.onmessage?.(message);
+                            } else {
+                                this.onmessage?.(message, { relatedRequestId });
+                            }
                         } catch (error) {
                             this.onerror?.(error as Error);
                         }
@@ -856,6 +866,7 @@ export class StreamableHTTPClientTransport implements Transport {
                             resumptionToken: lastEventId,
                             onresumptiontoken,
                             replayMessageId,
+                            relatedRequestId,
                             requestSignal,
                             onRequestStreamEnd
                         },
@@ -889,6 +900,7 @@ export class StreamableHTTPClientTransport implements Transport {
                                 resumptionToken: lastEventId,
                                 onresumptiontoken,
                                 replayMessageId,
+                                relatedRequestId,
                                 requestSignal,
                                 onRequestStreamEnd
                             },
@@ -1018,10 +1030,18 @@ export class StreamableHTTPClientTransport implements Transport {
                 // same per-request abort as the original POST — modern-era
                 // cancel-via-stream-close routes through `requestSignal`, and
                 // without it a resumed long-running request would not cancel.
+                // `relatedRequestId` rides along for the same reason: the
+                // resumed GET continues *this* request's stream, so a server
+                // request replayed on it keeps the provenance the original
+                // POST stream would have carried.
+                const resumedRequestId = isJSONRPCRequest(message) ? message.id : undefined;
                 this._startOrAuthSse({
                     resumptionToken,
-                    replayMessageId: isJSONRPCRequest(message) ? message.id : undefined,
-                    requestSignal: options?.requestSignal
+                    onresumptiontoken,
+                    replayMessageId: resumedRequestId,
+                    relatedRequestId: resumedRequestId,
+                    requestSignal: options?.requestSignal,
+                    onRequestStreamEnd: options?.onRequestStreamEnd
                 }).catch(error => this.onerror?.(error));
                 return;
             }
@@ -1185,7 +1205,9 @@ export class StreamableHTTPClientTransport implements Transport {
             // Get original message(s) for detecting request IDs
             const messages = Array.isArray(message) ? message : [message];
 
-            const hasRequests = messages.some(msg => 'method' in msg && 'id' in msg && msg.id !== undefined);
+            const requests = messages.filter(msg => isJSONRPCRequest(msg));
+            const hasRequests = requests.length > 0;
+            const relatedRequestId = messages.length === 1 && requests.length === 1 ? requests[0]!.id : undefined;
 
             // Check the response type (parsed media type — see mediaTypeEssence)
             const contentType = response.headers.get('content-type');
@@ -1200,6 +1222,7 @@ export class StreamableHTTPClientTransport implements Transport {
                         response.body,
                         {
                             onresumptiontoken,
+                            relatedRequestId,
                             requestSignal: options?.requestSignal,
                             onRequestStreamEnd: options?.onRequestStreamEnd
                         },
