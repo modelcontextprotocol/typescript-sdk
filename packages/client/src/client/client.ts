@@ -1227,8 +1227,14 @@ export class Client extends Protocol<ClientContext> {
             // Closing an unstarted transport records nothing, so watch its close() right up to the probe.
             const originalClose = transport.close;
             let closed = false;
+            const signal = options?.signal;
+            let onAbort: (() => void) | undefined;
             try {
-                await new Promise((resolve, reject) => {
+                await new Promise<void>((resolve, reject) => {
+                    // An abort only ends the wait; negotiateEra rejects on the aborted signal before it starts the transport.
+                    onAbort = resolve;
+                    if (signal?.aborted) resolve();
+                    signal?.addEventListener('abort', onAbort, { once: true });
                     transport.close = () => {
                         closed = true;
                         reject(callerCloseAbortError());
@@ -1238,6 +1244,7 @@ export class Client extends Protocol<ClientContext> {
                 });
             } finally {
                 transport.close = originalClose;
+                if (onAbort) signal?.removeEventListener('abort', onAbort);
             }
             if (closed) throw callerCloseAbortError();
         }

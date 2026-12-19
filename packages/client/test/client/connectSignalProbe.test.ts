@@ -435,6 +435,60 @@ describe('connect() signal during the server/discover probe', () => {
         });
     });
 
+    describe('while async extension setup is pending', () => {
+        const stuckClient = (mode: 'auto' | { pin: string }) =>
+            new Client(
+                { name: 'c', version: '0' },
+                { versionNegotiation: { mode }, extensions: [{ id: 'com.example/stuck', setup: () => new Promise<void>(() => {}) }] }
+            );
+
+        test.each(['auto', { pin: MODERN }] as const)('an abort rejects without starting or sending (%j)', async mode => {
+            const transport = new FakeHttpTransport(modern);
+
+            const settled = await settleWithin(stuckClient(mode).connect(transport, { signal: abortSoon() }));
+
+            expectAbortRejection(settled, /aborted by caller/);
+            expect(transport.startCalls).toBe(0);
+            expect(transport.sent).toEqual([]);
+        });
+
+        test('an already-aborted signal does not wait for the setup', async () => {
+            const transport = new FakeHttpTransport(modern);
+
+            const settled = await settleWithin(
+                stuckClient('auto').connect(transport, { signal: AbortSignal.abort(new Error('aborted before connect')) })
+            );
+
+            expectAbortRejection(settled, /aborted before connect/);
+            expect(transport.startCalls).toBe(0);
+        });
+
+        test('stdio: an abort starts neither the sibling nor the session', async () => {
+            const session = new FakeStdioTransport({ command: 'srv', behavior: 'modern' });
+
+            const settled = await settleWithin(stuckClient('auto').connect(session, { signal: abortSoon() }));
+
+            expectAbortRejection(settled, /aborted by caller/);
+            expect(FakeStdioTransport.instances.map(instance => instance.startCalls)).not.toContain(1);
+        });
+
+        test('a setup that finishes leaves no listener on the signal', async () => {
+            const { signal } = new AbortController();
+            const added = vi.spyOn(signal, 'addEventListener');
+            const removed = vi.spyOn(signal, 'removeEventListener');
+            const client = new Client(
+                { name: 'c', version: '0' },
+                { versionNegotiation: { mode: 'auto' }, extensions: [{ id: 'com.example/slow', setup: () => Promise.resolve() }] }
+            );
+
+            await client.connect(new FakeHttpTransport(modern), { signal });
+
+            // One for the setup wait, one for the probe.
+            expect(added).toHaveBeenCalledTimes(2);
+            expect(removed.mock.calls.map(call => call[1])).toEqual(added.mock.calls.map(call => call[1]));
+        });
+    });
+
     describe('stdio sibling probe', () => {
         test('an abort mid-probe rejects promptly; the sibling is reaped and the session never starts', async () => {
             const session = new FakeStdioTransport({ command: 'srv', behavior: 'silent' });
