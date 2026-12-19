@@ -114,7 +114,7 @@ function pnpmWorkspaceGlobs(rootDir: string): string[] {
             continue;
         }
         if (inPackages) {
-            const item = line.match(/^\s+-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/);
+            const item = line.match(/^\s*-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/);
             if (item) {
                 globs.push(item[1]!);
                 continue;
