@@ -215,6 +215,7 @@ export interface HandleRequestOptions {
  * In stateless mode:
  * - No Session ID is included in any responses
  * - No session validation is performed
+ * - Each transport instance handles one request; create a new transport per request
  *
  * @example Stateful setup
  * ```ts source="./streamableHttp.examples.ts#WebStandardStreamableHTTPServerTransport_stateful"
@@ -428,7 +429,9 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
 
         // A stateless transport (no sessionIdGenerator) serves exactly one request.
         if (!this.sessionIdGenerator && this._hasHandledRequest) {
-            throw new Error('Stateless transport cannot be reused across requests. Create a new transport per request.');
+            const error = new Error('Stateless transport cannot be reused across requests. Create a new transport per request.');
+            this.onerror?.(error);
+            throw error;
         }
         this._hasHandledRequest = true;
 
