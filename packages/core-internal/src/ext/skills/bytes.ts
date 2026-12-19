@@ -1,4 +1,5 @@
 const encoder = new TextEncoder();
+const losslessDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** UTF-8 bytes of `text`. */
 export function encodeUtf8(text: string): Uint8Array {
@@ -8,7 +9,7 @@ export function encodeUtf8(text: string): Uint8Array {
 /** Decodes UTF-8 only if decoding loses nothing (a BOM is kept); otherwise `undefined`. */
 export function decodeUtf8Lossless(bytes: Uint8Array): string | undefined {
     try {
-        return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        return losslessDecoder.decode(bytes);
     } catch {
         return undefined;
     }
