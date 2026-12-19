@@ -66,6 +66,7 @@ export type { AuthMetadataOptions } from '@modelcontextprotocol/server';
  *    Resource Metadata, derived from the supplied options.
  *  - `/.well-known/oauth-authorization-server` — RFC 8414 Authorization
  *    Server Metadata, passed through verbatim from the supplied `oauthMetadata`.
+ *    Only mounted when `oauthMetadata` is set.
  *
  * Mount this router at the application root:
  *
@@ -97,7 +98,9 @@ export function mcpAuthMetadataRouter(options: NeutralAuthMetadataOptions): Rout
     router.use(`/.well-known/oauth-protected-resource${rsPath === '/' ? '' : rsPath}`, metadataHandler(protectedResourceMetadata));
 
     // Mirror the AS metadata at this origin for clients that look here first.
-    router.use('/.well-known/oauth-authorization-server', metadataHandler(options.oauthMetadata));
+    if (options.oauthMetadata) {
+        router.use('/.well-known/oauth-authorization-server', metadataHandler(options.oauthMetadata));
+    }
 
     return router;
 }
