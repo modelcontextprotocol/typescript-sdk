@@ -64,6 +64,7 @@ import {
     codecForVersion,
     DEFAULT_REQUEST_TIMEOUT_MSEC,
     DiscoverResultSchema,
+    extensionStateOf,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
     isClientOutgoingMethod,
@@ -102,6 +103,7 @@ import type { CacheMode, CacheScope, ResponseCacheStore } from './responseCache'
 import { ClientResponseCache, InMemoryResponseCacheStore, MAX_CACHE_TTL_MS } from './responseCache';
 import type { ResolvedVersionNegotiation, VersionNegotiationOptions } from './versionNegotiation';
 import {
+    callerCloseAbortError,
     detectProbeEnvironment,
     detectProbeTransportKind,
     disarmSpentCloseGuard,
@@ -1228,6 +1230,26 @@ export class Client extends Protocol<ClientContext> {
         // Fresh connect: stale connection state must not survive into a new
         // negotiation — every fresh negotiated connect re-runs the probe.
         this._resetConnectionState();
+
+        const extensionsReady = extensionStateOf(this)?.ready;
+        if (extensionsReady !== undefined) {
+            // Closing an unstarted transport records nothing, so watch its close() right up to the probe.
+            const originalClose = transport.close;
+            let closed = false;
+            try {
+                await new Promise((resolve, reject) => {
+                    transport.close = () => {
+                        closed = true;
+                        reject(callerCloseAbortError());
+                        return originalClose.call(transport);
+                    };
+                    extensionsReady.then(resolve, reject);
+                });
+            } finally {
+                transport.close = originalClose;
+            }
+            if (closed) throw callerCloseAbortError();
+        }
 
         let result: Awaited<ReturnType<typeof negotiateEra>>;
         try {
