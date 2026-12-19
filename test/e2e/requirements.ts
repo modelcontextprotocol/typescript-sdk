@@ -2390,6 +2390,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'This exercises the HTTP hosting/auth layer and OAuth client; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
+    'typescript:client-auth:token-response:null-optional-members': {
+        source: 'sdk',
+        behavior:
+            'A token response whose optional members (refresh_token, scope, expires_in, id_token) are JSON null still completes the code exchange and a later refresh: the null members are saved as absent (never an expires_in of 0), and a refresh returning refresh_token: null and scope: null keeps the stored refresh token and scope.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the HTTP hosting/auth layer and OAuth client; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
+    },
     'client-auth:refresh:no-scope-by-default': {
         source: 'sdk',
         behavior:
