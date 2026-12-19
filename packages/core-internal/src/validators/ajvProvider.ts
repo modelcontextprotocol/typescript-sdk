@@ -83,6 +83,8 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
     private _ajv2019: AjvLike | undefined;
     /** True iff the constructor received a caller-supplied engine; the `$schema` dispatch is skipped. */
     private readonly _userAjv: boolean;
+    /** Compiled validators for schemas without an `$id`, keyed by their JSON text. */
+    private readonly _compiledWithoutId = new Map<string, AjvValidateFunction>();
 
     /**
      * @param ajv - Optional pre-configured AJV-compatible instance. When supplied, this instance is
@@ -128,12 +130,26 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
         return (this._ajvDraft7 ??= createDefaultAjvInstance(Draft7Ajv));
     }
 
+    /**
+     * AJV retains every schema it compiles for the life of the engine, so compiling an equal schema
+     * again (a re-fetched tool list parses to fresh objects) would grow it without bound. Reuse by content.
+     */
+    private _compileWithoutId(engine: AjvLike, schema: JsonSchemaType): AjvValidateFunction {
+        const key = JSON.stringify(schema);
+        let compiled = this._compiledWithoutId.get(key);
+        if (compiled === undefined) {
+            compiled = engine.compile(schema);
+            this._compiledWithoutId.set(key, compiled);
+        }
+        return compiled;
+    }
+
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
         const engine = this._engineFor(schema);
         const ajvValidator =
             '$id' in schema && typeof schema.$id === 'string'
                 ? (engine.getSchema(schema.$id) ?? engine.compile(schema))
-                : engine.compile(schema);
+                : this._compileWithoutId(engine, schema);
 
         return (input: unknown): JsonSchemaValidatorResult<T> => {
             const valid = ajvValidator(input);
