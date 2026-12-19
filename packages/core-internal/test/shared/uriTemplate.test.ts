@@ -122,6 +122,20 @@ describe('UriTemplate', () => {
             expect(match).toEqual({ username: 'fred', postId: '123' });
         });
 
+        it.each([
+            ['{a,b,c}', 'x,y,z', { a: 'x', b: 'y', c: 'z' }],
+            ['{a,b,c}', 'x,y', { a: 'x', b: 'y' }],
+            ['{a,b}/{c}', 'x/z', { a: 'x', c: 'z' }],
+            ['{a,b}{?q}', 'x,y?q=z', { a: 'x', b: 'y', q: 'z' }],
+            ['{a,b},{c*}', 'x,y,z', { a: 'x', c: ['y', 'z'] }],
+            ['{a,b}', 'x,y,z', null],
+            ['{a,b}', 'x/y', null],
+            ['{+a,b}', 'x/y,z', { a: 'x/y,z' }],
+            ['{a*,b}', 'x,y,z', { a: ['x', 'y', 'z'] }]
+        ])('should match multi-variable %s against %s as %j', (template, uri, expected) => {
+            expect(new UriTemplate(template).match(uri)).toStrictEqual(expected);
+        });
+
         it('should return null for non-matching URIs', () => {
             const template = new UriTemplate('/users/{username}');
             const match = template.match('/posts/123');
