@@ -3,6 +3,7 @@ import {
     OAuthMetadataSchema,
     OpenIdProviderMetadataSchema,
     OAuthClientMetadataSchema,
+    OAuthClientInformationFullSchema,
     OptionalSafeUrlSchema
 } from '../../src/shared/auth.js';
 
@@ -34,6 +35,10 @@ describe('SafeUrlSchema', () => {
 describe('OptionalSafeUrlSchema', () => {
     it('accepts empty string and transforms it to undefined', () => {
         expect(OptionalSafeUrlSchema.parse('')).toBe(undefined);
+    });
+
+    it('accepts null and transforms it to undefined', () => {
+        expect(OptionalSafeUrlSchema.parse(null)).toBe(undefined);
     });
 });
 
@@ -118,5 +123,34 @@ describe('OAuthClientMetadataSchema', () => {
         };
 
         expect(() => OAuthClientMetadataSchema.parse(metadata)).toThrow('URL cannot use javascript:, data:, or vbscript: scheme');
+    });
+});
+
+describe('OAuthClientInformationFullSchema', () => {
+    it('accepts null optional fields from Ory Hydra registration responses', () => {
+        const client = {
+            client_id: 'hydra-client',
+            client_secret: 'secret',
+            client_id_issued_at: 1700000000,
+            client_secret_expires_at: 0,
+            redirect_uris: ['https://app.example.com/callback'],
+            grant_types: ['authorization_code'],
+            response_types: ['code'],
+            client_name: 'Test App',
+            token_endpoint_auth_method: 'client_secret_basic',
+            scope: 'openid',
+            contacts: null,
+            logo_uri: null,
+            tos_uri: null,
+            policy_uri: null
+        };
+
+        const parsed = OAuthClientInformationFullSchema.parse(client);
+
+        expect(parsed.client_id).toBe('hydra-client');
+        expect(parsed.contacts).toBeUndefined();
+        expect(parsed.logo_uri).toBeUndefined();
+        expect(parsed.tos_uri).toBeUndefined();
+        expect(parsed.policy_uri).toBeUndefined();
     });
 });
