@@ -54,6 +54,20 @@ publicApp.all('/mcp', async (c: Context) => {
 });
 //#endregion McpHttpHandler_fetch_authInfo
 
+//#region mcp_mount
+import { mcp } from '@modelcontextprotocol/hono';
+import { Hono } from 'hono';
+
+const endpoint = mcp(() => new McpServer({ name: 'notes', version: '1.0.0' }), { allowedHosts: ['api.example.com'] });
+
+const api = new Hono<{ Variables: { authInfo: AuthInfo } }>();
+api.use('/mcp', async (c, next) => {
+    c.set('authInfo', await verifyToken(c.req.raw));
+    await next();
+});
+api.all('/mcp', endpoint);
+//#endregion mcp_mount
+
 // ---------------------------------------------------------------------------
 // Harness (not shown on the page). `app.request()` runs the real Hono app —
 // the JSON body-parsing middleware, the Host/Origin validation, and the `/mcp`
