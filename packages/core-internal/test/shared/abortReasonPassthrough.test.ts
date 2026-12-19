@@ -50,7 +50,7 @@ describe('request() abort-reason passthrough', () => {
         await expect(protocol.request({ method: 'ping' }, { signal: controller.signal })).rejects.toBe(reason);
     });
 
-    it('wraps a non-SdkError abort reason in SdkError(RequestTimeout)', async () => {
+    it('wraps a non-SdkError abort reason in SdkError(RequestAborted)', async () => {
         const protocol = await connectedProtocol();
         const controller = new AbortController();
         controller.abort(new Error('plain'));
@@ -62,6 +62,6 @@ describe('request() abort-reason passthrough', () => {
             (e: unknown) => e
         );
         expect(rejection).toBeInstanceOf(SdkError);
-        expect((rejection as SdkError).code).toBe(SdkErrorCode.RequestTimeout);
+        expect((rejection as SdkError).code).toBe(SdkErrorCode.RequestAborted);
     });
 });
