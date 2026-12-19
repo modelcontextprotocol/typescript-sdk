@@ -6,6 +6,9 @@ import { ServerError } from '../../../../src/server/auth/errors.js';
 import { InvalidTokenError } from '../../../../src/server/auth/errors.js';
 import { InsufficientScopeError } from '../../../../src/server/auth/errors.js';
 import { type Mock } from 'vitest';
+import express from 'express';
+import supertest from 'supertest';
+import { clientRegistrationHandler } from '../../../../src/server/auth/handlers/register.js';
 
 describe('Proxy OAuth Server Provider', () => {
     // Mock client data
@@ -294,6 +297,59 @@ describe('Proxy OAuth Server Provider', () => {
                 expect(result).not.toHaveProperty('issuer');
             }
         );
+
+        it('keeps registration_access_token and registration_client_uri from the upstream registration response', async () => {
+            const newClient: OAuthClientInformationFull = {
+                client_id: 'new-client',
+                redirect_uris: ['https://new-client.com/callback']
+            };
+            const registrationFields = {
+                registration_access_token: 'reg-token-123',
+                registration_client_uri: 'https://auth.example.com/register/new-client'
+            };
+
+            (global.fetch as Mock).mockImplementation(() =>
+                Promise.resolve({
+                    ok: true,
+                    json: () => Promise.resolve({ ...newClient, ...registrationFields })
+                })
+            );
+
+            const result = await provider.clientsStore.registerClient!(newClient);
+
+            expect(result).toEqual({ ...newClient, ...registrationFields });
+        });
+
+        it('returns registration_access_token and registration_client_uri through the /register handler', async () => {
+            const registrationFields = {
+                registration_access_token: 'reg-token-123',
+                registration_client_uri: 'https://auth.example.com/register/new-client'
+            };
+
+            (global.fetch as Mock).mockImplementation((url: unknown, init?: RequestInit) => {
+                if (url !== 'https://auth.example.com/register') {
+                    return originalFetch(url as string, init);
+                }
+                const forwarded = JSON.parse(init!.body as string);
+                return Promise.resolve({
+                    ok: true,
+                    json: () => Promise.resolve({ ...forwarded, ...registrationFields })
+                });
+            });
+
+            const app = express();
+            app.use('/register', clientRegistrationHandler({ clientsStore: provider.clientsStore, rateLimit: false }));
+
+            const response = await supertest(app)
+                .post('/register')
+                .send({ redirect_uris: ['https://new-client.com/callback'] });
+
+            expect(response.status).toBe(201);
+            expect(response.body.registration_access_token).toBe('reg-token-123');
+            expect(response.body.registration_client_uri).toBe('https://auth.example.com/register/new-client');
+            expect(response.body.redirect_uris).toEqual(['https://new-client.com/callback']);
+            expect(global.fetch).toHaveBeenCalledWith('https://auth.example.com/register', expect.objectContaining({ method: 'POST' }));
+        });
 
         it('handles registration failure', async () => {
             mockFailedResponse();

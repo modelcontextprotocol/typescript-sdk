@@ -3,6 +3,7 @@ import {
     OAuthMetadataSchema,
     OpenIdProviderMetadataSchema,
     OAuthClientMetadataSchema,
+    OAuthClientInformationFullSchema,
     OptionalSafeUrlSchema
 } from '../../src/shared/auth.js';
 
@@ -118,5 +119,20 @@ describe('OAuthClientMetadataSchema', () => {
         };
 
         expect(() => OAuthClientMetadataSchema.parse(metadata)).toThrow('URL cannot use javascript:, data:, or vbscript: scheme');
+    });
+
+    it('rejects client metadata without redirect_uris', () => {
+        expect(OAuthClientMetadataSchema.safeParse({ client_name: 'Test App' }).success).toBe(false);
+    });
+});
+
+describe('OAuthClientInformationFullSchema', () => {
+    it('returns a distinct redirect_uris array for each parse without redirect_uris', () => {
+        const first = OAuthClientInformationFullSchema.parse({ client_id: 'client123' });
+        const second = OAuthClientInformationFullSchema.parse({ client_id: 'client123' });
+
+        expect(first.redirect_uris).toEqual([]);
+        expect(second.redirect_uris).toEqual([]);
+        expect(first.redirect_uris).not.toBe(second.redirect_uris);
     });
 });
