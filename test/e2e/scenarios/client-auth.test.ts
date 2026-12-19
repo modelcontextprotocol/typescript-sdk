@@ -52,7 +52,8 @@ const MCP_URL = 'http://in-process/mcp';
 const RESOURCE = 'http://in-process/mcp';
 
 interface MockASConfig {
-    tokenResponses?: Array<Partial<OAuthTokens>>;
+    // Member values are untyped so a response can carry JSON null.
+    tokenResponses?: Array<Partial<Record<keyof OAuthTokens, unknown>>>;
     tokenErrorResponses?: Array<{ error: string; error_description?: string }>;
     registerResponse?: Partial<OAuthClientInformationFull>;
     asMetadata?: Partial<AuthorizationServerMetadata>;
@@ -1040,6 +1041,67 @@ verifies('client-auth:refresh:transparent', async (_args: TestArgs) => {
         expect(mcpPostBearers).toEqual([`Bearer ${STALE}`, `Bearer ${REFRESHED}`, `Bearer ${REFRESHED}`, `Bearer ${REFRESHED}`]);
     } finally {
         await client.close();
+        await mcpHost.close();
+    }
+});
+
+verifies('typescript:client-auth:token-response:null-optional-members', async (_args: TestArgs) => {
+    const ISSUED = 'issued-access-token';
+    const REFRESHED = 'refreshed-access-token';
+
+    // Both responses serialize their absent optional members as JSON null (nonconformant with RFC 6749 §5.1).
+    const as = createMockAuthorizationServer({
+        tokenResponses: [
+            {
+                access_token: ISSUED,
+                token_type: 'Bearer',
+                refresh_token: 'issued-refresh-token',
+                scope: null,
+                expires_in: null,
+                id_token: null
+            },
+            { access_token: REFRESHED, token_type: 'Bearer', refresh_token: null, scope: null, expires_in: null, id_token: null }
+        ]
+    });
+    const provider = new RecordingOAuthClientProvider({ clientInformation: { client_id: 'null-members-client' } });
+    // Token validity is enforced at the HTTP layer (createCombinedFetch), so the tool itself carries no auth check.
+    const mcpHost = hostPerSession(() => {
+        const s = new McpServer({ name: 's', version: '0' });
+        s.registerTool('probe', { inputSchema: z.object({}) }, () => ({ content: [{ type: 'text', text: 'ok' }] }));
+        return s;
+    });
+    // Only the refreshed token is accepted, so the first request with the issued one is rejected and drives a refresh.
+    const combinedFetch = createCombinedFetch({ as, mcpHost, validToken: REFRESHED });
+
+    const client = new Client({ name: 'c', version: '0' });
+    const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), { authProvider: provider, fetch: combinedFetch });
+
+    try {
+        await expect(client.connect(transport)).rejects.toThrow(UnauthorizedError);
+
+        // The code exchange parses, and the null members are saved as absent rather than as an instantly-expired expires_in of 0.
+        await transport.finishAuth('granted-authorization-code');
+        expect(provider.saved.tokens).toMatchObject({ access_token: ISSUED, refresh_token: 'issued-refresh-token' });
+        expect(provider.saved.tokens).not.toHaveProperty('expires_in');
+        expect(provider.saved.tokens).not.toHaveProperty('id_token');
+    } finally {
+        await client.close();
+    }
+
+    // A later session reuses the stored tokens: the issued one is rejected, and the refresh response again carries nulls.
+    const session = new Client({ name: 'c', version: '0' });
+    const sessionTransport = new StreamableHTTPClientTransport(new URL(MCP_URL), { authProvider: provider, fetch: combinedFetch });
+
+    try {
+        await session.connect(sessionTransport);
+        const result = await session.callTool({ name: 'probe', arguments: {} });
+        expect(result.content).toEqual([{ type: 'text', text: 'ok' }]);
+        expect(as.tokenCalls.map(c => c.body.get('grant_type'))).toEqual(['authorization_code', 'refresh_token']);
+        expect(as.tokenCalls[1].body.get('refresh_token')).toBe('issued-refresh-token');
+        expect(provider.saved.tokens).toMatchObject({ access_token: REFRESHED, refresh_token: 'issued-refresh-token' });
+        expect(provider.saved.tokens).not.toHaveProperty('expires_in');
+    } finally {
+        await session.close();
         await mcpHost.close();
     }
 });

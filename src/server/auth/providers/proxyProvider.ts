@@ -12,8 +12,7 @@ import { AuthorizationParams, OAuthServerProvider } from '../provider.js';
 import { ServerError } from '../errors.js';
 import { FetchLike } from '../../../shared/transport.js';
 
-// `issuer` is added by a client when it stores a value; upstream responses are parsed without it
-// (token responses go through OAuthTokenResponseSchema, which omits `issuer` the same way).
+// `issuer` is added by a client when it stores a value; upstream responses are parsed without it.
 const RegistrationResponseSchema = OAuthClientInformationFullSchema.omit({ issuer: true });
 
 export type ProxyEndpoints = {

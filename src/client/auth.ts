@@ -434,8 +434,7 @@ function discardIfIssuerMismatch<T extends { issuer?: string }>(stored: T | null
     return issuersMatch(stored.issuer, issuer) ? stored : undefined;
 }
 
-// `issuer` is added by the client when it stores a value; authorization server responses are parsed without it
-// (token responses go through OAuthTokenResponseSchema, which omits `issuer` the same way).
+// `issuer` is added by the client when it stores a value; authorization server responses are parsed without it.
 const RegistrationResponseSchema = OAuthClientInformationFullSchema.omit({ issuer: true });
 
 function boundElsewhereError(stored: { issuer?: string }, issuer: string): Error {
