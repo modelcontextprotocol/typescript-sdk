@@ -106,7 +106,9 @@ export class UriTemplate {
         if (operator === '+' || operator === '#') {
             return encodeURI(value);
         }
-        return encodeURIComponent(value);
+        // RFC 6570 §3.2.1 allows only the unreserved set to pass through, but
+        // `encodeURIComponent` leaves `!'()*` (all reserved) unencoded.
+        return encodeURIComponent(value).replaceAll(/[!'()*]/g, char => '%' + char.codePointAt(0)!.toString(16).toUpperCase());
     }
 
     private expandPart(
@@ -135,38 +137,31 @@ export class UriTemplate {
             return separator + pairs.join('&');
         }
 
-        if (part.names.length > 1) {
-            const values = part.names.map(name => variables[name]).filter(v => v !== undefined);
-            if (values.length === 0) return '';
-            return values.map(v => (Array.isArray(v) ? v[0] : v)).join(',');
+        // A defined variable is expanded whether its value is non-empty or `''`
+        // (RFC 6570 §3.2.1), and only undefined variables are skipped.
+        const defined = part.names.map(name => variables[name]).filter((value): value is string | string[] => value !== undefined);
+        if (defined.length === 0) return '';
+
+        // A non-exploded list joins its items with `,` regardless of the operator;
+        // only an exploded list repeats the operator's own separator (§3.2.8/§3.2.6).
+        const encodeList = (value: string | string[]): string =>
+            Array.isArray(value) ? value.map(v => this.encodeValue(v, part.operator)).join(',') : this.encodeValue(value, part.operator);
+
+        // Label (`.`) and path (`/`) expansion prefix every variable with the operator,
+        // while the remaining operators prefix the whole expansion once (§3.2.5/§3.2.6).
+        if (part.operator === '.' || part.operator === '/') {
+            return defined
+                .map(value => {
+                    if (Array.isArray(value) && part.exploded) {
+                        return value.map(v => part.operator + this.encodeValue(v, part.operator)).join('');
+                    }
+                    return part.operator + encodeList(value);
+                })
+                .join('');
         }
 
-        const value = variables[part.name];
-        if (value === undefined) return '';
-
-        const values = Array.isArray(value) ? value : [value];
-        const encoded = values.map(v => this.encodeValue(v, part.operator));
-
-        switch (part.operator) {
-            case '': {
-                return encoded.join(',');
-            }
-            case '+': {
-                return encoded.join(',');
-            }
-            case '#': {
-                return '#' + encoded.join(',');
-            }
-            case '.': {
-                return '.' + encoded.join('.');
-            }
-            case '/': {
-                return '/' + encoded.join('/');
-            }
-            default: {
-                return encoded.join(',');
-            }
-        }
+        const expanded = defined.map(value => encodeList(value)).join(',');
+        return part.operator === '#' ? '#' + expanded : expanded;
     }
 
     expand(variables: Variables): string {

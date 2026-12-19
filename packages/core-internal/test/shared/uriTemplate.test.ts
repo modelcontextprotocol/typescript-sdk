@@ -1,3 +1,4 @@
+import type { Variables } from '../../src/shared/uriTemplate';
 import { UriTemplate } from '../../src/shared/uriTemplate';
 
 describe('UriTemplate', () => {
@@ -82,6 +83,65 @@ describe('UriTemplate', () => {
             const template = new UriTemplate('X{&var}');
             expect(template.expand({ var: 'test' })).toBe('X&var=test');
             expect(template.variableNames).toEqual(['var']);
+        });
+    });
+
+    describe('RFC 6570 conformance (expansion)', () => {
+        // Variables from RFC 6570 §2.3, as used by the example tables in §3.2.2–§3.2.6.
+        const variables: Variables = {
+            var: 'value',
+            hello: 'Hello World!',
+            half: '50%',
+            path: '/foo/bar',
+            who: 'fred',
+            dub: 'me/too',
+            x: '1024',
+            y: '768',
+            empty: '',
+            list: ['red', 'green', 'blue']
+        };
+
+        it.each<[string, string]>([
+            // §3.2.2 simple string expansion
+            ['{var}', 'value'],
+            ['{hello}', 'Hello%20World%21'],
+            ['{half}', '50%25'],
+            ['O{empty}X', 'OX'],
+            ['O{undef}X', 'OX'],
+            ['{x,y}', '1024,768'],
+            ['{x,hello,y}', '1024,Hello%20World%21,768'],
+            ['?{x,empty}', '?1024,'],
+            ['?{x,undef}', '?1024'],
+            ['{list}', 'red,green,blue'],
+            // §3.2.3 reserved expansion
+            ['{+var}', 'value'],
+            ['{+hello}', 'Hello%20World!'],
+            ['{+half}', '50%25'],
+            // §3.2.4 fragment expansion
+            ['{#var}', '#value'],
+            ['{#hello}', '#Hello%20World!'],
+            ['{#x,hello,y}', '#1024,Hello%20World!,768'],
+            ['{#path,x}/here', '#/foo/bar,1024/here'],
+            ['{#list}', '#red,green,blue'],
+            ['{#list*}', '#red,green,blue'],
+            // §3.2.5 label expansion
+            ['{.who}', '.fred'],
+            ['{.who,who}', '.fred.fred'],
+            ['{.half,who}', '.50%25.fred'],
+            ['X{.empty}', 'X.'],
+            ['{.list}', '.red,green,blue'],
+            ['{.list*}', '.red.green.blue'],
+            // §3.2.6 path segment expansion
+            ['{/who}', '/fred'],
+            ['{/who,who}', '/fred/fred'],
+            ['{/who,dub}', '/fred/me%2Ftoo'],
+            ['{/var,empty}', '/value/'],
+            ['{/var,undef}', '/value'],
+            ['{/var,x}/here', '/value/1024/here'],
+            ['{/list}', '/red,green,blue'],
+            ['{/list*}', '/red/green/blue']
+        ])('expands %s to %s', (template, expected) => {
+            expect(new UriTemplate(template).expand(variables)).toBe(expected);
         });
     });
 
