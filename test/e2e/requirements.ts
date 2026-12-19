@@ -881,6 +881,10 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             'A resource template with spaces or non-ASCII characters in a fixed URI segment serves URIs that spell them as written or percent-encoded.'
     },
+    'typescript:resources:read:template-multi-variable': {
+        source: 'sdk',
+        behavior: 'Each variable of an {a,b} expression reaches the resource function, and trailing ones may be omitted.'
+    },
     'resources:read:text': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/server/resources#reading-resources',
         behavior: 'resources/read returns text contents carrying uri, mimeType, and the text.'
