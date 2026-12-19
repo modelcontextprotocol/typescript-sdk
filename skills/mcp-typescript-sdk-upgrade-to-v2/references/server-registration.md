@@ -17,6 +17,8 @@ server.registerTool('greet', { description: 'Greet a user', inputSchema: z.objec
 });
 ```
 
+On v1, passing a `z.object()` where the raw shape belongs fails silently or cryptically instead of erroring: `registerTool` crashes `tools/list` on 1.12.0–1.21.0, and the positional `server.tool()` publishes an empty schema on 1.12.0–1.26.0, so clients strip every argument and the handler receives none. If you hit either symptom while still on v1, pass the raw shape; the [Troubleshooting](https://ts.sdk.modelcontextprotocol.io/v2/troubleshooting.md) page lists both symptoms.
+
 `registerResource` requires a `metadata` argument — pass `{}` if you have none.
 
 A tool or prompt registered **without** an `inputSchema` / `argsSchema` passes the
