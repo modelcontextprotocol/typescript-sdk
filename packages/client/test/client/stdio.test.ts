@@ -1,5 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import type { PassThrough } from 'node:stream';
 
 import type { JSONRPCMessage } from '@modelcontextprotocol/core-internal';
 
@@ -188,6 +189,48 @@ test('_dispose releases the parent-side pipe handles even when a helper process 
     expect(proc.stdout?.destroyed).toBe(true);
     expect(proc.stdin?.destroyed).toBe(true);
 }, 10_000);
+
+test.each(['inherit', 'pipe'] as const)(
+    'close() fires onclose when a process the server started still holds its stdio (stderr: %s)',
+    async stderr => {
+        // The helper is detached because on Windows a non-detached one dies with the server; it keeps the inherited pipes open.
+        const readyFile = `${tmpdir()}/mcp-close-ready-${process.pid}-${Date.now()}`;
+        const HOLDING_SCRIPT = String.raw`
+        const { spawn } = require('child_process');
+        const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'inherit', detached: true });
+        require('fs').writeFileSync(${JSON.stringify(readyFile)}, String(helper.pid));
+        process.stdin.on('end', () => process.exit(0));
+        process.stdin.resume();
+    `;
+        const transport = new StdioClientTransport({ command: process.execPath, args: ['-e', HOLDING_SCRIPT], stderr });
+        let closed = false;
+        transport.onclose = () => {
+            closed = true;
+        };
+        await transport.start();
+        let helperPid = 0;
+        while (!(helperPid > 0)) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+            helperPid = existsSync(readyFile) ? Number(readFileSync(readyFile, 'utf8')) : 0;
+        }
+
+        try {
+            await transport.close();
+            expect(closed).toBe(true);
+            if (stderr === 'pipe') {
+                expect((transport.stderr as PassThrough).writableEnded).toBe(true);
+            }
+        } finally {
+            try {
+                process.kill(helperPid);
+            } catch {
+                // already gone
+            }
+            rmSync(readyFile, { force: true });
+        }
+    },
+    10_000
+);
 
 test('DEFAULT_INHERITED_ENV_VARS matches the host platform', () => {
     if (process.platform === 'win32') {
