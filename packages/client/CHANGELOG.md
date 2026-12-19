@@ -1,5 +1,14 @@
 # @modelcontextprotocol/client
 
+## 2.6.1
+
+### Patch Changes
+
+- [#3370](https://github.com/modelcontextprotocol/typescript-sdk/pull/3370) [`be37b5c`](https://github.com/modelcontextprotocol/typescript-sdk/commit/be37b5cdb5842d3ba256162956489f1fdc06ab3a) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `connect()` now waits for async extension setup before sending the `server/discover` probe.
+
+- Updated dependencies []:
+    - @modelcontextprotocol/core@2.6.1
+
 ## 2.6.0
 
 ### Minor Changes
