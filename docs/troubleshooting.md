@@ -172,6 +172,21 @@ HTTP SSE streams emit a `: keepalive` comment every 15 seconds by default so cli
 
 When a serverless host logs this on a `createMcpHandler` route while tool calls succeed, a client's `subscriptions/listen` stream is holding the invocation open. [Turn off listen streams](./serving/sessions-state-scaling.md#turn-off-listen-streams-on-a-serverless-host) by advertising `listChanged: false`. An Events push stream holds it open too: set `delivery: { push: false }` on each event type. With a hand-wired Streamable HTTP transport the open request is the client's `GET` stream: answer a `GET` that has no `Last-Event-ID` header with `405`.
 
+## Tool's generated `inputSchema` is `{"type":"object","properties":{}}` (empty) or `tools/list` crashes
+
+On **v1**, `inputSchema` takes a **raw shape** — a plain object mapping each argument to a Zod type:
+
+```ts
+// v1 — correct
+server.registerTool('greet', { inputSchema: { name: z.string() } }, handler);
+```
+
+Passing a full Zod object instead — `inputSchema: z.object({ name: z.string() })` — is not rejected: v1 iterates the shape keys, finds none it recognizes, and either emits an empty `properties` object in `tools/list` (the tool accepts no arguments at runtime) or crashes the listing depending on the Zod version. The registration call itself looks fine, so the failure surfaces far from the cause — usually when a client calls the tool with arguments that the empty schema then rejects.
+
+**Fix on v1:** unwrap the object — pass `z.object({...}).shape` or write the shape literal directly.
+
+**On v2 the rule is inverted:** `inputSchema` takes a **schema object** (`z.object({...})`, ArkType, Valibot via `@valibot/to-json-schema`), and the raw-shape form is deprecated. If you migrated to v2 and see the same empty-schema symptom in the opposite direction — you kept a raw shape where v2 expects a schema — wrap it: `inputSchema: z.object({ name: z.string() })`. See the [upgrade guide](./migration/upgrade-to-v2.md) and [Schema libraries](./advanced/schema-libraries.md).
+
 ## Recap
 
 - Every heading on this page is the exact message you searched for.
@@ -179,6 +194,7 @@ When a serverless host logs this on a `createMcpHandler` route while tool calls 
 - `TS2589` means two `zod` copies in the dependency tree.
 - The SDK raises `ERA_NEGOTIATION_FAILED` and `METHOD_NOT_SUPPORTED_BY_PROTOCOL_VERSION` locally — neither is a wire error.
 - Server SSE and the Authorization Server helpers live in `@modelcontextprotocol/server-legacy`.
+- An empty generated `inputSchema` means the wrong schema form for the major version — raw shape on v1, schema object on v2.
 
 <!-- maintainers: an entry on this page lives only as long as the surface that
 produces it. When an era, package, or supported Node.js version is removed,
