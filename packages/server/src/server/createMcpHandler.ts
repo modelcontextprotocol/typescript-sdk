@@ -519,10 +519,12 @@ async function classifyEntryRequest(
             try {
                 const read = await readRequestBody(request, maxRequestBodySize);
                 if (read.tooLarge) {
+                    cancelUnreadBody(forwardRequest);
                     return { step: 'body-too-large' };
                 }
                 bodyText = read.text;
             } catch {
+                cancelUnreadBody(forwardRequest);
                 return { step: 'unreadable-body' };
             }
             try {
@@ -547,6 +549,9 @@ async function classifyEntryRequest(
         ...standardHeadersOf(request),
         ...(body !== undefined && { body })
     });
+    if (forwardRequest !== request && outcome.kind !== 'legacy') {
+        cancelUnreadBody(forwardRequest);
+    }
     return { step: 'classified', outcome, body, parsedBody, forwardRequest };
 }
 
@@ -1001,7 +1006,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             return jsonRpcErrorResponse(415, -32_000, 'Unsupported Media Type: Content-Type must be application/json');
         }
 
-        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody, true, maxRequestBodySize);
+        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody, legacyHandler !== undefined, maxRequestBodySize);
 
         if (classified.step === 'unreadable-body') {
             return jsonRpcErrorResponse(400, -32_700, 'Parse error: the request body could not be read');
@@ -1049,7 +1054,11 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             throw new Error('This MCP handler has been closed');
         }
         try {
-            return await handle(request, requestOptions);
+            const response = await handle(request, requestOptions);
+            if (!response.ok) {
+                cancelUnreadBody(request);
+            }
+            return response;
         } catch (error) {
             reportError(toError(error));
             return internalServerErrorResponse(echoableRequestId(requestOptions?.parsedBody));
