@@ -85,7 +85,7 @@ client.use('tasks/get', async (request, call, next) => {
 
 It runs on every `tasks.get` and every `waitFor` poll, so it can see one result more than once: key what you record by `taskId`. The snapshot is validated after middleware, not before.
 
-Before 2026-07-28, a client with its own `tasks/get` handler or a `fallbackRequestHandler` wraps the `tasks/get` it receives instead, and not the one it sends.
+Before 2026-07-28, a client with its own `tasks/get` handler or a `fallbackRequestHandler` wraps the `tasks/get` it receives instead, and not the one it sends. With neither, a received `tasks/get` gets `-32601`. A 2025-11-25 task reaches middleware in its own shape, with no `result`.
 
 ## The raw methods
 

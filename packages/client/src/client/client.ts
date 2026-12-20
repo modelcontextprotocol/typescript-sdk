@@ -1632,7 +1632,8 @@ export class Client extends Protocol<ClientContext> {
      * holds the request options. A response-cache hit sends nothing and runs
      * no middleware. `initialize`, `server/discover` and `subscriptions/listen`
      * throw a `TypeError`. `tasks/get` is wrapped when sent, unless this client
-     * has a handler for it on a connection older than 2026-07-28.
+     * has a handler for it or a `fallbackRequestHandler` on a connection older
+     * than 2026-07-28.
      *
      * Experimental: may change in a minor release while the extensions SEPs settle.
      *
