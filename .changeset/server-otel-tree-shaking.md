@@ -2,4 +2,4 @@
 '@modelcontextprotocol/server': patch
 ---
 
-Load the built-in OpenTelemetry instrumentation only when it is enabled so default server bundles omit `@opentelemetry/api`.
+Load the built-in OpenTelemetry instrumentation on demand in Node.js so default Node.js server bundles omit `@opentelemetry/api`.

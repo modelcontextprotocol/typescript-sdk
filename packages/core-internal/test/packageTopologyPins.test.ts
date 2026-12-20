@@ -59,9 +59,11 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
         // './ext/events' — the server side of the Events extension (SEP-3415); './ext/events/node'
         // — its Node-only webhook sender (kept off './ext/events' so that stays runtime-neutral);
         // './ext/tasks' — the server side of the Tasks extension (SEP-2663).
+        // './opentelemetry' is the server's lazy runtime entry for Node.js instrumentation.
         exportKeys: [
             '.',
             './stdio',
+            './opentelemetry',
             './ext/skills',
             './ext/skills/node',
             './ext/events',

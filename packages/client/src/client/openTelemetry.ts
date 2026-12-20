@@ -1,5 +1,5 @@
 import type { ProtocolInstrumentation } from '@modelcontextprotocol/core-internal';
-import { openTelemetryInstrumentation } from '@modelcontextprotocol/core-internal';
+import { openTelemetryInstrumentation } from '@modelcontextprotocol/core-internal/shared/openTelemetry';
 
 let shared: ProtocolInstrumentation | undefined;
 

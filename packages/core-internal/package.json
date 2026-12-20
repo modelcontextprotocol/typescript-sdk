@@ -48,6 +48,10 @@
         "./validators/cfWorker": {
             "types": "./src/validators/cfWorkerProvider.ts",
             "import": "./src/validators/cfWorkerProvider.ts"
+        },
+        "./shared/openTelemetry": {
+            "types": "./src/shared/openTelemetry.ts",
+            "import": "./src/shared/openTelemetry.ts"
         }
     },
     "scripts": {

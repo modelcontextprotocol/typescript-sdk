@@ -67,11 +67,10 @@ import {
     SUPPORTED_MODERN_PROTOCOL_VERSIONS,
     withRequestStateValue
 } from '@modelcontextprotocol/core-internal';
-import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/server/_shims';
+import { DefaultJsonSchemaValidator, loadDefaultInstrumentation } from '@modelcontextprotocol/server/_shims';
 
 import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimOptions } from './legacyInputRequiredShim';
 import { legacyAdvertisedCapabilities } from './modernOnlyExtensions';
-import { loadDefaultInstrumentation } from './openTelemetryLoader';
 import { perRequestClassificationOf } from './perRequestTransport';
 
 /**

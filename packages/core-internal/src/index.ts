@@ -16,7 +16,6 @@ export * from './shared/logger';
 export * from './shared/mcpParamHeaders';
 export * from './shared/mediaType';
 export * from './shared/metadataUtils';
-export * from './shared/openTelemetry';
 export * from './shared/protocol';
 export * from './shared/protocolEras';
 export * from './shared/resultCacheHints';

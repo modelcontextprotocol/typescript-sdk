@@ -5,6 +5,7 @@
  */
 import { preloadSchemas } from '@modelcontextprotocol/core-internal';
 
+export { defaultInstrumentation as loadDefaultInstrumentation } from './server/openTelemetry';
 export { CfWorkerJsonSchemaValidator as DefaultJsonSchemaValidator } from '@modelcontextprotocol/core-internal/validators/cfWorker';
 
 // Platform asymmetry: isolate platforms like workerd evaluate module scope

@@ -54,6 +54,8 @@ server.registerTool('get-weather', { inputSchema: z.object({ city: z.string() })
 
 The context manager is what makes the MCP span active inside your handlers, so spans you start there nest under it.
 
+In Node.js, the server loads its instrumentation from the installed `@modelcontextprotocol/server` package when you enable it. If you deploy a bundled Node.js server with `openTelemetry: true`, include that package in the runtime dependencies.
+
 ## See the spans
 
 Make a call inside a span of your own, here an agent run.

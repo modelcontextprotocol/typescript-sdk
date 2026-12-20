@@ -25,6 +25,7 @@ export default defineConfig({
     target: 'esnext',
     platform: 'node',
     shims: true,
+    define: { __MCP_SERVER_DIST__: 'true' },
     dts: {
         resolver: 'tsc',
         resolve: ['ajv', 'ajv-formats', 'json-schema-typed'],
@@ -40,7 +41,8 @@ export default defineConfig({
                 '@modelcontextprotocol/core-internal/ext/skills': ['../core-internal/src/ext/skills/index.ts'],
                 '@modelcontextprotocol/core-internal/ext/events': ['../core-internal/src/ext/events/index.ts'],
                 '@modelcontextprotocol/core-internal/validators/ajv': ['../core-internal/src/validators/ajvProvider.ts'],
-                '@modelcontextprotocol/core-internal/validators/cfWorker': ['../core-internal/src/validators/cfWorkerProvider.ts']
+                '@modelcontextprotocol/core-internal/validators/cfWorker': ['../core-internal/src/validators/cfWorkerProvider.ts'],
+                '@modelcontextprotocol/core-internal/shared/openTelemetry': ['../core-internal/src/shared/openTelemetry.ts']
             }
         }
     },

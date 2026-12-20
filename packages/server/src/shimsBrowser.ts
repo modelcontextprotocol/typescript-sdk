@@ -7,6 +7,7 @@
  * `preloadSchemas()` call: in a browser, module evaluation is page load —
  * boot latency — so schema construction stays lazy, exactly like Node.
  */
+export { defaultInstrumentation as loadDefaultInstrumentation } from './server/openTelemetry';
 export { CfWorkerJsonSchemaValidator as DefaultJsonSchemaValidator } from '@modelcontextprotocol/core-internal/validators/cfWorker';
 
 /**
