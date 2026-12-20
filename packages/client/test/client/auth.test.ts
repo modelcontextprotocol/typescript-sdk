@@ -263,6 +263,19 @@ describe('OAuth Authorization', () => {
             });
         });
 
+        it('accepts parameters separated by spaces only', () => {
+            const resourceUrl = 'https://resource.example.com/.well-known/oauth-protected-resource';
+            const response = new Response(null, {
+                status: 401,
+                headers: { 'WWW-Authenticate': `Bearer resource_metadata="${resourceUrl}" scope="mcp:custom"` }
+            });
+
+            expect(extractWWWAuthenticateParams(response)).toEqual({
+                resourceMetadataUrl: new URL(resourceUrl),
+                scope: 'mcp:custom'
+            });
+        });
+
         it('skips token68 credentials of another scheme', () => {
             const response = new Response(null, {
                 status: 401,

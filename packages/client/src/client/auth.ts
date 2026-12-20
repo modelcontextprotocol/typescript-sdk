@@ -1719,6 +1719,9 @@ function parseWWWAuthenticateChallenges(header: string): WWWAuthenticateChalleng
             const value = readValue();
             if (!challenge.params.has(name)) challenge.params.set(name, value);
             skipWhitespace();
+            // Some servers separate parameters with spaces only (`resource_metadata="…" scope="…"`);
+            // the previous parser accepted that, so keep reading the same challenge.
+            if (header[i] !== ',' && atAuthParam()) continue;
             if (header[i] !== ',') skipToComma();
             while (header[i] === ',' || isWhitespace(header[i])) i++;
             if (i >= header.length || !atAuthParam()) break; // next challenge, or the end
