@@ -1588,12 +1588,29 @@ export function extractWWWAuthenticateParams(res: Response): {
         return {};
     }
 
-    const [type, scheme] = authenticateHeader.split(' ');
-    if (!type || !RECOGNIZED_CHALLENGE_SCHEMES.has(type.toLowerCase()) || !scheme) {
+    // A response can carry several challenges (`Basic realm="api", Bearer resource_metadata="…"`,
+    // or two `WWW-Authenticate` lines, which `Headers.get` joins with ", "). Read parameters only
+    // from the Bearer/DPoP challenges, first one wins, so another scheme's parameters and text
+    // inside a quoted value (an `error_description` that mentions `scope=`) are never mistaken
+    // for this challenge's own parameters.
+    const challenges = parseWWWAuthenticateChallenges(authenticateHeader).filter(challenge =>
+        RECOGNIZED_CHALLENGE_SCHEMES.has(challenge.scheme)
+    );
+    if (challenges.length === 0) {
         return {};
     }
 
-    const resourceMetadataMatch = extractFieldFromWwwAuth(res, 'resource_metadata') || undefined;
+    const param = (name: string): string | undefined => {
+        for (const challenge of challenges) {
+            const value = challenge.params.get(name);
+            if (value) {
+                return value;
+            }
+        }
+        return undefined;
+    };
+
+    const resourceMetadataMatch = param('resource_metadata');
 
     let resourceMetadataUrl: URL | undefined;
     if (resourceMetadataMatch) {
@@ -1604,43 +1621,111 @@ export function extractWWWAuthenticateParams(res: Response): {
         }
     }
 
-    const scope = extractFieldFromWwwAuth(res, 'scope') || undefined;
-    const error = extractFieldFromWwwAuth(res, 'error') || undefined;
-    const errorDescription = extractFieldFromWwwAuth(res, 'error_description') || undefined;
-
     return {
         resourceMetadataUrl,
-        scope,
-        error,
-        errorDescription
+        scope: param('scope'),
+        error: param('error'),
+        errorDescription: param('error_description')
     };
 }
 
+/** A challenge parsed from a `WWW-Authenticate` header: lower-cased scheme and auth-params. */
+interface WWWAuthenticateChallenge {
+    scheme: string;
+    /** Auth-params by lower-cased name; the first occurrence of a name wins. */
+    params: Map<string, string>;
+}
+
+const isTokenChar = (char: string | undefined): boolean => char !== undefined && /[!#$%&'*+\-.^_`|~0-9A-Za-z]/.test(char);
+const isToken68Char = (char: string | undefined): boolean => char !== undefined && /[-._~+/0-9A-Za-z]/.test(char);
+const isWhitespace = (char: string | undefined): boolean => char === ' ' || char === '\t';
+
 /**
- * Extracts a specific field's value from the `WWW-Authenticate` header string.
- *
- * @param response The HTTP response object containing the headers.
- * @param fieldName The name of the field to extract (e.g., `"realm"`, `"nonce"`).
- * @returns The field value
+ * Splits a `WWW-Authenticate` value into its challenges (RFC 9110 §11.6.1):
+ * `challenge = auth-scheme [ 1*SP ( token68 / #auth-param ) ]`, challenges separated by
+ * commas, `auth-param = token BWS "=" BWS ( token / quoted-string )`. Parameter names
+ * are case-insensitive, and quoted-string values may contain commas and `\"` escapes.
+ * Malformed input is skipped up to the next comma rather than thrown on.
  */
-function extractFieldFromWwwAuth(response: Response, fieldName: string): string | null {
-    const wwwAuthHeader = response.headers.get('WWW-Authenticate');
-    if (!wwwAuthHeader) {
-        return null;
-    }
+function parseWWWAuthenticateChallenges(header: string): WWWAuthenticateChallenge[] {
+    const challenges: WWWAuthenticateChallenge[] = [];
+    let i = 0;
 
-    const pattern = new RegExp(String.raw`${fieldName}=(?:"([^"]+)"|([^\s,]+))`);
-    const match = wwwAuthHeader.match(pattern);
+    const skipWhitespace = () => {
+        while (isWhitespace(header[i])) i++;
+    };
+    const skipToComma = () => {
+        while (i < header.length && header[i] !== ',') i++;
+    };
+    const readToken = (): string => {
+        const start = i;
+        while (isTokenChar(header[i])) i++;
+        return header.slice(start, i);
+    };
+    // True when an auth-param (`token BWS "="` followed by a value) starts at `i`, as opposed
+    // to the next challenge's scheme or a token68 that ends in "=" padding.
+    const atAuthParam = (): boolean => {
+        let j = i;
+        while (isTokenChar(header[j])) j++;
+        if (j === i) return false;
+        while (isWhitespace(header[j])) j++;
+        if (header[j] !== '=') return false;
+        j++;
+        while (isWhitespace(header[j])) j++;
+        return j < header.length && header[j] !== '=' && header[j] !== ',';
+    };
+    const readValue = (): string => {
+        if (header[i] !== '"') {
+            return readToken();
+        }
+        i++;
+        let value = '';
+        while (i < header.length && header[i] !== '"') {
+            if (header[i] === '\\' && i + 1 < header.length) i++;
+            value += header[i];
+            i++;
+        }
+        i++; // closing quote
+        return value;
+    };
 
-    if (match) {
-        // Pattern matches: field_name="value" or field_name=value (unquoted)
-        const result = match[1] || match[2];
-        if (result) {
-            return result;
+    while (i < header.length) {
+        while (header[i] === ',' || isWhitespace(header[i])) i++;
+        if (i >= header.length) break;
+
+        const scheme = readToken();
+        if (!scheme) {
+            skipToComma();
+            continue;
+        }
+        const challenge: WWWAuthenticateChallenge = { scheme: scheme.toLowerCase(), params: new Map() };
+        challenges.push(challenge);
+        skipWhitespace();
+
+        if (!atAuthParam()) {
+            // token68 credentials (or nothing) follow the scheme.
+            while (isToken68Char(header[i])) i++;
+            while (header[i] === '=') i++;
+            skipWhitespace();
+            if (header[i] !== ',') skipToComma();
+            continue;
+        }
+
+        for (;;) {
+            const name = readToken().toLowerCase();
+            skipWhitespace();
+            i++; // "="
+            skipWhitespace();
+            const value = readValue();
+            if (!challenge.params.has(name)) challenge.params.set(name, value);
+            skipWhitespace();
+            if (header[i] !== ',') skipToComma();
+            while (header[i] === ',' || isWhitespace(header[i])) i++;
+            if (i >= header.length || !atAuthParam()) break; // next challenge, or the end
         }
     }
 
-    return null;
+    return challenges;
 }
 
 /**
