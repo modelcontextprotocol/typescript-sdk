@@ -84,7 +84,7 @@ export interface ClientExtensionContext {
      * `tools/call`. Runs outside middleware the application adds, and inside
      * middleware from extensions earlier in `extensions`. See `Client.use`.
      */
-    use<M extends ClientOutgoingMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
+    use<M extends ClientOutgoingMethod | 'tasks/get', F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
         method: M,
         middleware: F
     ): void;

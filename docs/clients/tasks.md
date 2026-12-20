@@ -71,6 +71,22 @@ switch (done.status) {
 
 Aborting the signal stops polling and nothing else. Cancelling the task is a separate, cooperative call: `await tasks.cancel(taskId)` resolves on acknowledgement, and the task may still settle `completed` or `failed`.
 
+## See results in middleware
+
+When a tool answers with a task, `tools/call` [middleware](../advanced/extensions.md#wrap-the-requests-a-client-sends) sees only the task handle. To read or change the result, wrap `tasks/get` with `client.use` or an extension's `ctx.use`:
+
+```ts
+client.use('tasks/get', async (request, call, next) => {
+    const task = await next(request, call);
+    if (task.status === 'completed') results.set(task.taskId, task.result);
+    return task;
+});
+```
+
+It runs on every `tasks.get` and every `waitFor` poll, so it can see one result more than once: key what you record by `taskId`. The snapshot is validated after middleware, not before.
+
+Before 2026-07-28, a client with its own `tasks/get` handler or a `fallbackRequestHandler` wraps the `tasks/get` it receives instead, and not the one it sends.
+
 ## The raw methods
 
 | Method                                 | Wire           | Returns                                                               |

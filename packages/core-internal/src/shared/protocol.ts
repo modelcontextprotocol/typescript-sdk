@@ -1,3 +1,5 @@
+import type { DetailedTask, GetTaskParams } from '@modelcontextprotocol/core/ext/tasks';
+
 import { SdkError, SdkErrorCode } from '../errors/sdkErrors';
 import type {
     AuthInfo,
@@ -266,11 +268,13 @@ export type RequestMiddleware<ContextT> = (
  *
  * @experimental
  */
-export type OutgoingRequestMiddleware<M extends RequestMethod> = (
-    request: RequestTypeMap[M],
+export type OutgoingRequestMiddleware<M extends RequestMethod | 'tasks/get'> = (
+    request: OutgoingRequests[M],
     call: RequestOptions,
-    next: (request: RequestTypeMap[M], call: RequestOptions) => Promise<ResultTypeMap[M]>
-) => ResultTypeMap[M] | Promise<ResultTypeMap[M]>;
+    next: (request: OutgoingRequests[M], call: RequestOptions) => Promise<OutgoingResults[M]>
+) => OutgoingResults[M] | Promise<OutgoingResults[M]>;
+type OutgoingRequests = RequestTypeMap & { 'tasks/get': { method: 'tasks/get'; params: GetTaskParams } };
+type OutgoingResults = ResultTypeMap & { 'tasks/get': DetailedTask };
 
 // Keys the option that derives headers from the params as middleware left them; package-internal.
 export const PARAM_HEADERS = Symbol('paramHeaders');
@@ -1533,7 +1537,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         let send: Send = async ({ params }, call) => {
             // The client may have reconnected while middleware waited.
             const current = this._resolveOutboundCodec(method);
-            this._assertOutboundRequestInEra(current, method);
+            if (!isExtensionReusedRequestMethod(method)) this._assertOutboundRequestInEra(current, method);
             if (!this._transport) throw new Error('Not connected');
             if (current !== codec && !explicitSchema) resultSchema = (codecResultValidator(current, method) ?? resultSchema) as T;
             codec = current;
@@ -2221,13 +2225,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
     protected assertMiddlewareMethod(_method: string): void {}
 
     // Whether middleware on `method` wraps the request this side receives or the one it sends.
-    protected _middlewareDirection(_method: string): 'incoming' | 'outgoing' {
+    protected _middlewareDirection(_method: string, _served: boolean): 'incoming' | 'outgoing' {
         return 'incoming';
     }
 
     /** The middleware for `method`, outermost first: extension middleware (`ctx.use`), then `use()`. */
     private _middlewareFor(method: string, direction: 'incoming' | 'outgoing'): RequestMiddleware<ContextT>[] {
-        if (this._middlewareDirection(method) !== direction) return [];
+        const served = this._requestHandlers.has(method) || this.fallbackRequestHandler !== undefined;
+        if (this._middlewareDirection(method, served) !== direction) return [];
         return [...this._extensionMiddleware, ...this._requestMiddleware]
             .filter(entry => entry.method === method)
             .map(entry => entry.middleware);

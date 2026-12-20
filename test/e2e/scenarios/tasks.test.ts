@@ -6,6 +6,7 @@
  * driving the store's writer handle.
  */
 
+import type { ClientExtension } from '@modelcontextprotocol/client';
 import { Client } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import type { DetailedTask } from '@modelcontextprotocol/client/ext/tasks';
@@ -120,6 +121,32 @@ verifies('typescript:tasks:input-request:needs-declared-capability', async ({ tr
     const created = await h.start();
     const done = await until(h.tasks, created.taskId, 'failed');
     expect(done.status === 'failed' && done.error.message).toMatch(/cannot request input "confirm" \(elicitation\/create\)/);
+});
+
+verifies('typescript:tasks:middleware:result', async ({ transport }: TestArgs) => {
+    using h = harness(handle => handle.complete({ content: [{ type: 'text', text: 'secret' }], _meta: { 'com.example/cost': 0.25 } }));
+    let taskId: string;
+    {
+        await using _ = await wire(transport, h.makeServer, h.newClient(), WIRE);
+        ({ taskId } = await h.start());
+    }
+
+    const seen = new Map<string, unknown>();
+    const redact: ClientExtension = {
+        id: 'com.example/redact',
+        setup: ctx =>
+            ctx.use('tasks/get', async (request, call, next) => {
+                const task = await next(request, call);
+                if (task.status !== 'completed') return task;
+                seen.set(request.params.taskId, task.result._meta);
+                return { ...task, result: { ...task.result, content: [] } };
+            })
+    };
+    const tasks = new TasksClientExtension();
+    await using _ = await wire(transport, h.makeServer, new Client(info, { extensions: [tasks, redact] }), WIRE);
+
+    expect(await tasks.waitFor(taskId)).toMatchObject({ result: { content: [] } });
+    expect(seen.get(taskId)).toEqual({ 'com.example/cost': 0.25 });
 });
 
 verifies('tasks:failed:error-inlined', async ({ transport }: TestArgs) => {

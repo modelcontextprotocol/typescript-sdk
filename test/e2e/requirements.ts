@@ -48,6 +48,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         addedInSpecVersion: '2026-07-28',
         note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
     },
+    'typescript:tasks:middleware:result': {
+        source: 'sdk',
+        behavior: "Client middleware on tasks/get can read and change a task's result, including on a client that did not start the task.",
+        transports: ['entryModern'],
+        addedInSpecVersion: '2026-07-28',
+        note: 'The extension is served on 2026-07-28 requests only; entryModern is the modern-era arm.'
+    },
     'tasks:failed:error-inlined': {
         source: TASKS_SPEC,
         behavior: 'A failed task reports status failed with its error inline on tasks/get.',

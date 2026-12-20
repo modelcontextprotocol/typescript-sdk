@@ -1631,14 +1631,15 @@ export class Client extends Protocol<ClientContext> {
      * what the middleware returns goes to the caller. `call`
      * holds the request options. A response-cache hit sends nothing and runs
      * no middleware. `initialize`, `server/discover` and `subscriptions/listen`
-     * throw a `TypeError`.
+     * throw a `TypeError`. `tasks/get` is wrapped when sent, unless this client
+     * has a handler for it on a connection older than 2026-07-28.
      *
      * Experimental: may change in a minor release while the extensions SEPs settle.
      *
      * @returns A function that removes the middleware.
      * @experimental
      */
-    override use<M extends ClientOutgoingMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
+    override use<M extends ClientOutgoingMethod | 'tasks/get', F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
         method: M,
         middleware: F
     ): () => void;
@@ -1656,7 +1657,9 @@ export class Client extends Protocol<ClientContext> {
         return remove;
     }
 
-    protected override _middlewareDirection(method: string): 'incoming' | 'outgoing' {
+    protected override _middlewareDirection(method: string, served: boolean): 'incoming' | 'outgoing' {
+        // Before 2026-07-28 a client could serve `tasks/get` too; the era alone would let the server pick the direction.
+        if (method === 'tasks/get' && (!served || this.getProtocolEra() === 'modern')) return 'outgoing';
         return isClientOutgoingMethod(method) ? 'outgoing' : 'incoming';
     }
 
