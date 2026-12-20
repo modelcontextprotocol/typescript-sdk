@@ -33,7 +33,7 @@ describe('tree shaking (built dist, bundled with esbuild)', () => {
             import { McpServer } from '@modelcontextprotocol/server';
             export const server = new McpServer({ name: 'demo', version: '1.0.0' });
         `);
-        const bundle = result.outputFiles[0]!.text;
+        const bundle = result.outputFiles![0]!.text;
 
         expect(bundle).not.toMatch(/@opentelemetry\/api|openTelemetryInstrumentation/);
         const openTelemetryBytes = Object.values(result.metafile!.outputs)
