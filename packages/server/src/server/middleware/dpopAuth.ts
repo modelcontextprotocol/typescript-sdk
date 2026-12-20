@@ -10,7 +10,7 @@
 import type { AuthInfo } from '@modelcontextprotocol/core-internal';
 import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/core-internal';
 
-import { buildWwwAuthenticateHeader } from './authChallenge';
+import { buildWwwAuthenticateHeader, errorResponse } from './authChallenge';
 import type { VerifyBearerTokenOptions } from './bearerAuth';
 import { assertExpectedResource } from './bearerAuth';
 import type { DpopNonceState } from './dpop';
@@ -172,7 +172,7 @@ export function dpopAuthChallengeResponse(
 
     if (!(error instanceof OAuthError)) {
         const serverError = new OAuthError(OAuthErrorCode.ServerError, 'Internal Server Error');
-        return Response.json(serverError.toResponseObject(), { status: 500 });
+        return errorResponse(serverError, { status: 500 });
     }
 
     const challenge = (): string =>
@@ -181,21 +181,21 @@ export function dpopAuthChallengeResponse(
     switch (error.code) {
         case OAuthErrorCode.InvalidToken:
         case OAuthErrorCode.InvalidDpopProof: {
-            return Response.json(error.toResponseObject(), { status: 401, headers: { 'WWW-Authenticate': challenge() } });
+            return errorResponse(error, { status: 401, headers: { 'WWW-Authenticate': challenge() } });
         }
         case OAuthErrorCode.UseDpopNonce: {
             const headers: Record<string, string> = { 'WWW-Authenticate': challenge() };
             if (nonce) headers['DPoP-Nonce'] = nonce.issue();
-            return Response.json(error.toResponseObject(), { status: 401, headers });
+            return errorResponse(error, { status: 401, headers });
         }
         case OAuthErrorCode.InsufficientScope: {
-            return Response.json(error.toResponseObject(), { status: 403, headers: { 'WWW-Authenticate': challenge() } });
+            return errorResponse(error, { status: 403, headers: { 'WWW-Authenticate': challenge() } });
         }
         case OAuthErrorCode.ServerError: {
-            return Response.json(error.toResponseObject(), { status: 500 });
+            return errorResponse(error, { status: 500 });
         }
         default: {
-            return Response.json(error.toResponseObject(), { status: 400 });
+            return errorResponse(error, { status: 400 });
         }
     }
 }

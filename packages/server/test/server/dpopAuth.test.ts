@@ -525,3 +525,25 @@ describe('requireDpopAuth (web-standard)', () => {
         expect(() => requireDpopAuth(undefined as never)).toThrow(TypeError);
     });
 });
+
+describe('with a replaced global Response', () => {
+    it.each([
+        [new OAuthError(OAuthErrorCode.InvalidToken, 'x'), 401],
+        [new OAuthError(OAuthErrorCode.InvalidDpopProof, 'x'), 401],
+        [new OAuthError(OAuthErrorCode.UseDpopNonce, 'x'), 401],
+        [new OAuthError(OAuthErrorCode.InsufficientScope, 'x'), 403],
+        [new OAuthError(OAuthErrorCode.ServerError, 'x'), 500],
+        [new OAuthError(OAuthErrorCode.InvalidRequest, 'x'), 400],
+        [new Error('x'), 500]
+    ])('builds the response with the current constructor (%#)', (error, status) => {
+        vi.stubGlobal('Response', class extends Response {});
+        try {
+            const response = dpopAuthChallengeResponse(error, { nonce: { issue: () => 'n', verify: () => true } });
+            expect(response).toBeInstanceOf(Response);
+            expect(response.status).toBe(status);
+            expect(response.headers.get('content-type')).toBe('application/json');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+});

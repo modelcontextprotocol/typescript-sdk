@@ -1,7 +1,7 @@
 import type { AuthInfo } from '@modelcontextprotocol/core-internal';
 import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/core-internal';
 
-import { buildWwwAuthenticateHeader as buildChallengeHeader } from './authChallenge';
+import { buildWwwAuthenticateHeader as buildChallengeHeader, errorResponse } from './authChallenge';
 
 /**
  * Minimal token-verifier interface for MCP servers acting as an OAuth 2.0
@@ -193,13 +193,6 @@ export async function verifyBearerToken(
     }
 
     return authInfo;
-}
-
-// Response.json() can ignore a replaced global Response.
-function errorResponse(error: OAuthError, { status, headers }: { status: number; headers?: Record<string, string> }): Response {
-    const body = JSON.stringify(error.toResponseObject());
-    // @hono/node-server 1.x loses later header edits unless it is given a Headers object.
-    return new Response(body, { status, headers: new Headers({ 'Content-Type': 'application/json', ...headers }) });
 }
 
 /**

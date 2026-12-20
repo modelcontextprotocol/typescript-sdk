@@ -4,6 +4,15 @@
  * exports its own scheme-specific wrapper around {@linkcode buildWwwAuthenticateHeader}.
  */
 
+import type { OAuthError } from '@modelcontextprotocol/core-internal';
+
+// Response.json() can ignore a replaced global Response.
+export function errorResponse(error: OAuthError, { status, headers }: { status: number; headers?: Record<string, string> }): Response {
+    const body = JSON.stringify(error.toResponseObject());
+    // @hono/node-server 1.x loses later header edits unless it is given a Headers object.
+    return new Response(body, { status, headers: new Headers({ 'Content-Type': 'application/json', ...headers }) });
+}
+
 /**
  * HTTP quoted-string encoding per RFC 7235: escape backslash and double quote, and replace
  * characters a header cannot carry (controls, anything beyond printable ASCII) so a
