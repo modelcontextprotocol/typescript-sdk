@@ -240,8 +240,8 @@ export interface EventHandle {
 export interface EmitOnlyEventHandle<P> extends EventHandle {
     /**
      * Publishes one event to every subscription whose `match` accepts it (every subscription without `match`),
-     * shaped per subscription by `transform`. Route an event meant for one subscriber with `match`, on the
-     * subscription's arguments or `ctx.principal`.
+     * shaped per subscription by `transform`. Route an event meant for one subscriber with `match`, on
+     * `ctx.principal`: any caller can pass any arguments.
      */
     emit(input: EventInput<P>): Promise<void>;
 }
