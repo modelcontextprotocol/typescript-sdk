@@ -37,11 +37,12 @@ import type { WebhookDeps } from './webhookSubscriptions';
 import { assertDelivery, grantMs, isExpired, notFound, ROTATION_GRACE_MS, subscriptionIdOf } from './webhookSubscriptions';
 
 const PREFIX = 'webhook/';
-// The subscriptions one call works on at once.
+// The subscriptions one call works on at once, and the most once slow ones are counted too.
 const CONCURRENCY = 16;
+const MAX_CONCURRENCY = 64;
 // Work slower than this stops holding up the subscriptions, or the POSTs, behind it.
 const SLOW_MS = 2000;
-// After this long on one subscription, a run leaves the rest to its next job.
+// This long after its first read of a subscription, a run leaves the rest to its next job.
 const RUN_BUDGET_MS = 15_000;
 // How many records a subscribe over the quota reads, to drop the expired ones.
 const REAP_SAMPLE = 32;
@@ -94,6 +95,18 @@ function rotated(keys: string[]): string[] {
     return [...keys.slice(start), ...keys.slice(0, start)];
 }
 
+// One key of each principal in turn, so one principal's slow subscriptions do not all go first.
+function interleaved(keys: string[]): string[] {
+    const taken = new Map<string, number>();
+    const rounds: string[][] = [];
+    for (const key of keys) {
+        const round = taken.get(ownerOf(key)) ?? 0;
+        taken.set(ownerOf(key), round + 1);
+        (rounds[round] ??= []).push(key);
+    }
+    return rounds.flat();
+}
+
 async function untilSlow(work: Promise<unknown>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([work, new Promise(resolve => (timer = setTimeout(resolve, SLOW_MS)))]);
@@ -112,17 +125,20 @@ function isStopped(sub: Subscription): boolean {
 // Runs every key, then throws what failed.
 async function each(keys: string[], task: (key: string) => Promise<unknown>): Promise<void> {
     const errors: unknown[] = [];
-    const started: Promise<unknown>[] = [];
-    const queue = rotated(keys).values();
+    const running = new Set<Promise<unknown>>();
+    const queue = interleaved(rotated(keys)).values();
     const work = async (): Promise<void> => {
         for (const key of queue) {
-            const running = task(key).catch((error: unknown) => errors.push(error));
-            started.push(running);
-            await untilSlow(running);
+            while (running.size >= MAX_CONCURRENCY) await Promise.race(running);
+            const run: Promise<unknown> = task(key)
+                .catch((error: unknown) => errors.push(error))
+                .finally(() => running.delete(run));
+            running.add(run);
+            await untilSlow(run);
         }
     };
     await Promise.all(Array.from({ length: CONCURRENCY }, work));
-    await Promise.all(started);
+    await Promise.all(running);
     if (errors.length > 1)
         throw new AggregateError(errors, `${errors.length} webhook subscriptions failed, the first with ${String(errors[0])}`);
     if (errors.length > 0) throw errors[0];
@@ -299,7 +315,7 @@ export class StoredWebhooks implements SubscriptionSource {
                 // The answer tells of this page's truncation.
                 current.outbox.skipping = true;
                 current.gapCursor = gapCursor;
-                admit(current.outbox, start, pagesOn(start, from), abandoned);
+                admit(current.outbox, entry.kind, start, pagesOn(start, from), abandoned);
                 return true;
             });
             if (started)
@@ -380,8 +396,8 @@ export class StoredWebhooks implements SubscriptionSource {
     // Reads, claims, POSTs and settles until nothing of the subscription is due, then schedules its next job.
     async #run(key: string, jobAt?: number): Promise<void> {
         const { registry, retryDelaysMs } = this.#deps;
-        const deadline = Date.now() + RUN_BUDGET_MS;
         const sending = new Set<Sending>();
+        let deadline: number | undefined;
         let unread = true;
         let readable = true;
         let sent = false;
@@ -413,6 +429,7 @@ export class StoredWebhooks implements SubscriptionSource {
                 if (!readable) continue;
                 if (!room) page = undefined;
             }
+            deadline ??= Date.now() + RUN_BUDGET_MS;
             const inTime = Date.now() < deadline;
             const step = await this.#change(
                 key,
@@ -421,7 +438,7 @@ export class StoredWebhooks implements SubscriptionSource {
                     const { outbox } = current;
                     // Another run added a page meanwhile.
                     const stale = page !== undefined && outbox.pages !== sub.outbox.pages;
-                    if (page !== undefined && !stale) admit(outbox, page, pagesOn(page, from), abandoned);
+                    if (page !== undefined && !stale) admit(outbox, entry!.kind, page, pagesOn(page, from), abandoned);
                     else if (reads && unread && !stale) outbox.more = true;
                     return { current, stale, attempts: inTime || !sent ? claim(outbox, retryDelaysMs, abandoned) : [] };
                 },

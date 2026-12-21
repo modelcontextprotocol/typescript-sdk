@@ -29,6 +29,7 @@ import { PollSource, toOccurrence } from './poll';
 import { StreamSet } from './push';
 import type { AnyEventDefinition, RegisteredEvent } from './registry';
 import { changedSchema, deliveryModes, EventRegistry } from './registry';
+import { masked } from './storage';
 import { InMemoryWebhookSubscriptionStore } from './store';
 import { StoredLog } from './storedLog';
 import { StoredWebhooks } from './storedWebhooks';
@@ -261,7 +262,8 @@ export class EventsExtension implements ServerExtension {
             principalSubscriptionCount: principal =>
                 this.#poll.countOf(principal) + this.#push.countOf(principal) + (this.#webhooks?.countOf(principal) ?? 0)
         });
-        const { storage, schedule } = options;
+        const { schedule } = options;
+        const storage = options.storage === undefined ? undefined : masked(options.storage, error => this.#report(error));
         this.#log = storage === undefined ? undefined : new StoredLog(storage, error => this.#report(error));
         this.#poll = new PollSource({
             log: this.#log,

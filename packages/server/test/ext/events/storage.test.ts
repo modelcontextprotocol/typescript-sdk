@@ -573,14 +573,72 @@ describe('storage', () => {
         expect(host.sent).toEqual(['e1', 'e1']);
     });
 
-    it('serves logged events only as the current payloadSchema parses them', async () => {
+    it.each([
+        [
+            'transforms',
+            z
+                .string()
+                .transform(text => text.toUpperCase())
+                .pipe(z.string())
+                .describe('new')
+        ],
+        [
+            'throws',
+            z
+                .string()
+                .refine(text => new URL(text))
+                .describe('new')
+        ]
+    ])('replays events as emitted after a deploy whose payloadSchema %s', async (_what, text) => {
         const { cursor } = await host.poll(null);
-        await host.produce(['e1'], 'private');
-        host.deployed = { payloadSchema: z.object({ to: z.string() }) };
-        const { events } = resultOf(await host.rpc('poll', { cursor }));
-        expect((events as EventOccurrence[]).map(event => event.data)).toEqual([{ to: 'alice' }]);
-        host.deployed = { payloadSchema: z.object({ count: z.number() }) };
-        expect(await host.poll(cursor)).toMatchObject({ ids: [], truncated: true });
+        await host.produce(['e1'], 'hello');
+        host.deployed = { payloadSchema: payloadSchema.extend({ text }) };
+        expect(resultOf(await host.rpc('poll', { cursor }))).toMatchObject({ events: [{ data: { text: 'hello' } }], truncated: false });
+    });
+
+    it('bounds the slow checks a sweep runs at once, and gives each principal a turn', async () => {
+        host = new Host('check');
+        await host.subscribe();
+        for (const n of range(100)) await host.subscribe({ arguments: { n } }, 'bob');
+        let hung = 0;
+        host.onCheck.mockImplementation(who => (who === 'bob' ? new Promise(() => (hung += 1)) : undefined));
+        await host.produce(['e1']);
+        vi.useRealTimers().useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const sweep = host.deliver().catch(String);
+        await vi.waitFor(() => expect(host.sent).toEqual(['e1']));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(hung).toBe(64);
+        await vi.advanceTimersByTimeAsync(180_000);
+        await sweep;
+        expect(hung).toBe(100);
+    });
+
+    it('tells of a loss that follows the gap a subscribe answered with', async () => {
+        for (const eventId of range(150)) await host.instance().emit({ eventId, data: { to: 'bob', text: '' } });
+        await host.subscribe({ cursor: 'stale' });
+        await host.produce(['lost', 'kept']);
+        const read = host.storage.read.bind(host.storage);
+        host.storage.read = (log, after, limit) => read(log, Math.max(after, 151), limit);
+        await host.deliver();
+        expect(host.sent).toEqual(['gap', 'kept']);
+    });
+
+    it('sends the whole page of a slow check in one run', async () => {
+        host = new Host('check');
+        await host.subscribe();
+        host.onCheck.mockImplementation(() => void advance(16_000));
+        await host.produce(range(50));
+        await host.deliver();
+        expect(host.posts).toHaveLength(50);
+    });
+
+    it.each(['subscribe', 'poll'])('gives a storage error to onerror, not to the client of %s', async method => {
+        const onerror = vi.fn();
+        const error = new Error('query failed with private parameters');
+        host = new Host('emitOnly', { onerror });
+        host.storage.swap = () => Promise.reject(error);
+        expect(errorOf(await host.rpc(method))).toEqual({ code: -32_603, message: 'Events storage failed' });
+        expect(onerror).toHaveBeenCalledWith(error);
     });
 
     it.each([

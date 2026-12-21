@@ -1,5 +1,4 @@
 import type { EventOccurrence } from '@modelcontextprotocol/core/ext/events';
-import { canonicalJson } from '@modelcontextprotocol/core-internal/ext/events';
 
 import { DEFAULT_MAX_EVENTS, selectEvent } from './poll';
 import type { Batch } from './push';
@@ -11,8 +10,6 @@ const CURSOR = /^s([0-9a-f]{8})\.(0|[1-9]\d{0,14})$/;
 
 interface Logged {
     readonly at: number;
-    // The hash of the payload schema it was emitted under.
-    readonly schema: string;
     readonly occurrence: EventOccurrence;
 }
 
@@ -29,7 +26,7 @@ export class StoredLog {
     async append(entry: RegisteredEvent, occurrence: EventOccurrence): Promise<void> {
         // One upstream event may be emitted once per recipient, so its id alone does not make a repeat.
         const id = await sha256(JSON.stringify([occurrence.eventId, occurrence.data, occurrence._meta]));
-        const logged: Logged = { at: Date.now(), schema: await sha256(canonicalJson(entry.payloadJson)), occurrence };
+        const logged: Logged = { at: Date.now(), occurrence };
         await this.#storage.append(entry.name, id, JSON.stringify(logged));
     }
 
@@ -70,16 +67,11 @@ export class StoredLog {
             position = page.head;
         }
         const events: EventOccurrence[] = [];
-        const schema = last === undefined ? undefined : await sha256(canonicalJson(entry.payloadJson));
         let start: number | undefined;
         for (const { seq, value } of page.entries) {
             if (events.length >= (ctx.maxEvents ?? DEFAULT_MAX_EVENTS)) break;
             const logged = JSON.parse(value) as Logged;
-            let occurrence = logged.at < floor ? undefined : logged.occurrence;
-            if (occurrence !== undefined && logged.schema !== schema) {
-                const payload = await entry.parsePayload(occurrence.data);
-                occurrence = payload.ok ? { ...occurrence, data: payload.data } : undefined;
-            }
+            const occurrence = logged.at < floor ? undefined : logged.occurrence;
             if (seq !== position + 1 || occurrence === undefined) truncated = true;
             position = seq;
             const selected = occurrence && selectEvent(entry, ctx, args, { occurrence }, this.#report);

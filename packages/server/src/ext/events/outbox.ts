@@ -2,6 +2,7 @@ import type { DeliveryStatus, EventOccurrence, WebhookControlBody } from '@model
 import { generateWebhookId } from '@modelcontextprotocol/core-internal/ext/events';
 
 import type { Batch } from './push';
+import type { RegisteredEvent } from './registry';
 import type { WebhookSendOutcome } from './types';
 import { byteLength, isRetryable, isSuccess, MAX_BODY_BYTES, MAX_IN_FLIGHT_PER_SUBSCRIPTION, STRANDED_AFTER_MS } from './webhookEngine';
 
@@ -88,13 +89,14 @@ function abandon(outbox: Outbox, message: Message, abandoned: string[]): void {
 }
 
 // Adds the page read after `outbox.position`, or as much of it as fits.
-export function admit(outbox: Outbox, batch: Batch, more: boolean, abandoned: string[]): void {
+export function admit(outbox: Outbox, kind: RegisteredEvent['kind'], batch: Batch, more: boolean, abandoned: string[]): void {
     if (batch.events.length > 0 || batch.position !== outbox.position) outbox.pages += 1;
     const earlier = new Set(outbox.taken);
     const taken = [...earlier];
     let bytes = byteLength(JSON.stringify(outbox.messages));
     let lost = batch.truncated && outbox.skipping !== true;
-    outbox.skipping = batch.truncated && more && batch.events.length === 0;
+    // The log skips a whole gap in one page, so its next truncated page is a new loss.
+    outbox.skipping = kind === 'check' && batch.truncated && more && batch.events.length === 0;
     let partial = false;
     let before = batch.cursor;
     for (const event of batch.events) {
