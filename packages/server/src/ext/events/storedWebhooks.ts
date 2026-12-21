@@ -95,18 +95,6 @@ function rotated(keys: string[]): string[] {
     return [...keys.slice(start), ...keys.slice(0, start)];
 }
 
-// One key of each principal in turn, so one principal's slow subscriptions do not all go first.
-function interleaved(keys: string[]): string[] {
-    const taken = new Map<string, number>();
-    const rounds: string[][] = [];
-    for (const key of keys) {
-        const round = taken.get(ownerOf(key)) ?? 0;
-        taken.set(ownerOf(key), round + 1);
-        (rounds[round] ??= []).push(key);
-    }
-    return rounds.flat();
-}
-
 async function untilSlow(work: Promise<unknown>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([work, new Promise(resolve => (timer = setTimeout(resolve, SLOW_MS)))]);
@@ -126,7 +114,7 @@ function isStopped(sub: Subscription): boolean {
 async function each(keys: string[], task: (key: string) => Promise<unknown>): Promise<void> {
     const errors: unknown[] = [];
     const running = new Set<Promise<unknown>>();
-    const queue = interleaved(rotated(keys)).values();
+    const queue = rotated(keys).values();
     const work = async (): Promise<void> => {
         for (const key of queue) {
             while (running.size >= MAX_CONCURRENCY) await Promise.race(running);

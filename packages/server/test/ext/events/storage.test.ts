@@ -596,7 +596,7 @@ describe('storage', () => {
         expect(resultOf(await host.rpc('poll', { cursor }))).toMatchObject({ events: [{ data: { text: 'hello' } }], truncated: false });
     });
 
-    it('bounds the slow checks a sweep runs at once, and gives each principal a turn', async () => {
+    it('bounds the slow checks a sweep runs at once, and still reaches every subscription', async () => {
         host = new Host('check');
         await host.subscribe();
         for (const n of range(100)) await host.subscribe({ arguments: { n } }, 'bob');
@@ -605,9 +605,14 @@ describe('storage', () => {
         await host.produce(['e1']);
         vi.useRealTimers().useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         const sweep = host.deliver().catch(String);
-        await vi.waitFor(() => expect(host.sent).toEqual(['e1']));
+        await vi.waitFor(() => expect(hung).toBeGreaterThan(0));
         await vi.advanceTimersByTimeAsync(30_000);
+        await vi.waitFor(() => expect(hung).toBeGreaterThanOrEqual(64));
         expect(hung).toBe(64);
+        await vi.waitFor(async () => {
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(host.sent).toEqual(['e1']);
+        }, 4000);
         await vi.advanceTimersByTimeAsync(180_000);
         await sweep;
         expect(hung).toBe(100);
