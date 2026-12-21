@@ -257,12 +257,17 @@ export interface CheckEventHandle extends EventHandle {
     /**
      * Queues a run of `check` for every webhook subscription of the type in the store, and the delivery of what it
      * returns, on any server that shares the store; `settled()` waits for both. Call it when something happened
-     * upstream, with a cursor from before the new events (`null` for a type without replay). A subscription is read
-     * from that cursor, page after page, unless this process runs its `check` loop: it is then read from the loop's
-     * position. One call covers every event after its cursor, so call it once for a batch, and in cursor order. It
-     * reads at most 10 000 events for a subscription; a `gap` tells of more where no loop reads on. Poll and push are
-     * not affected. It throws when the registration was removed or replaced, and `TypeError` for a cursor that is
-     * neither a string nor `null`; without webhook delivery it does nothing.
+     * upstream, with a cursor from before the new events (`null` for a type without replay) that `check` accepts for
+     * every subscription of the type: each is read from it, ten at a time, so a call costs at least one `check` call
+     * per subscription. One call covers every event after its cursor. Calls made before a pass starts share it: it
+     * reads from each of their cursors, 100 at most, and sends an event once. Where this process runs a
+     * subscription's `check` loop, the call reads one page from the loop's position instead, and the loop reads on
+     * while more wait, which `settled()` waits for too. Elsewhere it reads at most 100 pages, while the 10 000 events
+     * held for a subscription have room for another, and a `gap` tells of more, as one tells of a `check` that
+     * failed. A process that begins to deliver this way to a subscription it has not served tells a `gap` once, after
+     * its first acknowledged delivery. Poll and push are not affected. It throws when the registration was removed or
+     * replaced, and `TypeError` for a cursor that is neither a string nor `null`; without webhook delivery it does
+     * nothing.
      */
     checkNow(cursor: string | null): void;
 }

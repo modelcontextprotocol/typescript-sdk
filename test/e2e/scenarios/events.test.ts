@@ -1442,7 +1442,8 @@ verifies('typescript:events:check:check-now', async ({ transport }: TestArgs) =>
     upstream.push('seen by another server');
     replica.ticket.checkNow(before);
     await replica.events.settled();
-    expect(posts.map(post => post.json.type ?? post.json.eventId)).toEqual(['verification', 't0']);
+    // The new server tells a gap after the delivery: it cannot tell what a server before it left undelivered.
+    expect(posts.map(post => post.json.type ?? post.json.eventId)).toEqual(['verification', 't0', 'gap']);
     expect(await take(subscription)).toEqual([{ text: 'seen by another server' }]);
 
     await expect(raw(client, 'events/poll', { name: 'ticket', cursor: before })).resolves.toMatchObject({

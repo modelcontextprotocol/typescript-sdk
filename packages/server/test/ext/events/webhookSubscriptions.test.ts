@@ -2308,7 +2308,11 @@ describe('check-kind webhook subscriptions', () => {
             ['c0', 300_000],
             ['c1', 300_000]
         ]);
-        expect(checkB.mock.calls.map(([ctx, , cursor]) => [cursor, ctx.maxAgeMs])).toEqual([['c1', 306_000]]);
+        // B's loop reads from the refresh's cursor at once, and again an interval later.
+        expect(checkB.mock.calls.map(([ctx, , cursor]) => [cursor, ctx.maxAgeMs])).toEqual([
+            ['c1', 301_000],
+            ['c3', 306_000]
+        ]);
         // Neither replica delivers `old`; each tells of the skip with a gap at the watermark past evt_3.
         const eventIds = (post: typeof a.post) => post.deliveries().flatMap(request => bodyOf(request).eventId ?? []);
         const gaps = (post: typeof a.post) =>
@@ -2590,25 +2594,30 @@ describe('checkNow()', () => {
         };
     }
 
+    type AsyncCheck = (...args: Parameters<Check>) => ReturnType<Check> | Promise<ReturnType<Check>>;
+
     // A replica started a second after A served the subscribe, on the same store, with nothing in memory; A's loop has not run.
-    async function cold(
-        store: WebhookSubscriptionStore,
-        check: (...args: Parameters<Check>) => ReturnType<Check> | Promise<ReturnType<Check>>,
-        options: Partial<EventsOptions> = {}
-    ) {
+    async function cold(store: WebhookSubscriptionStore, check: AsyncCheck, options: Parameters<typeof replica>[0] = {}) {
         await vi.advanceTimersByTimeAsync(1000);
         const b = replica({ webhookStore: store, ...options });
         return { ...b, handle: b.events.registerEvent('t', { payloadSchema: P, check }) };
     }
 
-    const sent = (post: ReturnType<typeof receiver>) => post.requests.map(request => bodyOf(request).eventId ?? bodyOf(request).type);
-
-    it('delivers on a replica that did not serve the subscribe, once settled() resolves, the event a poll on a third reads from the same cursor', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
-        const rows: number[] = [];
+    // A store with one subscription to `t`, from now, that replica A served.
+    async function subscribedOnA(rows: number[], store: WebhookSubscriptionStore = new InMemoryWebhookSubscriptionStore()) {
         const a = replica({ webhookStore: store });
         a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
         const created = subscribed(await client(a.events).subscribe({ name: 't' }));
+        return { store, a, created };
+    }
+
+    const sent = (post: ReturnType<typeof receiver>) => post.deliveries().map(request => bodyOf(request).eventId ?? bodyOf(request).type);
+    const eventsOf = (post: ReturnType<typeof receiver>) => post.deliveries().flatMap(request => bodyOf(request).eventId ?? []);
+    const bodies = (post: ReturnType<typeof receiver>) => post.deliveries().map(request => bodyOf(request));
+
+    it('delivers on a replica that did not serve the subscribe, once settled() resolves, the event a poll on a third reads from the same cursor', async () => {
+        const rows: number[] = [];
+        const { store, a, created } = await subscribedOnA(rows);
         const b = await cold(store, table(rows));
         const c = await cold(store, table(rows));
         for (const { events } of [a, b, c]) {
@@ -2619,10 +2628,9 @@ describe('checkNow()', () => {
         const before = String(rows.length);
         rows.push(7);
         b.handle.checkNow(before);
-        // No timer runs: settled() alone covers the store listing, the check call and the POST.
+        // No timer runs: settled() alone covers the store listing, the check call and the POSTs.
         await b.events.settled();
-        expect(b.post.requests).toHaveLength(1);
-        const [delivery] = b.post.requests;
+        const [delivery, gap] = b.post.requests;
         expect(delivery!.headers['X-MCP-Subscription-Id']).toBe(created.id);
         expect(bodyOf(delivery!)).toMatchObject({ eventId: 'row_0', name: 't', data: { n: 7 }, cursor: '1' });
         expect(await verifies(delivery!, SECRET)).toBe(true);
@@ -2631,9 +2639,54 @@ describe('checkNow()', () => {
         const polled = resultOf(await client(c.events).rpc('events/poll', { name: 't', cursor: created.cursor })) as PollEventsResult;
         expect(polled).toMatchObject({ events: [{ eventId: 'row_0', name: 't', data: { n: 7 } }], cursor: '1' });
 
-        // No gap envelope follows, though B started after the subscription was created.
+        // B started after the subscription was created and cannot tell what a process before it left undelivered: it says so once.
+        expect(bodyOf(gap!)).toEqual({ type: 'gap', cursor: '1' });
+        rows.push(8);
+        b.handle.checkNow('1');
+        await b.events.settled();
+        expect(sent(b.post)).toEqual(['row_0', 'gap', 'row_1']);
+    });
+
+    it('tells a gap once as it begins to deliver from a cursor to a subscription another replica created, whichever started first', async () => {
+        const rows: number[] = [];
+        const store = new InMemoryWebhookSubscriptionStore();
+        const b = replica({ webhookStore: store });
+        const handle = b.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
         await vi.advanceTimersByTimeAsync(1000);
-        expect(sent(b.post)).toEqual(['row_0']);
+        await subscribedOnA(rows, store);
+        rows.push(1);
+        handle.checkNow('0');
+        await b.events.settled();
+        rows.push(2);
+        handle.checkNow('1');
+        await b.events.settled();
+        expect(bodies(b.post)).toEqual([
+            expect.objectContaining({ eventId: 'row_0', cursor: '1' }),
+            { type: 'gap', cursor: '1' },
+            expect.objectContaining({ eventId: 'row_1', cursor: '2' })
+        ]);
+    });
+
+    it('tells a gap on the instance that delivers next, when one before it ended with an event still being retried', async () => {
+        const rows: number[] = [];
+        const { store } = await subscribedOnA(rows);
+        // The receiver is down while the first instance runs; the host ends it with the retry waiting.
+        const first = await cold(store, table(rows), { respond: echo(() => ({ status: 503, body: '' })) });
+        rows.push(1);
+        first.handle.checkNow('0');
+        const budget = new AbortController();
+        const cut = first.events.settled({ signal: budget.signal }).catch(() => {});
+        await first.post.until(1);
+        budget.abort();
+        await cut;
+        expect(sent(first.post)).toEqual(['row_0']);
+        first.hook.restart();
+
+        const second = await cold(store, table(rows));
+        rows.push(2);
+        second.handle.checkNow('1');
+        await second.events.settled();
+        expect(bodies(second.post)).toEqual([expect.objectContaining({ eventId: 'row_1', cursor: '2' }), { type: 'gap', cursor: '2' }]);
     });
 
     it('delivers each event once in a process that runs the loop, whichever of the two reads it first', async () => {
@@ -2647,7 +2700,7 @@ describe('checkNow()', () => {
         handle.checkNow('0');
         await events.settled();
         await vi.advanceTimersByTimeAsync(15_000);
-        expect(post.deliveries().map(request => bodyOf(request).eventId)).toEqual(['row_0']);
+        expect(sent(post)).toEqual(['row_0']);
 
         rows.push(2);
         await vi.advanceTimersByTimeAsync(5000);
@@ -2657,7 +2710,7 @@ describe('checkNow()', () => {
         await events.settled();
         expect(check.mock.calls.at(-1)![2]).toBe('2');
         await vi.advanceTimersByTimeAsync(15_000);
-        expect(post.deliveries().map(request => bodyOf(request).eventId)).toEqual(['row_0', 'row_1']);
+        expect(sent(post)).toEqual(['row_0', 'row_1']);
     });
 
     it('hands a page over once when a run of the loop and a call read it at the same time', async () => {
@@ -2667,11 +2720,7 @@ describe('checkNow()', () => {
         const held = new Promise<void>(resolve => (release = resolve));
         let runs = 0;
         // The first read from a cursor, the loop's, answers only once released.
-        const check = async (
-            ctx: CheckContext,
-            args: Record<string, unknown>,
-            cursor: string | null
-        ): Promise<EventResult<{ n: number }>> => {
+        const check: AsyncCheck = async (ctx, args, cursor) => {
             const result = read(ctx, args, cursor);
             if (cursor !== null && ++runs === 1) await held;
             return result;
@@ -2683,49 +2732,137 @@ describe('checkNow()', () => {
         await vi.advanceTimersByTimeAsync(5000);
         handle.checkNow('0');
         await events.settled();
-        expect(post.deliveries().map(request => bodyOf(request).eventId)).toEqual(['row_0']);
+        expect(sent(post)).toEqual(['row_0']);
 
         release();
         await vi.advanceTimersByTimeAsync(15_000);
         expect(runs).toBeGreaterThan(2);
-        expect(post.deliveries().map(request => bodyOf(request).eventId)).toEqual(['row_0']);
+        expect(sent(post)).toEqual(['row_0']);
     });
 
-    it('reads from its cursor in a process whose loop timers were dropped', async () => {
+    it('delivers once when the call comes while a run of the loop has been reading for longer than an interval', async () => {
+        const rows: number[] = [];
+        const read = table(rows);
+        let slow = true;
+        // The loop's first read from '0' takes 12 seconds.
+        const check: AsyncCheck = async (ctx, args, cursor) => {
+            const result = read(ctx, args, cursor);
+            if (cursor === '0' && slow) {
+                slow = false;
+                await new Promise(resolve => setTimeout(resolve, 12_000));
+            }
+            return result;
+        };
+        const { events, post } = replica();
+        const handle = events.registerEvent('t', { payloadSchema: P, check });
+        subscribed(await client(events).subscribe({ name: 't' }));
+        rows.push(1);
+        await vi.advanceTimersByTimeAsync(11_000);
+        handle.checkNow('0');
+        await events.settled();
+        expect(sent(post)).toEqual(['row_0']);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(sent(post)).toEqual(['row_0']);
+    });
+
+    it('reads from its cursor in a process whose loop timers were dropped, with a gap unless that is where the loop stopped', async () => {
         const rows: number[] = [];
         const { events, post } = replica();
         const handle = events.registerEvent('t', { payloadSchema: P, check: table(rows) });
         subscribed(await client(events).subscribe({ name: 't' }));
+        subscribed(await client(events).subscribe({ name: 't', url: OTHER_HOOK }));
         dropTimers();
         await vi.advanceTimersByTimeAsync(10_001);
 
-        rows.push(1, 2);
+        // The call begins where both loops stopped: nothing went unread.
+        rows.push(1);
+        handle.checkNow('0');
+        await events.settled();
+        expect(sent(post)).toEqual(['row_0', 'row_0']);
+
+        // A later call reads from its own cursor, not from where a loop stopped, and tells no gap again.
+        rows.push(2, 3);
+        handle.checkNow('2');
+        await events.settled();
+        expect(sent(post)).toEqual(['row_0', 'row_0', 'row_2', 'row_2']);
+    });
+
+    it('tells a gap at once when it finds the loop stopped short of its cursor, as after a check that failed while the loop was taken to run', async () => {
+        const rows: number[] = [];
+        const onerror = vi.fn();
+        const check = vi.fn<Check>(table(rows));
+        const { events, post } = replica({ onerror });
+        const handle = events.registerEvent('t', { payloadSchema: P, check });
+        subscribed(await client(events).subscribe({ name: 't' }));
+        dropTimers();
+        await vi.advanceTimersByTimeAsync(1000);
+
+        // A second after the subscribe the loop is not yet overdue, so the failed read is left to it.
+        rows.push(1);
+        check.mockImplementationOnce(() => {
+            throw new Error('upstream down');
+        });
+        handle.checkNow('0');
+        await events.settled();
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'upstream down' }));
+        expect(sent(post)).toEqual([]);
+
+        // No timer ever ran it: the next call reads from its cursor, past row_0.
+        await vi.advanceTimersByTimeAsync(11_000);
+        rows.push(2);
         handle.checkNow('1');
         await events.settled();
-        expect(post.deliveries().map(request => bodyOf(request))).toEqual([expect.objectContaining({ eventId: 'row_1', cursor: '2' })]);
+        expect(bodies(post)).toEqual([{ type: 'gap', cursor: '0' }, expect.objectContaining({ eventId: 'row_1', cursor: '2' })]);
+    });
+
+    it('has the loop read on at once after a page with more waiting, which settled() waits for, in a process whose timers were dropped', async () => {
+        const total = 150;
+        // One row a page, whatever maxEvents allows.
+        const check = vi.fn<Check>((_ctx, _args, cursor) => {
+            const from = cursor === null ? 0 : Number(cursor);
+            if (cursor === null || from >= total) return { events: [], cursor: String(from) };
+            return { events: [{ eventId: `row_${from}`, data: { n: from } }], cursor: String(from + 1), hasMore: from + 1 < total };
+        });
+        const { events, post } = replica();
+        const handle = events.registerEvent('t', { payloadSchema: P, check });
+        subscribed(await client(events).subscribe({ name: 't' }));
+        dropTimers();
+        await vi.advanceTimersByTimeAsync(1000);
+
+        handle.checkNow('0');
+        await events.settled();
+        expect(sent(post)).toEqual(Array.from({ length: total }, (_, n) => `row_${n}`));
+    });
+
+    it('keeps the pace of the loop on a backlog larger than the engine holds, so no event is abandoned', async () => {
+        const rows = Array.from({ length: 10_500 }, (_, n) => n);
+        const onerror = vi.fn();
+        const { events, post } = replica({ onerror });
+        const handle = events.registerEvent('t', { payloadSchema: P, check: table(rows) });
+        subscribed(await client(events).subscribe({ name: 't', cursor: '0' }));
+        handle.checkNow('0');
+        handle.checkNow('1');
+        await events.settled();
+        expect(onerror).not.toHaveBeenCalled();
+        expect(sent(post)).toHaveLength(rows.length);
+        expect(new Set(sent(post))).toEqual(new Set(rows.map(n => `row_${n}`)));
     });
 
     it('delivers again from the loop of another replica, under the same eventId', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
         const rows: number[] = [];
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
-        subscribed(await client(a.events).subscribe({ name: 't' }));
+        const { store, a } = await subscribedOnA(rows);
         const b = await cold(store, table(rows));
         rows.push(1);
         b.handle.checkNow('0');
         await b.events.settled();
         await vi.advanceTimersByTimeAsync(5000);
         await a.post.until(2);
-        expect([sent(b.post), a.post.deliveries().map(request => bodyOf(request).eventId)]).toEqual([['row_0'], ['row_0']]);
+        expect([eventsOf(b.post), eventsOf(a.post)]).toEqual([['row_0'], ['row_0']]);
     });
 
     it('runs check with the arguments of each subscription, so each gets only its events', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
         const rows: number[] = [];
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
-        const all = subscribed(await client(a.events).subscribe({ name: 't' }));
+        const { store, a, created: all } = await subscribedOnA(rows);
         const large = subscribed(await client(a.events).subscribe({ name: 't', arguments: { min: 10 } }));
         const check = vi.fn(table(rows));
         const b = await cold(store, check);
@@ -2736,7 +2873,10 @@ describe('checkNow()', () => {
             [all.id, 'webhook', {}, '0'],
             [large.id, 'webhook', { min: 10 }, '0']
         ]);
-        const delivered = b.post.requests.map(request => [request.headers['X-MCP-Subscription-Id'], bodyOf(request).eventId]);
+        const delivered = b.post.requests.flatMap(request => {
+            const { eventId } = bodyOf(request);
+            return eventId === undefined ? [] : [[request.headers['X-MCP-Subscription-Id'], eventId]];
+        });
         expect(delivered.sort()).toEqual(
             [
                 [all.id, 'row_0'],
@@ -2746,12 +2886,28 @@ describe('checkNow()', () => {
         );
     });
 
-    it('reads page after page to the end before settled() resolves, with no gap', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
+    it('runs check for several subscriptions at once, so a slow upstream does not leave the last of them unread', async () => {
         const rows: number[] = [];
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
-        subscribed(await client(a.events).subscribe({ name: 't' }));
+        const { store, a } = await subscribedOnA(rows);
+        for (const min of [1, 2, 3, 4]) subscribed(await client(a.events).subscribe({ name: 't', arguments: { min } }));
+        const read = table(rows);
+        const check = vi.fn<AsyncCheck>(async (ctx, args, cursor) => {
+            await new Promise(resolve => setTimeout(resolve, 10_000));
+            return read(ctx, args, cursor);
+        });
+        const b = await cold(store, check);
+        rows.push(5);
+        b.handle.checkNow('0');
+        await settle();
+        expect(check).toHaveBeenCalledTimes(5);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await b.events.settled();
+        expect(eventsOf(b.post)).toEqual(['row_0', 'row_0', 'row_0', 'row_0', 'row_0']);
+    });
+
+    it('reads page after page to the end before settled() resolves, each from the record as the store holds it', async () => {
+        const rows: number[] = [];
+        const { store } = await subscribedOnA(rows);
         const check = vi.fn(table(rows));
         const b = await cold(store, check);
         rows.push(...Array.from({ length: 150 }, (_, n) => n));
@@ -2761,16 +2917,50 @@ describe('checkNow()', () => {
             ['0', 100],
             ['100', 100]
         ]);
-        expect(new Set(sent(b.post))).toEqual(new Set(rows.map(n => `row_${n}`)));
-        expect(b.post.requests).toHaveLength(150);
+        expect(new Set(eventsOf(b.post))).toEqual(new Set(rows.map(n => `row_${n}`)));
+        // The 150 events, and the gap a replica that started later tells once.
+        expect(b.post.requests).toHaveLength(151);
+    });
+
+    it('stops reading once the subscription ends: at once on the instance that ended it, and at the next page when another did', async () => {
+        const rows = Array.from({ length: 250 }, (_, n) => n);
+        const { store, a } = await subscribedOnA([]);
+        const read = table(rows);
+        const releases: Array<() => void> = [];
+        // The read of the second page answers only once released.
+        const held = (): AsyncCheck => async (ctx, args, cursor) => {
+            const result = read(ctx, args, cursor);
+            if (cursor === '100') await new Promise<void>(resolve => releases.push(resolve));
+            return result;
+        };
+        const checkB = vi.fn(held());
+        const checkC = vi.fn(held());
+        const b = await cold(store, checkB);
+        const c = await cold(store, checkC);
+        b.handle.checkNow('0');
+        c.handle.checkNow('0');
+        await b.post.until(10);
+        await c.post.until(10);
+        await settle();
+        expect(releases).toHaveLength(2);
+
+        // B serves the unsubscribe itself; C learns of it from the store.
+        await client(b.events).unsubscribe({ name: 't' });
+        for (const release of releases) release();
+        await b.events.settled();
+        await c.events.settled();
+        const ofSecondPage = (post: typeof b.post) => eventsOf(post).filter(eventId => Number(String(eventId).slice(4)) >= 100);
+        expect(ofSecondPage(b.post)).toEqual([]);
+        expect(checkB).toHaveBeenCalledTimes(2);
+        // C handed over the page it was reading, of which only the ten POSTs that start at once went out, and read no third page.
+        expect(ofSecondPage(c.post).length).toBeLessThanOrEqual(10);
+        expect(checkC).toHaveBeenCalledTimes(2);
+        expect(a.post.deliveries()).toEqual([]);
     });
 
     it('stops after 100 pages for a subscription, and a gap envelope tells of the rest', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
         const rows = Array.from({ length: 101 }, (_, n) => n);
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: () => ({ events: [], cursor: '0' }) });
-        subscribed(await client(a.events).subscribe({ name: 't' }));
+        const { store } = await subscribedOnA([]);
         // One row a page, whatever maxEvents allows.
         const check = vi.fn<Check>((_ctx, _args, cursor) => {
             const from = Number(cursor);
@@ -2784,11 +2974,29 @@ describe('checkNow()', () => {
         expect(bodyOf(b.post.requests.at(-1)!)).toEqual({ type: 'gap', cursor: '100' });
     });
 
+    it('stops reading where the engine has no room for another page, with a gap, and abandons nothing', async () => {
+        const rows = Array.from({ length: 6000 }, (_, n) => n);
+        const { store } = await subscribedOnA([]);
+        const onerror = vi.fn();
+        const check = vi.fn(table(rows));
+        // The receiver answers nothing, so all but the ten POSTs in flight wait in the engine.
+        const b = await cold(store, check, { onerror, respond: () => new Promise<WebhookSendOutcome>(() => {}) });
+        b.handle.checkNow('0');
+        await b.post.until(10);
+        await settle();
+        expect(check).toHaveBeenCalledTimes(60);
+
+        rows.push(...Array.from({ length: 6000 }, (_, n) => 6000 + n));
+        b.handle.checkNow('6000');
+        await settle();
+        await settle();
+        // 5 990 wait already: 40 more pages fit under the 10 000 the engine holds.
+        expect(check).toHaveBeenCalledTimes(100);
+        expect(onerror).not.toHaveBeenCalled();
+    });
+
     it('ends a subscription whose check throws forbidden, and does not make an onUnsubscribe that awaits settled() wait for itself', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table([]) });
-        const { id } = subscribed(await client(a.events).subscribe({ name: 't' }));
+        const { store, created } = await subscribedOnA([]);
         const b = replica({ webhookStore: store });
         const onUnsubscribe = vi.fn(() => b.events.settled());
         const handle = b.events.registerEvent('t', {
@@ -2800,35 +3008,34 @@ describe('checkNow()', () => {
         });
         handle.checkNow('0');
         await b.events.settled();
-        expect(b.post.requests.map(request => bodyOf(request))).toEqual([{ type: 'terminated', error: REVOKED }]);
-        expect(await store.get(id)).toBeUndefined();
+        expect(bodies(b.post)).toEqual([{ type: 'terminated', error: REVOKED }]);
+        expect(await store.get(created.id)).toBeUndefined();
         expect(onUnsubscribe).toHaveBeenCalledOnce();
     });
 
-    it('reports another error of check, and tells the subscription of a gap after the next delivery where no loop runs', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
+    it('reports another error of check, and where no loop runs tells the subscription of a gap before settled() resolves', async () => {
         const rows: number[] = [];
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
-        subscribed(await client(a.events).subscribe({ name: 't' }));
+        const { store } = await subscribedOnA(rows);
         const onerror = vi.fn();
-        const check = vi.fn<Check>(table(rows)).mockImplementationOnce(() => {
-            throw new Error('upstream down');
-        });
-        const b = await cold(store, check, { onerror });
+        const b = await cold(
+            store,
+            () => {
+                throw new Error('upstream down');
+            },
+            { onerror }
+        );
         rows.push(1);
         b.handle.checkNow('0');
         await b.events.settled();
         expect(onerror).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'upstream down' }));
-        expect(b.post.requests).toEqual([]);
+        expect(bodies(b.post)).toEqual([{ type: 'gap', cursor: '0' }]);
 
+        // Another instance, which reads from a later cursor, need not know of it.
+        const c = await cold(store, table(rows));
         rows.push(2);
-        b.handle.checkNow('1');
-        await b.events.settled();
-        expect(b.post.requests.map(request => bodyOf(request))).toEqual([
-            expect.objectContaining({ eventId: 'row_1', cursor: '2' }),
-            { type: 'gap', cursor: '2' }
-        ]);
+        c.handle.checkNow('1');
+        await c.events.settled();
+        expect(eventsOf(c.post)).toEqual(['row_1']);
     });
 
     it('leaves what a call could not read to the loop where it runs, with no gap', async () => {
@@ -2848,18 +3055,15 @@ describe('checkNow()', () => {
         await vi.advanceTimersByTimeAsync(5000);
         await post.until(2);
         await vi.advanceTimersByTimeAsync(5000);
-        expect(post.deliveries().map(request => bodyOf(request).eventId ?? bodyOf(request).type)).toEqual(['row_0']);
+        expect(sent(post)).toEqual(['row_0']);
     });
 
     it('takes null as from now: nothing for a type with replay where no loop runs, and the events of a type without replay', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
         const rows: number[] = [];
         const waiting: number[] = [];
         const pulse: Check = () => ({ events: waiting.splice(0).map(n => ({ eventId: `pulse_${n}`, data: { n } })), cursor: null });
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
+        const { store, a } = await subscribedOnA(rows);
         a.events.registerEvent('pulse', { payloadSchema: P, check: pulse });
-        subscribed(await client(a.events).subscribe({ name: 't' }));
         subscribed(await client(a.events).subscribe({ name: 'pulse' }));
         const b = await cold(store, table(rows));
         const pulses = b.events.registerEvent('pulse', { payloadSchema: P, check: pulse });
@@ -2873,49 +3077,79 @@ describe('checkNow()', () => {
         pulses.checkNow(null);
         await b.events.settled();
         await vi.advanceTimersByTimeAsync(1000);
-        expect(b.post.requests.map(request => bodyOf(request))).toEqual([expect.objectContaining({ eventId: 'pulse_1', cursor: null })]);
+        expect(bodies(b.post)).toEqual([expect.objectContaining({ eventId: 'pulse_1', cursor: null })]);
     });
 
-    it('joins a call to the pass not yet started with its cursor, and reads a call with another cursor from its own', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
+    it('reads the calls made before a pass starts in one pass, from each of their cursors in any order, and hands an event over once', async () => {
         const rows: number[] = [];
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
-        subscribed(await client(a.events).subscribe({ name: 't' }));
+        const store = new FlakyStore();
+        await subscribedOnA(rows, store);
         const check = vi.fn(table(rows));
         const b = await cold(store, check);
-        rows.push(1, 2);
+        const listings = store.listings;
+        rows.push(1, 2, 3);
+        // The call for the later rows comes first, as when two requests record changes at the same time.
+        b.handle.checkNow('2');
         b.handle.checkNow('0');
-        b.handle.checkNow('0');
-        await b.events.settled();
-        expect(check.mock.calls.map(([, , cursor]) => cursor)).toEqual(['0']);
-        expect(sent(b.post).sort()).toEqual(['row_0', 'row_1']);
-
-        // Calls that overlap repeat events, under the same eventId.
-        rows.push(3);
-        b.handle.checkNow('1');
         b.handle.checkNow('2');
         await b.events.settled();
-        expect(check.mock.calls.map(([, , cursor]) => cursor)).toEqual(['0', '1', '2']);
-        expect(sent(b.post).sort()).toEqual(['row_0', 'row_1', 'row_1', 'row_2', 'row_2']);
+        expect(store.listings - listings).toBe(1);
+        expect(check.mock.calls.map(([, , cursor]) => cursor)).toEqual(['2', '0']);
+        expect(eventsOf(b.post).sort()).toEqual(['row_0', 'row_1', 'row_2']);
+    });
+
+    it('delivers each event once for a call per change, when the calls come while a pass runs', async () => {
+        const rows: number[] = [];
+        const store = new FlakyStore();
+        await subscribedOnA(rows, store);
+        const read = table(rows);
+        let release!: () => void;
+        const held = new Promise<void>(resolve => (release = resolve));
+        let runs = 0;
+        // The first read answers only once released, so the calls after it wait for one pass.
+        const b = await cold(store, async (ctx, args, cursor) => {
+            const result = read(ctx, args, cursor);
+            if (++runs === 1) await held;
+            return result;
+        });
+        const listings = store.listings;
+        for (let change = 0; change < 50; change++) {
+            rows.push(change);
+            b.handle.checkNow(String(change));
+            await settle();
+        }
+        release();
+        await b.events.settled();
+        expect(store.listings - listings).toBe(2);
+        expect(eventsOf(b.post)).toHaveLength(50);
+        expect(new Set(eventsOf(b.post)).size).toBe(50);
+    });
+
+    it('holds 100 cursors for one pass: a call past them is reported, and the pass gives its subscriptions a gap', async () => {
+        const rows: number[] = [];
+        const { store } = await subscribedOnA(rows);
+        const onerror = vi.fn();
+        const b = await cold(store, table(rows), { onerror });
+        rows.push(...Array.from({ length: 102 }, (_, n) => n));
+        for (let change = 101; change >= 0; change--) b.handle.checkNow(String(change));
+        await b.events.settled();
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ message: expect.stringContaining('dropped a checkNow() call, past the 100 cursors') })
+        );
+        // The rows after the cursors it held, and a gap for the two it dropped.
+        expect(eventsOf(b.post)).toHaveLength(100);
+        expect(sent(b.post).filter(body => body === 'gap')).toEqual(['gap']);
     });
 
     it('gives up on a pass whose check never answers, hands over nothing of it later, and gives a gap at the next call', async () => {
-        const store = new InMemoryWebhookSubscriptionStore();
         const rows: number[] = [];
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
-        subscribed(await client(a.events).subscribe({ name: 't' }));
+        const { store } = await subscribedOnA(rows);
         const read = table(rows);
         let release!: () => void;
         const held = new Promise<void>(resolve => (release = resolve));
         let runs = 0;
         // The first read answers only once released, as one the host dropped with its request never does.
-        const check = async (
-            ctx: CheckContext,
-            args: Record<string, unknown>,
-            cursor: string | null
-        ): Promise<EventResult<{ n: number }>> => {
+        const check: AsyncCheck = async (ctx, args, cursor) => {
             const result = read(ctx, args, cursor);
             if (++runs === 1) await held;
             return result;
@@ -2937,16 +3171,14 @@ describe('checkNow()', () => {
         rows.push(2);
         b.handle.checkNow('1');
         await b.events.settled();
-        expect(sent(b.post)).toEqual(['row_1', 'gap']);
+        expect(bodies(b.post)).toEqual([{ type: 'gap', cursor: '1' }, expect.objectContaining({ eventId: 'row_1', cursor: '2' })]);
     });
 
     it('gives a gap, where no loop runs, for what a pass whose store listing failed three times did not read', async () => {
         const store = new FlakyStore();
         const rows: number[] = [];
         const onerror = vi.fn();
-        const a = replica({ webhookStore: store });
-        a.events.registerEvent('t', { payloadSchema: P, check: table(rows) });
-        subscribed(await client(a.events).subscribe({ name: 't' }));
+        await subscribedOnA(rows, store);
         const b = await cold(store, table(rows), { onerror });
         rows.push(1, 2);
         store.fail(3, 0);
@@ -2958,10 +3190,85 @@ describe('checkNow()', () => {
 
         b.handle.checkNow('1');
         await b.events.settled();
-        expect(b.post.requests.map(request => bodyOf(request))).toEqual([
-            expect.objectContaining({ eventId: 'row_1', cursor: '2' }),
-            { type: 'gap', cursor: '2' }
-        ]);
+        expect(bodies(b.post)).toEqual([{ type: 'gap', cursor: '1' }, expect.objectContaining({ eventId: 'row_1', cursor: '2' })]);
+    });
+
+    describe('a subscribe or refresh from a cursor, in a process that runs no timer', () => {
+        it('replays from the cursor of a refresh on an instance that did not watch the subscription, before settled() resolves', async () => {
+            const rows: number[] = [];
+            const { store, created } = await subscribedOnA(rows);
+            // Rows no instance was told of.
+            rows.push(...Array.from({ length: 250 }, (_, n) => n));
+            const check = vi.fn(table(rows));
+            const c = await cold(store, check);
+            const refreshed = subscribed(await client(c.events).subscribe({ name: 't', cursor: created.cursor }));
+            expect(refreshed).toMatchObject({ id: created.id, cursor: '0', truncated: false });
+            dropTimers();
+            await c.events.settled();
+            expect(check.mock.calls.map(([, , cursor]) => cursor)).toEqual(['0', '100', '200']);
+            // Each row once, in the order the receiver's answers allow, and no gap.
+            expect(sent(c.post).sort()).toEqual(rows.map(n => `row_${n}`).sort());
+
+            // A call for a later row finds the loop where it stopped, and tells no gap.
+            await vi.advanceTimersByTimeAsync(11_000);
+            rows.push(250);
+            c.handle.checkNow('250');
+            await c.events.settled();
+            expect(sent(c.post).slice(250)).toEqual(['row_250']);
+        });
+
+        it('starts a loop that stopped again from the cursor of a refresh, which the refresh then answers with', async () => {
+            const rows: number[] = [];
+            const store = new InMemoryWebhookSubscriptionStore();
+            const check = vi.fn(table(rows));
+            const a = replica({ webhookStore: store });
+            a.events.registerEvent('t', { payloadSchema: P, check });
+            subscribed(await client(a.events).subscribe({ name: 't' }));
+            dropTimers();
+            // Another instance delivers three rows; a fourth is written, and no instance is told.
+            const b = await cold(store, table(rows));
+            rows.push(1, 2, 3);
+            b.handle.checkNow('0');
+            await b.events.settled();
+            rows.push(4);
+            await vi.advanceTimersByTimeAsync(11_000);
+
+            check.mockClear();
+            const refreshed = subscribed(await client(a.events).subscribe({ name: 't', cursor: '3' }));
+            expect(refreshed).toMatchObject({ cursor: '3', truncated: false });
+            await a.events.settled();
+            expect(check.mock.calls.map(([, , cursor]) => cursor)).toEqual(['3']);
+            expect(bodies(a.post)).toEqual([expect.objectContaining({ eventId: 'row_3', cursor: '4' })]);
+        });
+
+        it('leaves a loop that runs where it is on a refresh with a cursor', async () => {
+            const rows: number[] = [];
+            const check = vi.fn(table(rows));
+            const { events, post } = replica();
+            events.registerEvent('t', { payloadSchema: P, check });
+            subscribed(await client(events).subscribe({ name: 't' }));
+            rows.push(1);
+            await vi.advanceTimersByTimeAsync(5000);
+            await post.until(2);
+            await settle();
+            check.mockClear();
+            expect(subscribed(await client(events).subscribe({ name: 't', cursor: '0' }))).toMatchObject({ cursor: '1', truncated: false });
+            await events.settled();
+            expect(check).not.toHaveBeenCalled();
+            expect(sent(post)).toEqual(['row_0']);
+        });
+
+        it('reads the pages after the first of a new subscription before settled() resolves', async () => {
+            const rows = Array.from({ length: 250 }, (_, n) => n);
+            const check = vi.fn(table(rows));
+            const { events, post } = replica();
+            events.registerEvent('t', { payloadSchema: P, check });
+            subscribed(await client(events).subscribe({ name: 't', cursor: '0' }));
+            dropTimers();
+            await events.settled();
+            expect(check.mock.calls.map(([, , cursor]) => cursor)).toEqual(['0', '100', '200']);
+            expect(sent(post).sort()).toEqual(rows.map(n => `row_${n}`).sort());
+        });
     });
 });
 

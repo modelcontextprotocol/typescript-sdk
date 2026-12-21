@@ -476,16 +476,10 @@ export class WebhookEngine {
         this.#start(id, startCursor);
     }
 
-    // Queues one event POST and returns; calls for one subscription normally come in position order, and `seed` starts the watermark of an untracked id. `durable`: the type's upstream keeps its events, so a process that starts delivering marks no gap.
-    deliver(
-        record: WebhookSubscriptionRecord,
-        occurrence: EventOccurrence,
-        position: string | null,
-        seed: string | null,
-        durable = false
-    ): void {
+    // Queues one event POST and returns; calls for one subscription come in position order, and `seed` starts the watermark of an untracked id.
+    deliver(record: WebhookSubscriptionRecord, occurrence: EventOccurrence, position: string | null, seed: string | null): void {
         this.#use();
-        const tracked = this.#trackedFor(record, seed, durable);
+        const tracked = this.#trackedFor(record, seed);
         tracked.advanceTo = undefined;
         const message: Message = { webhookId: generateWebhookId(), occurrence, position, attempts: 0, place: 'waiting' };
         tracked.pending.push(message);
@@ -560,6 +554,13 @@ export class WebhookEngine {
         if (tracked === undefined) return;
         if (tracked.pending.length === 0) tracked.watermark = position;
         else tracked.advanceTo = { position };
+    }
+
+    // What MAX_HELD_MESSAGES counts for the subscription: its messages waiting, retrying or parked, and its redeliveries waiting in this process.
+    held(id: string): number {
+        const tracked = this.#tracked.get(id);
+        const messages = tracked === undefined ? 0 : tracked.waiting.length + tracked.retrying + tracked.parked.length;
+        return messages + (this.#fallbacks.get(id)?.waiting.length ?? 0);
     }
 
     // Calls `listener` once no message of the subscription awaits an answer: at once when none does or the id is untracked, and on a drop.
@@ -961,8 +962,8 @@ export class WebhookEngine {
         return tracked;
     }
 
-    // The subscription's state, started at `seed` when it has none; for one this process does not watch, a record created again since starts it again, as track() does on a create, and one created before this engine started begins with a gap mark unless `durable`.
-    #trackedFor(record: WebhookSubscriptionRecord, seed: string | null, durable = false): Tracked {
+    // The subscription's state, started at `seed` when it has none; for one this process does not watch, a record created again since starts it again, as track() does on a create, and one created before this engine started begins with a gap mark.
+    #trackedFor(record: WebhookSubscriptionRecord, seed: string | null): Tracked {
         const watched = this.#watches(record.id);
         let tracked = this.#tracked.get(record.id);
         if (!watched && tracked?.createdAt !== undefined && tracked.createdAt !== record.createdAt) {
@@ -975,7 +976,7 @@ export class WebhookEngine {
             tracked.createdAt = record.createdAt;
             this.#sweepAt(tracked, record);
             // The process this one replaced, or the one beside it, may have held undelivered events.
-            if (!durable && record.createdAt < this.#startTime()) {
+            if (record.createdAt < this.#startTime()) {
                 this.#mark(tracked);
                 tracked.restart = tracked.marked;
             }
@@ -1088,8 +1089,7 @@ export class WebhookEngine {
     #cap(id: string): void {
         const tracked = this.#tracked.get(id);
         const fallbacks = this.#fallbacks.get(id);
-        const messages = tracked === undefined ? 0 : tracked.waiting.length + tracked.retrying + tracked.parked.length;
-        if (messages + (fallbacks?.waiting.length ?? 0) <= MAX_HELD_MESSAGES) return;
+        if (this.held(id) <= MAX_HELD_MESSAGES) return;
         const fallback = fallbacks?.waiting.shift();
         if (fallbacks !== undefined && fallback !== undefined) {
             clearTimeout(fallback.timer);

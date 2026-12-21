@@ -4042,7 +4042,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         ...EVENTS_CELLS,
         source: 'sdk',
         behavior:
-            "checkNow(cursor) on a check type's handle delivers the events check returns since the cursor to a webhook subscription made on another server that shares the WebhookSubscriptionStore, once settled() resolves; a poll from that cursor returns the same eventId."
+            "checkNow(cursor) on a check type's handle delivers the events check returns since the cursor to a webhook subscription made on another server that shares the WebhookSubscriptionStore, once settled() resolves, followed by one gap envelope from that server; a poll from that cursor returns the same eventId."
     },
     'typescript:events:trusted-origins': {
         ...EVENTS_CELLS,

@@ -443,7 +443,10 @@ export class EventsExtension implements ServerExtension {
      * A POST or `webhookRetryQueue` call unanswered more than 60 seconds after it started, or a pass or replay that has
      * made no progress for more than 60 seconds, such as one the host dropped when the request that started it ended,
      * counts as failed the next time webhook delivery is used; a waiting `settled()` looks once a second. It does not
-     * wait for messages held while a subscription's delivery is suspended, `check` loops, expiry timers, push or poll.
+     * wait for messages held while a subscription's delivery is suspended, expiry timers, push or poll; of a `check`
+     * loop it waits only for the runs that read on from a cursor (of a subscribe, of a refresh on a process whose loop
+     * for the subscription was not running, or after a `checkNow()` page that left more waiting), until a page leaves
+     * nothing waiting.
      * It rejects with the signal's reason once `signal` aborts, and resolves at once without webhook delivery.
      *
      * For hosts that freeze or end the process once a request is answered: `await` it after `emit()` or `checkNow()`,

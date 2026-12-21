@@ -1850,20 +1850,6 @@ describe('forget and clear', () => {
         ]);
     });
 
-    it('marks no gap as it begins durable deliveries to a record created before it started, whose upstream keeps the events', async () => {
-        let zero = true;
-        const { engine, record, requests, until } = setup(ok, new Set(), { now: () => (zero ? 0 : Date.now()) });
-        zero = false;
-        await vi.advanceTimersByTimeAsync(1000);
-        engine.deliver(record, occurrence('evt_1'), 'p1', 'p0', true);
-        await until(1);
-        await settle();
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(requests.map(request => bodyOf(request).eventId ?? bodyOf(request).type)).toEqual(['evt_1']);
-        expect(engine.restartTold(ID)).toBe(false);
-        expect(engine.answerGap(ID, 'p0')).toBe(false);
-    });
-
     it('takes a non-zero clock reading at construction as its start time, so a record created after it but before the first use starts without a gap mark', async () => {
         const { engine, store, requests, until } = setup();
         await vi.advanceTimersByTimeAsync(1000);
