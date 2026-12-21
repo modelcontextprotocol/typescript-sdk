@@ -207,6 +207,39 @@ describe('registerEvent', () => {
         expect(() => events.registerEvent('c', { payloadSchema: P, check: tick, replay: true })).toThrow(TypeError);
     });
 
+    it("accepts webhookDelivery: 'emit' on a check type only, with match and transform, and returns a handle with emit()", () => {
+        const events = new EventsExtension();
+        const handle = events.registerEvent('a', {
+            payloadSchema: P,
+            check: tick,
+            webhookDelivery: 'emit',
+            match: () => true,
+            transform: (_ctx, event) => event
+        });
+        expectTypeOf(handle.emit).parameter(0).toEqualTypeOf<EventInput<{ n: number }>>();
+        expect(handle.emit).toBeTypeOf('function');
+        expect(() => events.registerEvent('b', { payloadSchema: P, check: tick, webhookDelivery: 'check' })).not.toThrow();
+        // @ts-expect-error no emit on a check type that webhooks read by its loop
+        void events.registerEvent('c', { payloadSchema: P, check: tick, webhookDelivery: 'check' }).emit;
+
+        // @ts-expect-error match with webhookDelivery: 'check'
+        expect(() => events.registerEvent('d', { payloadSchema: P, check: tick, webhookDelivery: 'check', match: () => true })).toThrow(
+            /pass check\(\), or emitOnly: true/
+        );
+        // @ts-expect-error an emit-only type is delivered by emit() already
+        expect(() => events.registerEvent('e', { emitOnly: true, payloadSchema: P, webhookDelivery: 'emit' })).toThrow(
+            /^event 'e': webhookDelivery belongs to a type with check\(\)$/
+        );
+        // @ts-expect-error not a webhookDelivery value
+        expect(() => events.registerEvent('f', { payloadSchema: P, check: tick, webhookDelivery: 'both' })).toThrow(
+            /^event 'f': webhookDelivery must be 'check' or 'emit'$/
+        );
+        // @ts-expect-error replay belongs to emit-only types
+        expect(() => events.registerEvent('g', { payloadSchema: P, check: tick, webhookDelivery: 'emit', replay: false })).toThrow(
+            TypeError
+        );
+    });
+
     it('refuses a payloadSchema that does not describe an object, at registerEvent() and at update()', async () => {
         const events = new EventsExtension();
         const notObject = /^event 'a': payloadSchema must describe an object \(its JSON Schema has type "string"\)$/;

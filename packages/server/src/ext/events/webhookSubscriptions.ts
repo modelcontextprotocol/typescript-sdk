@@ -202,6 +202,11 @@ async function subscriptionIdOf(principal: string, url: string, name: string, ra
     return `sub_${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').slice(0, 22)}`;
 }
 
+// Whether webhook subscriptions of the type are read by a check loop in the process that watches them, not fed by emit().
+function loops(entry: RegisteredEvent): boolean {
+    return entry.kind === 'check' && !entry.webhookEmit;
+}
+
 function notFound(): EventsError {
     return new EventsError('notFound', 'Subscription not found', { kind: 'subscription' });
 }
@@ -529,10 +534,9 @@ export class WebhookSubscriptions implements SubscriptionSource {
             let endedHere = false;
             let gone = false;
             try {
-                start =
-                    entry.kind === 'check'
-                        ? await this.#startCheck(record, watched, from, maxAgeSince(floor), subscribing)
-                        : await this.#startEmitOnly(record, watched, from, params.maxAgeMs, subscribing);
+                start = loops(entry)
+                    ? await this.#startCheck(record, watched, from, maxAgeSince(floor), subscribing)
+                    : await this.#startEmitOnly(record, watched, from, params.maxAgeMs, subscribing);
                 const terminated = takeTermination(subscribing);
                 if (terminated !== undefined) {
                     endedHere = (await subscribing.ending) === true;
@@ -549,7 +553,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
             this.#watched.set(id, watched);
             this.#arm(watched, record.expiresAt);
             this.#send(record, start, start.cursor);
-            if (entry.kind === 'check') {
+            if (loops(entry)) {
                 watched.position = start.position;
                 watched.floor = floor;
                 const more = pagesOn(start, from);
@@ -587,7 +591,10 @@ export class WebhookSubscriptions implements SubscriptionSource {
         subscribing: Subscribing
     ): Promise<Batch> {
         const { buffer, report } = this.#deps;
-        const replay = replayBuffer(buffer, watched.entry, watched.ctx, watched.args, from, maxAgeMs, report);
+        // A check type fed by emit() buffers nothing and has no position, like a type without replay.
+        const replay = watched.entry.webhookEmit
+            ? { cursor: null, truncated: false, events: [], position: null }
+            : replayBuffer(buffer, watched.entry, watched.ctx, watched.args, from, maxAgeMs, report);
         // Emits after the replay read start a pass behind this task, which they find the record from.
         this.#pending.delete(record.name);
         return new Promise<Batch>((resolve, reject) => {
@@ -657,7 +664,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
         const lost = first || (watched?.gapCursor !== undefined && from === watched.gapCursor);
         // A type without replay has no position, whatever cursor the client sent.
         const start = lost ? this.#deps.buffer.head(entry.name) : from;
-        if (this.#engine.watermark(id) === undefined) this.#engine.track(id, entry.replay ? start : null);
+        if (this.#engine.watermark(id) === undefined) this.#engine.track(id, entry.replay && !entry.webhookEmit ? start : null);
         this.#engine.resume(id);
         // Only the refresh right after the first gap answer can be its retry.
         this.#keep(refreshed, valid, from, floor).gapCursor = first ? from : undefined;
@@ -682,7 +689,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
             watched.position = from;
             watched.floor = floor;
             this.#watched.set(record.id, watched);
-            if (entry.kind === 'check') {
+            if (loops(entry)) {
                 watched.fromNow = from === null;
                 this.#schedule(watched);
             }

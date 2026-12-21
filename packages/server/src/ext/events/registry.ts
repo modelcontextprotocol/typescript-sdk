@@ -17,6 +17,8 @@ export interface RegisteredEvent {
     readonly kind: 'check' | 'emitOnly';
     // Whether an emit-only type hands out buffer cursors, so `false` only for `replay: false`; `true` for a check type, whose own cursors decide.
     readonly replay: boolean;
+    // A check type whose webhook subscriptions are fed by emit() (`webhookDelivery: 'emit'`): no check loop and no position for them.
+    readonly webhookEmit: boolean;
     readonly definition: AnyEventDefinition;
     readonly inputJson: Record<string, unknown>;
     readonly payloadJson: Record<string, unknown>;
@@ -64,6 +66,7 @@ function createEntry(name: string, definition: AnyEventDefinition, untimed: Regi
         name,
         kind: definition.emitOnly === true ? 'emitOnly' : 'check',
         replay: definition.emitOnly !== true || definition.replay !== false,
+        webhookEmit: definition.emitOnly !== true && definition.webhookDelivery === 'emit',
         definition,
         inputJson: inputSchema === undefined ? { type: 'object' } : standardSchemaToJsonSchema(inputSchema, 'input'),
         payloadJson: payloadJsonOf(name, payloadSchema),

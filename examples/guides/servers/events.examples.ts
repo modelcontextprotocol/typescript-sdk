@@ -366,6 +366,37 @@ await redeliverWebhook({
 });
 claim(queued.length === 0, 'nothing failed, so nothing may reach the queue');
 
+//#region serverless_check
+// Your upstream: a table of orders, where a cursor is a position in the table.
+const orders: Array<{ orderId: string; customer: string; total: number }> = [];
+
+const placed = serverless.registerEvent('order.placed', {
+    description: 'A customer placed an order',
+    inputSchema: z.object({ customer: z.string() }),
+    payloadSchema: z.object({ orderId: z.string(), customer: z.string(), total: z.number() }),
+    // Poll and push read the table.
+    check: (_ctx, { customer }, cursor) => {
+        const rows = cursor === null ? [] : orders.slice(Number(cursor)).filter(order => order.customer === customer);
+        return { events: rows.map(order => ({ eventId: order.orderId, data: order })), cursor: String(orders.length) };
+    },
+    // Webhook subscriptions get each order from emit() below: no check loop runs for them.
+    webhookDelivery: 'emit',
+    match: (_ctx, event, { customer }) => event.data.customer === customer
+});
+
+// The function that takes an order: it writes the row, emits it under the eventId check returns it with, and waits for the webhook POSTs.
+async function placeOrder(order: { orderId: string; customer: string; total: number }, context: InvocationContext): Promise<void> {
+    orders.push(order);
+    await placed.emit({ eventId: order.orderId, data: order });
+    const signal = AbortSignal.timeout(Math.max(0, context.getRemainingTimeInMillis() - 5000));
+    await serverless.settled({ signal }).catch(() => {});
+}
+//#endregion serverless_check
+
+// With no webhook subscription to the type, the emit reaches nobody and settled() resolves.
+await placeOrder({ orderId: 'ORD-1', customer: 'acme', total: 40 }, { getRemainingTimeInMillis: () => 30_000 });
+claim(queued.length === 0, 'an emit on a check type with no webhook subscription may reach no queue');
+
 for (const extension of [webhookEvents, replicated, serverless])
     new McpServer({ name: 'docs-check', version: '1.0.0' }, { extensions: [extension] });
 for (const { client } of [helpdesk, plain, hooked]) await client.close();
