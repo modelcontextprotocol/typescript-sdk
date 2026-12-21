@@ -52,7 +52,7 @@ events.registerEvent('ticket.updated', {
 ```
 
 ::: warning Check access yourself
-The caller chooses its arguments and cursor, so a type that filters on arguments alone lets any caller receive and replay another user's events. Check `ctx.principal` in `check`, or for an emit-only type in both `onSubscribe` and `match`. This example and the next refuse a caller with no authenticated user, as on stdio; leave the checks out only when every caller may read every event.
+The caller chooses its arguments and cursor, so a type that filters on arguments alone lets any caller receive and replay another user's events. Check `ctx.principal` in `check`, or for an emit-only type in both `onSubscribe` and `match`. This example and the next refuse a caller with no authenticated user, as on stdio; leave the checks out only when every caller may read every event. To authenticate callers, [verify their token and pass `authInfo` to the handler](../serving/authorization.md).
 :::
 
 Clients subscribe by poll (`events/poll`) or push (`events/stream`), or by webhook (`events/subscribe`) once you turn it on, and the SDK runs each mode from this one definition. `check` returns the events since `cursor` and the cursor to resume from; for a subscription that starts now the SDK passes `cursor: null` and sends only the cursor you return. Return at most `ctx.maxEvents` events, set `hasMore` when more are waiting, and set `truncated: true` when the upstream no longer has the history since `cursor`. Give every event an `eventId` that stays the same whenever `check` returns that event again, so clients can drop a replayed one; the SDK drops an event without one and reports it to `onerror`.

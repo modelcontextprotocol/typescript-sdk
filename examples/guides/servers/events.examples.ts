@@ -187,19 +187,19 @@ for (const delivery of ['push', 'poll'] as const) {
     }
 }
 
-// An open subscription gets nothing emitted while its user has no access.
+// A live push stream gets nothing emitted while its user has no access.
 grants.set('bob', ['incidents']);
 const sameName = await bob.subscriber
     .subscribe({ name: 'ticket.updated', arguments: { queue: 'incidents' } })
     .catch((error: unknown) => error);
 claim(sameName instanceof ClientEventsError && sameName.kind === 'forbidden', 'the incident grant must not open a queue of that name');
-const watching = await bob.subscriber.subscribe({ name: 'incident.created', arguments: {} });
+const watching = await bob.subscriber.subscribe({ name: 'incident.created', arguments: {}, delivery: 'push' });
 grants.delete('bob');
 await incidents.emit({ data: { incidentId: 'hidden', title: 'Hidden', severity: 'P3' } });
 await new Promise(resolve => setTimeout(resolve, 50));
 grants.set('bob', ['incidents']);
 await incidents.emit({ data: { incidentId: 'shown', title: 'Shown', severity: 'P3' } });
-claim(JSON.stringify(await take(watching, 1)).includes('shown'), 'match must keep an incident from a user who lost access');
+claim(JSON.stringify(await take(watching, 1)).includes('shown'), 'push: match must keep an incident from a user who lost access');
 await bob.client.close();
 
 // Terminate one subscription; its client's loop ends with the error.
