@@ -95,6 +95,24 @@ export class IssuerMismatchError extends OAuthClientFlowError {
 }
 
 /**
+ * Thrown by `registerClient()` when authorization server metadata omits
+ * `registration_endpoint`. No registration request is sent.
+ */
+export class DynamicClientRegistrationUnsupportedError extends OAuthClientFlowError {
+    static {
+        Object.defineProperty(this, 'mcpBrand', { value: 'mcp.DynamicClientRegistrationUnsupportedError' });
+    }
+
+    constructor() {
+        super(
+            'Incompatible auth server: does not support dynamic client registration. ' +
+                'Provide pre-registered client information via provider.clientInformation() ' +
+                'or use a Client ID Metadata Document (CIMD) if the authorization server advertises support.'
+        );
+    }
+}
+
+/**
  * Thrown by `registerClient()` when the authorization server rejects a
  * Dynamic Client Registration request. Carries the HTTP status, the raw
  * response body, and the metadata that was submitted, so callers can inspect

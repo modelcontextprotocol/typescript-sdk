@@ -87,6 +87,7 @@ describe('error brand conformance (client export surface)', () => {
         );
         expect(brands).toEqual({
             AuthorizationServerMismatchError: 'mcp.AuthorizationServerMismatchError',
+            DynamicClientRegistrationUnsupportedError: 'mcp.DynamicClientRegistrationUnsupportedError',
             EventsError: 'mcp.EventsError',
             InsecureTokenEndpointError: 'mcp.InsecureTokenEndpointError',
             InsufficientScopeError: 'mcp.InsufficientScopeError',

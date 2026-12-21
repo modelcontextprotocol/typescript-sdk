@@ -46,6 +46,7 @@ export {
 } from './client/auth';
 export {
     AuthorizationServerMismatchError,
+    DynamicClientRegistrationUnsupportedError,
     InsecureTokenEndpointError,
     InsufficientScopeError,
     IssuerMismatchError,
