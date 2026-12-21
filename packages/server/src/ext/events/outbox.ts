@@ -13,7 +13,7 @@ const MAX_MESSAGES = 100;
 // Keeps a subscription's record under 1 MiB.
 const MAX_OUTBOX_BYTES = 3 * MAX_BODY_BYTES;
 
-interface Message {
+export interface Message {
     readonly webhookId: string;
     readonly event?: EventOccurrence;
     readonly control?: WebhookControlBody;

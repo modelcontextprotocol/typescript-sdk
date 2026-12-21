@@ -20,7 +20,7 @@ import {
 export const WAITS = 40;
 export const WAIT_MS = 200;
 
-type Post = (webhookId: string, body: string) => Promise<WebhookSendOutcome>;
+export type Post = (webhookId: string, body: string) => Promise<WebhookSendOutcome>;
 type Bucket = Array<[subject: string, until: number]>;
 
 // Changes the unexpired marks of `subject`; subjects share 256 records that each write prunes, so none needs cleaning up.
