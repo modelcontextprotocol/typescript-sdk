@@ -247,6 +247,27 @@ export interface EmitOnlyEventHandle<P> extends EventHandle {
 }
 
 /**
+ * The handle of a `check` event type.
+ *
+ * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+ *
+ * @experimental
+ */
+export interface CheckEventHandle extends EventHandle {
+    /**
+     * Queues a run of `check` for every webhook subscription of the type in the store, and the delivery of what it
+     * returns, on any server that shares the store; `settled()` waits for both. Call it when something happened
+     * upstream, with a cursor from before the new events (`null` for a type without replay). A subscription is read
+     * from that cursor, page after page, unless this process runs its `check` loop: it is then read from the loop's
+     * position. One call covers every event after its cursor, so call it once for a batch, and in cursor order. It
+     * reads at most 10 000 events for a subscription; a `gap` tells of more where no loop reads on. Poll and push are
+     * not affected. It throws when the registration was removed or replaced, and `TypeError` for a cursor that is
+     * neither a string nor `null`; without webhook delivery it does nothing.
+     */
+    checkNow(cursor: string | null): void;
+}
+
+/**
  * One webhook POST for a {@linkcode WebhookSender} to send.
  *
  * Experimental: Events (SEP-3415) is new; this API may change in a minor release.

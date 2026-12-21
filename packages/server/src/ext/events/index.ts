@@ -7,6 +7,7 @@ export { InMemoryWebhookSubscriptionStore } from './store';
 export type {
     CheckContext,
     CheckEventDefinition,
+    CheckEventHandle,
     EmitOnlyEventDefinition,
     EmitOnlyEventHandle,
     EventContext,

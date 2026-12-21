@@ -4038,6 +4038,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             "A server rebuilt over the same WebhookSubscriptionStore keeps delivering an emit-only type to a stored subscription, without a resubscribe or a new verification; a check type resumes at the subscription's next refresh, from the cursor the client supplies."
     },
+    'typescript:events:check:check-now': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior:
+            "checkNow(cursor) on a check type's handle delivers the events check returns since the cursor to a webhook subscription made on another server that shares the WebhookSubscriptionStore, once settled() resolves; a poll from that cursor returns the same eventId."
+    },
     'typescript:events:trusted-origins': {
         ...EVENTS_CELLS,
         source: 'sdk',

@@ -3,8 +3,8 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import * as z from 'zod/v4';
 
 import type { SubscriptionSource } from '../../../src/ext/events/extension';
-import type { EmitOnlyEventDefinition, EventInput, ListEventsResult } from '../../../src/ext/events/index';
-import { EventsError, EventsExtension } from '../../../src/ext/events/index';
+import type { CheckEventHandle, EmitOnlyEventDefinition, EventInput, ListEventsResult } from '../../../src/ext/events/index';
+import { EventsError, EventsExtension, InMemoryWebhookSubscriptionStore } from '../../../src/ext/events/index';
 import type { EventsTestHook } from '../../../src/ext/events/testHook';
 import { McpServer } from '../../../src/server/mcp';
 import { legacyAdvertisedCapabilities } from '../../../src/server/modernOnlyExtensions';
@@ -230,6 +230,46 @@ describe('registerEvent', () => {
             .parameter(0)
             .toEqualTypeOf<EventInput<{ n: number }>>();
         expectTypeOf(checkHandle.update).toBeCallableWith({ description: 'v2' });
+    });
+
+    it('types checkNow() only on check handles, with a string or null cursor', () => {
+        const events = new EventsExtension();
+        const checkHandle = events.registerEvent('a', { payloadSchema: P, check: tick });
+        expectTypeOf(checkHandle).toEqualTypeOf<CheckEventHandle>();
+        expectTypeOf(checkHandle.checkNow).parameter(0).toEqualTypeOf<string | null>();
+        const emitHandle = events.registerEvent('b', { emitOnly: true, payloadSchema: P });
+        // @ts-expect-error no checkNow on an emit-only type
+        void emitHandle.checkNow;
+        expect(emitHandle).not.toHaveProperty('checkNow');
+    });
+
+    it('checkNow() refuses a cursor that is not a string or null, and a handle whose registration was removed', () => {
+        const events = new EventsExtension();
+        const handle = events.registerEvent('tick', { payloadSchema: P, check: tick });
+        expect(() => handle.checkNow(7 as unknown as string)).toThrow(TypeError);
+        expect(() => handle.checkNow(undefined as unknown as string)).toThrow(TypeError);
+        handle.checkNow('0');
+        handle.checkNow(null);
+        handle.remove();
+        expect(() => handle.checkNow('0')).toThrow(/removed or replaced/);
+    });
+
+    it('checkNow() does nothing without webhook delivery, or for a type that turns it off', async () => {
+        const check = vi.fn(tick);
+        const plain = new EventsExtension();
+        plain.registerEvent('tick', { payloadSchema: P, check }).checkNow('0');
+        await plain.settled();
+
+        const webhookStore = new InMemoryWebhookSubscriptionStore();
+        const listByName = vi.spyOn(webhookStore, 'listByName');
+        const hooked = new EventsExtension({ webhookTtlMs: 60_000, webhookSender, webhookStore, getPrincipal: () => 'u1' });
+        hooked.registerEvent('tick', { payloadSchema: P, check, delivery: { webhook: false } }).checkNow('0');
+        await hooked.settled();
+        expect(listByName).not.toHaveBeenCalled();
+        hooked.registerEvent('tock', { payloadSchema: P, check }).checkNow('0');
+        await hooked.settled();
+        expect(listByName).toHaveBeenCalledExactlyOnceWith('tock');
+        expect(check).not.toHaveBeenCalled();
     });
 
     it('types transform to take the payload schema output and return its input, which the SDK parses as it parses an emit', () => {

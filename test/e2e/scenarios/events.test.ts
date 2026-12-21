@@ -1408,6 +1408,49 @@ verifies('typescript:events:store:restart', async ({ transport }: TestArgs) => {
     }
 });
 
+verifies('typescript:events:check:check-now', async ({ transport }: TestArgs) => {
+    const posts: Post[] = [];
+    const { client, clientEvents } = eventsClient({ ...FAST, webhook: { url: HOOK_URL, secretProvider: () => SECRET } });
+    const options = webhookOptions(senderTo(clientEvents.createWebhookHandler(), posts), {
+        webhookStore: new InMemoryWebhookSubscriptionStore(),
+        // No run of the check loop falls within the test: only checkNow() delivers.
+        checkIntervalMs: 3_600_000
+    });
+    // The upstream every server reads; a cursor counts its entries.
+    const upstream: string[] = [];
+    const build = () => {
+        const events = new EventsExtension(options);
+        const ticket = events.registerEvent('ticket', {
+            payloadSchema: NotePayload,
+            check: (_ctx, _args, cursor) => {
+                const from = cursor === null ? upstream.length : Number(cursor);
+                const page = upstream.slice(from).map((text, index) => ({ eventId: `t${from + index}`, data: { text } }));
+                return { events: page, cursor: String(upstream.length) };
+            }
+        });
+        return { events, ticket };
+    };
+    let replica = build();
+    await using _ = await wire(transport, () => serving(replica.events)(), client, EVENTS_WIRE);
+    const subscription = await clientEvents.subscribe<Note>({ name: 'ticket' });
+    expect(subscription.deliveryMode).toBe('webhook');
+
+    // A server started later, which holds nothing of the subscription in memory, learns of a new entry.
+    await pause(5);
+    replica = build();
+    const before = String(upstream.length);
+    upstream.push('seen by another server');
+    replica.ticket.checkNow(before);
+    await replica.events.settled();
+    expect(posts.map(post => post.json.type ?? post.json.eventId)).toEqual(['verification', 't0']);
+    expect(await take(subscription)).toEqual([{ text: 'seen by another server' }]);
+
+    await expect(raw(client, 'events/poll', { name: 'ticket', cursor: before })).resolves.toMatchObject({
+        events: [{ eventId: 't0', data: { text: 'seen by another server' } }]
+    });
+    await subscription.cancel();
+});
+
 verifies('typescript:events:trusted-origins', async ({ transport }: TestArgs) => {
     const ORIGIN = 'http://127.0.0.1:9000';
     const posts: Post[] = [];

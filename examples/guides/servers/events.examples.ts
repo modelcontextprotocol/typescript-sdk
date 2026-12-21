@@ -366,7 +366,45 @@ await redeliverWebhook({
 });
 claim(queued.length === 0, 'nothing failed, so nothing may reach the queue');
 
+//#region serverless_check
+// Your upstream: here, a log of order changes that every instance reads, where a cursor is a position in the log.
+const orderLog: Array<{ orderId: string; status: string }> = [];
+
+const orderChanges = serverless.registerEvent('order.changed', {
+    description: 'An order changed status',
+    payloadSchema: z.object({ orderId: z.string(), status: z.string() }),
+    check: (ctx, _args, cursor) => {
+        if (cursor === null) return { events: [], cursor: String(orderLog.length) };
+        const from = Number(cursor);
+        const to = Math.min(orderLog.length, from + (ctx.maxEvents ?? orderLog.length));
+        return {
+            events: orderLog.slice(from, to).map((change, index) => ({ eventId: `change-${from + index + 1}`, data: change })),
+            cursor: String(to),
+            hasMore: to < orderLog.length
+        };
+    }
+});
+
+// The function that records a change: it writes the log, has `check` read it from the cursor before the change, then waits for the webhook POSTs.
+async function recordOrderChange(change: { orderId: string; status: string }, context: InvocationContext): Promise<void> {
+    const position = orderLog.push(change);
+    orderChanges.checkNow(String(position - 1));
+    const signal = AbortSignal.timeout(Math.max(0, context.getRemainingTimeInMillis() - 5000));
+    await serverless.settled({ signal }).catch(() => {});
+}
+//#endregion serverless_check
+
+// With no webhook subscription to the type, checkNow() and settled() resolve; a poll from the cursor before the change reads it.
+await recordOrderChange({ orderId: 'O-1', status: 'paid' }, { getRemainingTimeInMillis: () => 30_000 });
+const orderHandler = createMcpHandler(() => new McpServer({ name: 'orders', version: '1.0.0' }, { extensions: [serverless] }));
+const orderDesk = await connect(orderHandler);
+const orderEvents = await orderDesk.subscriber.subscribe({ name: 'order.changed', arguments: {}, cursor: '0', delivery: 'poll' });
+claim(
+    JSON.stringify(await take(orderEvents, 1)) === JSON.stringify([{ orderId: 'O-1', status: 'paid' }]),
+    'a poll from the cursor passed to checkNow() must read the change'
+);
+
 for (const extension of [webhookEvents, replicated, serverless])
     new McpServer({ name: 'docs-check', version: '1.0.0' }, { extensions: [extension] });
-for (const { client } of [helpdesk, plain, hooked]) await client.close();
-for (const target of [handler, jsonOnly, firstHandler]) await target.close();
+for (const { client } of [helpdesk, plain, hooked, orderDesk]) await client.close();
+for (const target of [handler, jsonOnly, firstHandler, orderHandler]) await target.close();

@@ -32,6 +32,8 @@ const FAN_OUT_RETRY_DELAYS_MS = [100, 200];
 const DROP_REPORT_INTERVAL_MS = 60_000;
 // The longest `delivery.url` accepted, which bounds what the verification limits and the records hold per subscription.
 const MAX_CALLBACK_URL_LENGTH = 2048;
+// The most pages a checkNow() pass reads for one subscription: as many events as the engine holds.
+const MAX_PASS_PAGES = MAX_HELD_MESSAGES / DEFAULT_MAX_EVENTS;
 
 const encoder = new TextEncoder();
 let unwatched: AbortSignal | undefined;
@@ -78,9 +80,10 @@ interface Watched {
     // That read is queued.
     reading?: boolean;
     expiry?: ReturnType<typeof setTimeout>;
-    // A check type's loop: the position checked up to, and the next check.
+    // A check type's loop: the position checked up to, the next check, and when it is due (infinite while it waits for acknowledgements).
     position: string | null;
     checkTimer?: ReturnType<typeof setTimeout>;
+    checkAt: number;
     // The request that started the watch here carried a cursor and `maxAgeMs`: its receipt time less `maxAgeMs`, before which no run of a check type's loop delivers an event.
     floor?: number;
     // The pages being read continue a run of truncated ones the subscriber was already told of, by the subscribe answer or a gap envelope.
@@ -90,6 +93,9 @@ interface Watched {
     // The cursor of the first refresh this process answered, when that answer was a gap, until the next refresh: one that carries it again retries after a lost answer.
     gapCursor?: string | null;
 }
+
+// What a page of `check` reads from and moves: a watch's loop, or a checkNow() pass where no loop runs.
+type CheckState = Pick<Watched, 'entry' | 'ctx' | 'args' | 'position' | 'floor' | 'skipping' | 'fromNow'>;
 
 // A subscribe request in flight for one id, from the id's derivation until it answers.
 interface Subscribing {
@@ -147,6 +153,8 @@ interface TypeQueue {
 interface Pass extends Task {
     readonly entry: RegisteredEvent;
     readonly emits: Emitted[];
+    // A checkNow() pass, which holds no emits: the cursor it reads `check` from where no loop runs.
+    readonly since?: string | null;
     dropped: boolean;
 }
 
@@ -330,32 +338,44 @@ export class WebhookSubscriptions implements SubscriptionSource {
         const entry = this.#deps.registry.get(name);
         // A type that offers no webhook delivery has no webhook subscriptions to list.
         if (entry === undefined || entry.definition.delivery?.webhook === false) return;
-        let pass = this.#pending.get(name);
-        // An emit of an updated or re-registered type starts a pass of its own.
-        if (pass?.entry !== entry) {
-            const started: Pass = {
-                what: 'a pass',
-                entry,
-                emits: [],
-                dropped: false,
-                stranded: false,
-                run: () => {
-                    if (this.#pending.get(name) === started) this.#pending.delete(name);
-                    if (this.#failedPasses.delete(name)) started.dropped = true;
-                    return this.#deliverPass(started).catch((error: unknown) => this.#deps.report(error));
-                },
-                // As a pass that failed for good: the next pass gives every subscription it reaches a gap.
-                lost: () => this.#failedPasses.add(name)
-            };
-            this.#pending.set(name, started);
-            this.#queueTask(name, started);
-            pass = started;
-        }
+        const pass = this.#passFor(name, entry);
         pass.emits.push({ buffered, cursor, previous });
         if (pass.emits.length <= MAX_HELD_MESSAGES) return;
         const oldest = pass.emits.shift()!;
         pass.dropped = true;
         this.#reportDrop(name, oldest.buffered.occurrence.eventId);
+    }
+
+    // Queues a pass that runs `check` for each stored subscription of a check type, from `since` where this process runs no loop for it, after the type's earlier passes; it never waits on `check`, a receiver or the store.
+    checkNow(name: string, since: string | null): void {
+        this.#recover();
+        const entry = this.#deps.registry.get(name);
+        if (entry === undefined || entry.definition.delivery?.webhook === false) return;
+        this.#passFor(name, entry, since);
+    }
+
+    // The type's pass not yet started, when it is of this registration and cursor, else a new one behind it: an emit of an updated or re-registered type, or a checkNow() with another cursor, starts a pass of its own.
+    #passFor(name: string, entry: RegisteredEvent, since?: string | null): Pass {
+        const pending = this.#pending.get(name);
+        if (pending?.entry === entry && pending.since === since) return pending;
+        const started: Pass = {
+            what: 'a pass',
+            entry,
+            emits: [],
+            since,
+            dropped: false,
+            stranded: false,
+            run: () => {
+                if (this.#pending.get(name) === started) this.#pending.delete(name);
+                if (this.#failedPasses.delete(name)) started.dropped = true;
+                return this.#deliverPass(started).catch((error: unknown) => this.#deps.report(error));
+            },
+            // As a pass that failed for good: the next pass gives every subscription it reaches a gap.
+            lost: () => this.#failedPasses.add(name)
+        };
+        this.#pending.set(name, started);
+        this.#queueTask(name, started);
+        return started;
     }
 
     // Moves the watches of `previous` to its updated registration, so their next check parses with its schemas.
@@ -695,7 +715,18 @@ export class WebhookSubscriptions implements SubscriptionSource {
         const ended = new AbortController();
         const ctx = makeContext({ name: entry.name, subscriptionId: id, principal, mode: 'webhook', signal: ended.signal });
         const unarmed = Number.POSITIVE_INFINITY;
-        return { id, entry, ended, ctx, args, created, expiresAt: unarmed, readAt: unarmed, position: null };
+        return {
+            id,
+            entry,
+            ended,
+            ctx,
+            args,
+            created,
+            expiresAt: unarmed,
+            readAt: unarmed,
+            position: null,
+            checkAt: Number.NEGATIVE_INFINITY
+        };
     }
 
     // The watches this process created within their grant whose principal `matches`, and the creates still starting; a watch whose read at expiry is due gets it queued.
@@ -948,7 +979,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
                         this.#later(record.id, () => this.#recheck(record.id));
                         continue;
                     }
-                    await this.#deliverTo(record, pass);
+                    await (pass.entry.kind === 'check' ? this.#checkFor(record, pass) : this.#deliverTo(record, pass));
                 }
                 return;
             } catch (error) {
@@ -1016,28 +1047,30 @@ export class WebhookSubscriptions implements SubscriptionSource {
         );
     }
 
+    // A check type's events, which its upstream keeps: a process that starts delivering them marks no gap.
     #send(record: WebhookSubscriptionRecord, batch: Batch, seed: string | null): void {
-        for (const event of batch.events) this.#engine.deliver(record, event, event.cursor ?? null, seed);
+        for (const event of batch.events) this.#engine.deliver(record, event, event.cursor ?? null, seed, true);
     }
 
     // The next run of a check type's loop: after a page with more waiting that moved on, at once once the engine has delivered everything of the subscription; otherwise an interval later.
     #schedule(watched: Watched, more = false): void {
         if (!more) {
-            watched.checkTimer = unref(
-                setTimeout(() => void this.#check(watched), Math.min(this.#deps.checkIntervalMs, MAX_TIMER_DELAY_MS))
-            );
+            const delay = Math.min(this.#deps.checkIntervalMs, MAX_TIMER_DELAY_MS);
+            watched.checkAt = Date.now() + delay;
+            watched.checkTimer = unref(setTimeout(() => void this.#check(watched), delay));
             return;
         }
+        watched.checkAt = Number.POSITIVE_INFINITY;
         this.#engine.whenIdle(watched.id, () => {
             if (this.#watched.get(watched.id) !== watched) return;
+            watched.checkAt = Date.now();
             watched.checkTimer = unref(setTimeout(() => void this.#check(watched), 0));
         });
     }
 
-    // One run of a check type's loop, a page of at most DEFAULT_MAX_EVENTS events since the last run, and a `gap` envelope for a truncated result.
+    // One run of a check type's loop: a page since the last run.
     async #check(watched: Watched): Promise<void> {
         const { id, entry } = watched;
-        const from = watched.position;
         let more = false;
         try {
             const record = await this.#deps.store.get(id);
@@ -1046,24 +1079,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
                 // The expiry path decides; it stops this loop unless the record was refreshed meanwhile.
                 this.#later(id, () => this.#recheck(id));
             } else {
-                const maxAgeMs = maxAgeSince(watched.floor);
-                const ctx = makeContext({ ...watched.ctx, maxEvents: DEFAULT_MAX_EVENTS, maxAgeMs });
-                const result = await entry.definition.check!(ctx, watched.args, from);
-                // Taken over from no cursor, a type with replay starts from the cursor of the first call, as a subscription from now does.
-                const start = watched.fromNow === true && result.cursor !== null;
-                watched.fromNow = false;
-                const batch = start
-                    ? { cursor: result.cursor, truncated: false, events: [], position: result.cursor }
-                    : await checkedBatch(entry, from, result, maxAgeMs, this.#deps.report);
-                if (this.#watched.get(id) !== watched) return;
-                this.#send(record, batch, from);
-                // A quiet batch moves the watermark to the upstream cursor once nothing awaits an answer, so the refresh cursor advances.
-                if (batch.events.length === 0) this.#engine.advance(id, batch.position);
-                // One gap per run of truncated pages, marked and sent at once at the watermark of each attempt as for abandoned events (the batch cursor without one); a page continuing a run already told of sends none.
-                if (batch.truncated && watched.skipping !== true) this.#engine.sendGap(record, batch.cursor);
-                watched.position = batch.position;
-                more = pagesOn(batch, from);
-                watched.skipping = batch.truncated && more;
+                more = await this.#page(record, watched, () => this.#watched.get(id) === watched);
             }
         } catch (error) {
             if (this.#watched.get(id) !== watched) return;
@@ -1077,6 +1093,72 @@ export class WebhookSubscriptions implements SubscriptionSource {
             }
             this.#deps.report(error);
         }
+        if (this.#watched.get(id) !== watched) return;
         this.#schedule(watched, more);
+    }
+
+    // One page of at most DEFAULT_MAX_EVENTS events since `state.position`, handed to the engine with a `gap` envelope for a truncated result, unless `current()` fails or another page moved the position meanwhile; resolves to whether more wait.
+    async #page(record: WebhookSubscriptionRecord, state: CheckState, current: () => boolean): Promise<boolean> {
+        const { entry } = state;
+        const from = state.position;
+        const maxAgeMs = maxAgeSince(state.floor);
+        const ctx = makeContext({ ...state.ctx, maxEvents: DEFAULT_MAX_EVENTS, maxAgeMs });
+        const result = await entry.definition.check!(ctx, state.args, from);
+        // Taken over from no cursor, a type with replay starts from the cursor of the first call, as a subscription from now does.
+        const start = state.fromNow === true && result.cursor !== null;
+        state.fromNow = false;
+        const batch = start
+            ? { cursor: result.cursor, truncated: false, events: [], position: result.cursor }
+            : await checkedBatch(entry, from, result, maxAgeMs, this.#deps.report);
+        if (!current() || state.position !== from) return false;
+        this.#send(record, batch, from);
+        // A quiet batch moves the watermark to the upstream cursor once nothing awaits an answer, so the refresh cursor advances.
+        if (batch.events.length === 0) this.#engine.advance(record.id, batch.position);
+        // One gap per run of truncated pages, marked and sent at once at the watermark of each attempt as for abandoned events (the batch cursor without one); a page continuing a run already told of sends none.
+        if (batch.truncated && state.skipping !== true) this.#engine.sendGap(record, batch.cursor);
+        state.position = batch.position;
+        const more = pagesOn(batch, from);
+        state.skipping = batch.truncated && more;
+        return more;
+    }
+
+    // A checkNow() pass for one subscription: pages of `check` to the end, at most MAX_PASS_PAGES and then a gap. Where this process's loop for it is live (not past due by an interval, and past its start from now) the pages read from and move the loop's position, so each event goes once; elsewhere they read from the pass's cursor, and what the pass could not read is marked as a gap.
+    async #checkFor(record: WebhookSubscriptionRecord, pass: Pass): Promise<void> {
+        const { entry } = pass;
+        const watched = this.#watched.get(record.id);
+        const live = watched !== undefined && watched.fromNow !== true && Date.now() <= watched.checkAt + this.#deps.checkIntervalMs;
+        let state: CheckState;
+        if (live) state = watched;
+        else {
+            const args = watched?.args ?? (await this.#argumentsOf(entry, record));
+            if (args === undefined || pass.stranded) return;
+            const since = pass.since ?? null;
+            state = { entry, ctx: this.#contextOf(record, unwatchedSignal()), args, position: since, fromNow: since === null };
+            // The pass before it failed for good, and no loop here reads what it left.
+            if (pass.dropped) this.#engine.markGap(record, since);
+        }
+        const current = (): boolean => !pass.stranded && (!live || this.#watched.get(record.id) === watched);
+        try {
+            for (let pages = 1; await this.#page(record, state, current); pages++) {
+                pass.progressAt = Date.now();
+                if (pages < MAX_PASS_PAGES) continue;
+                if (!live) this.#engine.sendGap(record, state.position);
+                break;
+            }
+        } catch (error) {
+            if (error instanceof EventsError && TERMINAL_KINDS.has(error.kind)) {
+                // Waits for the delete's answer only, so an onUnsubscribe that awaits settled() does not wait for this pass.
+                await new Promise<void>(resolve => {
+                    this.#end(record.id, entry.name, error, resolve)
+                        .catch((error_: unknown) => this.#deps.report(error_))
+                        .finally(resolve);
+                });
+            } else {
+                this.#deps.report(error);
+                // No loop here reads again what this call did not.
+                if (!live) this.#engine.markGap(record, state.position);
+            }
+        }
+        pass.progressAt = Date.now();
     }
 }

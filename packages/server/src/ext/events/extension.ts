@@ -33,6 +33,7 @@ import { InMemoryWebhookSubscriptionStore } from './store';
 import { installTestHook } from './testHook';
 import type {
     CheckEventDefinition,
+    CheckEventHandle,
     EmitOnlyEventDefinition,
     EmitOnlyEventHandle,
     EventHandle,
@@ -371,7 +372,7 @@ export class EventsExtension implements ServerExtension {
     registerEvent<I extends StandardSchemaWithJSON = DefaultSchema, P extends StandardSchemaWithJSON = DefaultSchema>(
         name: string,
         definition: CheckEventDefinition<I, P>
-    ): EventHandle;
+    ): CheckEventHandle;
     registerEvent(name: string, definition: AnyEventDefinition): EventHandle {
         assertKind(name, definition);
         if (deliveryModes(definition.delivery, this.#webhookEnabled).length === 0) {
@@ -412,7 +413,17 @@ export class EventsExtension implements ServerExtension {
             },
             terminate: (error, options) => this.#terminate(name, error, options?.subscriptionId)
         };
-        if (definition.emitOnly !== true) return handle;
+        if (definition.emitOnly !== true) {
+            const checked: CheckEventHandle = {
+                ...handle,
+                checkNow: cursor => {
+                    assertCurrent();
+                    if (typeof cursor !== 'string' && cursor !== null) throw new TypeError('checkNow: cursor must be a string or null');
+                    this.#webhooks?.checkNow(name, cursor);
+                }
+            };
+            return checked;
+        }
         const emitOnly: EmitOnlyEventHandle<unknown> = {
             ...handle,
             emit: async input => {
@@ -424,19 +435,19 @@ export class EventsExtension implements ServerExtension {
     }
 
     /**
-     * Waits for every webhook fan-out pass, and every replay of a new emit-only subscription, started so far to run,
-     * for every termination applied for a subscribe or refresh given up on after 60 seconds to have its delete answered
-     * or be given up on, and for every event POST and `gap` or `terminated` body to be acknowledged, refused (410 or
-     * 413) or abandoned after its last retry, or handed to `webhookRetryQueue` once that call settles, including work
-     * started while it waits.
+     * Waits for every webhook fan-out pass, of an `emit()` or a `checkNow()`, and every replay of a new emit-only
+     * subscription, started so far to run, for every termination applied for a subscribe or refresh given up on after
+     * 60 seconds to have its delete answered or be given up on, and for every event POST and `gap` or `terminated` body
+     * to be acknowledged, refused (410 or 413) or abandoned after its last retry, or handed to `webhookRetryQueue` once
+     * that call settles, including work started while it waits.
      * A POST or `webhookRetryQueue` call unanswered more than 60 seconds after it started, or a pass or replay that has
      * made no progress for more than 60 seconds, such as one the host dropped when the request that started it ended,
      * counts as failed the next time webhook delivery is used; a waiting `settled()` looks once a second. It does not
      * wait for messages held while a subscription's delivery is suspended, `check` loops, expiry timers, push or poll.
      * It rejects with the signal's reason once `signal` aborts, and resolves at once without webhook delivery.
      *
-     * For hosts that freeze or end the process once a request is answered: `await` it after `emit()`, or pass it to
-     * `waitUntil` with a `signal` that ends it within the host's time limit.
+     * For hosts that freeze or end the process once a request is answered: `await` it after `emit()` or `checkNow()`,
+     * or pass it to `waitUntil` with a `signal` that ends it within the host's time limit.
      *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
      *
