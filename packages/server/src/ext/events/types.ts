@@ -23,7 +23,10 @@ export interface EventContext {
     readonly principal: string | null;
     /** How the subscription's events are delivered. */
     readonly mode: DeliveryMode;
-    /** Aborts when the request or the subscription ends. */
+    /**
+     * Aborts when the request or the subscription ends. For a webhook subscription in `storage` it aborts only when
+     * the subscribe fails or a `check` times out, so clean up in `onUnsubscribe`.
+     */
     readonly signal: AbortSignal;
 }
 
@@ -227,6 +230,8 @@ export interface EventHandle {
      * the client reads what its socket already holds, or closes when the client disconnects. A poll lease answers
      * its next poll with `error`; a later poll for the same principal, event name and arguments, such as from
      * another client that shares the lease, starts a new lease and runs `onSubscribe` again.
+     *
+     * With `storage` it takes effect at once: events a subscription has not read from the log yet are not sent.
      */
     terminate(error: EventsError, options?: { subscriptionId?: string }): Promise<void>;
 }
@@ -244,8 +249,8 @@ export interface EmitOnlyEventHandle<P> extends EventHandle {
      * shaped per subscription by `transform`. Route an event meant for one subscriber with `match`, on the
      * subscription's arguments or `ctx.principal`.
      *
-     * With `storage` it rejects when the storage or `schedule` does. Call it again with the same `eventId`: an
-     * event the log already holds is not added twice.
+     * With `storage` it rejects when the storage or `schedule` does. Call it again: an event whose `eventId`,
+     * `data` and `_meta` the log already holds is not added twice.
      */
     emit(input: EventInput<P>): Promise<void>;
 }

@@ -33,6 +33,8 @@ export interface Outbox {
     taken?: string[];
     // Events may be waiting after `position`.
     more?: boolean;
+    // The last page was skipped whole and told of, so the next continues the same gap.
+    skipping?: boolean;
     messages: Message[];
     // Running totals of losses, and of those the subscriber was told of.
     lost: number;
@@ -65,13 +67,12 @@ export function addControl(outbox: Outbox, control: WebhookControlBody): void {
 }
 
 function signalGap(outbox: Outbox): void {
-    if (outbox.position === null || outbox.told === outbox.lost || outbox.messages.some(message => message.control)) return;
+    if (outbox.told === outbox.lost || outbox.messages.some(message => message.control)) return;
     addControl(outbox, { type: 'gap', cursor: outbox.position });
 }
 
-// A type without replay has no position to report a gap at.
 function markLost(outbox: Outbox): void {
-    if (outbox.position !== null) outbox.lost += 1;
+    outbox.lost += 1;
     signalGap(outbox);
 }
 
@@ -92,7 +93,8 @@ export function admit(outbox: Outbox, batch: Batch, more: boolean, abandoned: st
     const earlier = new Set(outbox.taken);
     const taken = [...earlier];
     let bytes = byteLength(JSON.stringify(outbox.messages));
-    let lost = batch.truncated;
+    let lost = batch.truncated && outbox.skipping !== true;
+    outbox.skipping = batch.truncated && more && batch.events.length === 0;
     let partial = false;
     let before = batch.cursor;
     for (const event of batch.events) {
@@ -100,8 +102,7 @@ export function admit(outbox: Outbox, batch: Batch, more: boolean, abandoned: st
             const message: Message = { webhookId: generateWebhookId(), event, before, attempts: 0, dueAt: 0 };
             const size = byteLength(JSON.stringify(message));
             const fits = bytes + size <= MAX_OUTBOX_BYTES;
-            // A page without replay cannot be read again.
-            if (byteLength(JSON.stringify(event)) > MAX_BODY_BYTES || (!fits && batch.position === null)) {
+            if (byteLength(JSON.stringify(event)) > MAX_BODY_BYTES) {
                 abandoned.push(`event ${event.eventId} for its size`);
                 lost = true;
             } else if (fits) {

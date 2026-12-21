@@ -66,9 +66,12 @@ async function handshake(storage: EventsStorage, principal: string, url: string,
     const host = new URL(url).hostname.toLowerCase();
     const until = Date.now() + VERIFICATION_WINDOW_MS;
     const take = async (subject: string[], max: number): Promise<string[]> => {
-        const taken = await marks(storage, subject, held => (held.length < max ? [[...held, until], true] : [held, false]));
-        if (!taken) throw verificationLimit(QUEUE_FULL_RETRY_MS);
-        return subject;
+        const freeAt = await marks(storage, subject, held =>
+            held.length < max ? [[...held, until], undefined] : [held, Math.min(...held)]
+        );
+        if (freeAt === undefined) return subject;
+        // A principal's marks may be attempts in flight, which free up sooner.
+        throw verificationLimit(subject[0] === 'host' ? Math.max(1, freeAt - Date.now()) : QUEUE_FULL_RETRY_MS);
     };
     // A principal's attempt counts as failed from before the POST, so concurrent ones cannot all pass the limit.
     const charged: string[][] = [];

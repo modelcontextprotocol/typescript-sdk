@@ -160,18 +160,21 @@ const onJob = (job: EventsJob) => durable.deliver(job);
 const onCron = () => durable.deliver();
 ```
 
-An `EventsStorage` is five methods over opaque strings: `get`, `swap` (compare-and-set) and `keys` for records, and `append` and `read` for logs. Reads must see earlier writes, so an eventually consistent store will not do. Records hold webhook secrets; encrypt `value` in your implementation to protect them at rest. Retention is yours: delete a log's oldest entries when you like, and subscribers that had not read them are told of a gap.
+An `EventsStorage` is five methods over opaque strings: `get`, `swap` (compare-and-set) and `keys` for records, and `append` and `read` for logs. Reads must see earlier writes, so an eventually consistent store will not do. Records hold webhook secrets; encrypt `value` in your implementation to protect them at rest, and keep old keys readable, as a record that cannot be read never expires. A storage error's message reaches the client, so keep values out of it. Retention is yours: delete a log's oldest entries when you like, and subscribers that had not read them are told of a gap.
 
 A job only says when to look at the storage, so your queue may run it early or twice. The cron call to `deliver()` picks up lost jobs, runs `check` types and ends expired subscriptions. When a `check` type has something new, call `deliver({ name })` to send it at once.
 
 With no queue, pass `schedule: () => {}` and call `deliver()` yourself. In a long-lived process, leave `schedule` out to use timers, and call `deliver()` at startup to resume what the last process left.
 
 - `storage` replaces `emitBuffer`, `webhookStore`, `webhookRetryQueue` and `replay: false`. The next two sections describe a server without it.
-- Webhook delivery is at least once: a POST whose instance died is due again 65 seconds after it started, under the same `webhook-id`. Delivery is never suspended, but later events wait while 100 of a subscription's events, or 384 KiB of them, are unsettled.
+- Give every instance the same options and event types. One without the webhook options or the type sends nothing new for it and skips its `onUnsubscribe`; without the options its `terminate` does not reach webhooks either.
+- A `check` type needs cursors for webhook delivery: if it returns `cursor: null` the subscribe is refused, so set `delivery: { webhook: false }` on it. A job gives up on a `check` after 60 seconds.
+- Webhook delivery is at least once: a POST whose instance died is due again 65 seconds after it started, under the same `webhook-id`, and counts as a failed attempt. Delivery is never suspended, but later events wait while 100 of a subscription's events, or 384 KiB of them, are unsettled.
 - A job for an event type reads, and may write, each of its webhook subscriptions. The job of an `emit()` is split through `schedule` into jobs of 16 subscriptions; `deliver()` and `deliver({ name })` serve them all in one call.
-- `maxSubscriptions` and the verification limits count webhook subscriptions across the storage.
+- `maxSubscriptions` and the verification limits count across the storage, so all instances together verify at most ten endpoints a minute per callback host. A terminated subscription counts until its `terminated` POST is done.
 - Push streams read the log every `checkIntervalMs`. They and poll leases still belong to one process, so `terminate` on another does not reach them.
-- A type's log outlives `remove()` and schema changes, so give a breaking change a new event name.
+- `terminate` takes effect at once, so an event emitted just before it may never be sent.
+- Any subscriber, even a new one, can replay every retained event that the type's current `match` accepts, including events from before a `remove()` or a deploy. Events logged under another `payloadSchema` are parsed again with the current one, and read as a gap if that fails. Give a breaking change, or a wider audience, a new event name.
 
 ## Share webhook subscriptions across replicas
 
@@ -327,7 +330,7 @@ function revoke(subscriptionId: string): Promise<void> {
 }
 ```
 
-Without `subscriptionId`, `terminate` ends every subscription of the type. The client gets the error in its mode's form (an error response to the lease's next poll, a push `terminated` notification after the events emitted before it, a webhook `terminated` POST; a push stream whose client is, or falls, more than 1 MiB behind as it ends is abandoned instead, as above), and the SDK's client ends its loop with it, unless it is `notFound` and the type is still offered in that mode. A push client may reconnect at any time, including when it closes its own stream while its loop is behind, and a later poll for the same principal, event name and arguments (from another client that shares the lease, or the same one polling again) starts a new lease, so refuse them in `onSubscribe` too when the end must stick. `terminate` reaches webhook subscriptions on every replica through the store, and push and poll subscriptions on this process only.
+Without `subscriptionId`, `terminate` ends every subscription of the type. The client gets the error in its mode's form (an error response to the lease's next poll, a push `terminated` notification after the events emitted before it (with `storage`, those it has read), a webhook `terminated` POST; a push stream whose client is, or falls, more than 1 MiB behind as it ends is abandoned instead, as above), and the SDK's client ends its loop with it, unless it is `notFound` and the type is still offered in that mode. A push client may reconnect at any time, including when it closes its own stream while its loop is behind, and a later poll for the same principal, event name and arguments (from another client that shares the lease, or the same one polling again) starts a new lease, so refuse them in `onSubscribe` too when the end must stick. `terminate` reaches webhook subscriptions on every replica through the store, and push and poll subscriptions on this process only.
 
 Throw an `EventsError` from `onSubscribe` to refuse a subscription, or `EventsError('forbidden', …)` from `check` to end one. Change an event type with the handle's `update()` for additive changes only; registering the name again with a different schema ends its subscriptions with `unsupported` (`reason: 'schema_changed'`), and `remove()` ends them with `notFound`.
 
@@ -341,7 +344,7 @@ An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reache
 - A push reconnect runs `onUnsubscribe`, then `onSubscribe`. If those hooks stop and start an emit-only type's upstream listener, the events in between are lost, and a type with replay reports no gap. Keep the listener running, or use a `check` type.
 - On Cloudflare Workers, set the `enable_request_signal` compatibility flag to serve push. Without it a client that disconnects goes unnoticed: `onUnsubscribe` does not run, and its stream keeps counting toward `maxSubscriptions`.
 - A webhook refresh does not run `onSubscribe`, and a refresh on one replica can undo a `terminate()` on another. Check access in `match` or `check` too.
-- Each process verifies at most ten webhook endpoints a minute per callback host; further subscribers on that host start late.
+- Each process (with `storage`, all of them together) verifies at most ten webhook endpoints a minute per callback host; further subscribers on that host start late.
 - A burst of failed webhook deliveries suspends the subscription until its next refresh, so keep `webhookTtlMs` short.
 - Replaying or emitting thousands of events to many push streams at once blocks the event loop. Lower `emitBuffer.maxEvents` and pace large bursts.
 

@@ -32,6 +32,8 @@ class Host {
     onSubscribe = vi.fn();
     onUnsubscribe = vi.fn();
     onCheck = vi.fn();
+    // What a later deploy changes in the type's definition.
+    deployed: object = {};
 
     constructor(
         readonly kind: 'emitOnly' | 'check',
@@ -58,7 +60,7 @@ class Host {
             },
             ...this.options
         });
-        const base = { payloadSchema, onSubscribe: this.onSubscribe, onUnsubscribe: this.onUnsubscribe };
+        const base = { payloadSchema, onSubscribe: this.onSubscribe, onUnsubscribe: this.onUnsubscribe, ...this.deployed };
         if (this.kind === 'emitOnly') {
             const handle = events.registerEvent('mail', {
                 ...base,
@@ -69,14 +71,15 @@ class Host {
         }
         const handle = events.registerEvent('mail', {
             ...base,
-            check: (ctx, _args, cursor) => {
-                this.onCheck(ctx.principal);
+            check: async (ctx, _args, cursor) => {
+                const override: object | undefined = await this.onCheck(ctx.principal, ctx.signal);
                 const from = Number(cursor ?? this.rows.length);
                 const to = Math.min(this.rows.length, from + ctx.maxEvents!);
                 return {
                     events: this.rows.slice(from, to).filter(row => row.data.to === ctx.principal),
                     cursor: String(to),
-                    hasMore: to < this.rows.length
+                    hasMore: to < this.rows.length,
+                    ...override
                 };
             }
         });
@@ -441,8 +444,165 @@ describe('storage', () => {
         expect(host.sent).toEqual(['e1', 'terminated']);
     });
 
+    it('sends after a check that outlasts the run', async () => {
+        host = new Host('check');
+        await host.subscribe();
+        host.onCheck.mockImplementation(() => void advance(16_000));
+        await host.produce(['e1']);
+        await host.deliver();
+        expect(host.sent).toEqual(['e1']);
+    });
+
+    it('keeps the checks of overlapping jobs linear', async () => {
+        host = new Host('check');
+        await host.subscribe();
+        let cursor = 0;
+        host.onCheck.mockImplementation(() => pause(1).then(() => ({ cursor: String(++cursor) })));
+        await Promise.all(range(30).map(() => host.deliver({ name: 'mail' })));
+        expect(cursor).toBeLessThanOrEqual(60);
+    });
+
+    it('gives up on hung checks, and serves the other subscriptions meanwhile', async () => {
+        host = new Host('check');
+        await host.subscribe();
+        for (const n of range(40)) await host.subscribe({ arguments: { n } }, 'bob');
+        const signals: AbortSignal[] = [];
+        host.onCheck.mockImplementation((who, signal) => (who === 'bob' ? new Promise(() => signals.push(signal)) : undefined));
+        await host.produce(['e1']);
+        vi.useRealTimers().useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const sweep = host.deliver().catch(String);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(host.sent).toEqual(['e1']));
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(await sweep).toContain('gave up on reading');
+        expect(signals.filter(signal => signal.aborted)).toHaveLength(40);
+    });
+
+    it('sends later events while one POST is slow', async () => {
+        await host.subscribe();
+        let answer!: (status: number) => void;
+        host.answer = post => (post.eventId === 'e1' ? new Promise(resolve => (answer = resolve)) : 200);
+        await host.produce(range(30));
+        const sweep = host.deliver();
+        await vi.waitFor(() => expect(host.posts).toHaveLength(30), 8000);
+        answer(200);
+        await sweep;
+        await host.drain();
+        expect(host.sent).toEqual(range(30).sort());
+    }, 10_000);
+
+    it('refuses webhooks for a check without cursors', async () => {
+        host = new Host('check');
+        host.onCheck.mockReturnValue({ cursor: null });
+        expect(errorOf(await host.rpc('subscribe')).data).toEqual({ feature: 'deliveryMode', value: 'webhook' });
+        expect(await host.storage.keys('webhook/')).toEqual([]);
+    });
+
+    it('lets check revoke a subscription whose outbox is full', async () => {
+        host = new Host('check');
+        await host.subscribe();
+        host.answer = () => 500;
+        await host.produce(range(100));
+        await host.deliver();
+        host.posts = [];
+        host.answer = () => 200;
+        host.onCheck.mockRejectedValue(new EventsError('forbidden', 'revoked'));
+        await host.drain();
+        expect(host.sent).toEqual(['terminated']);
+    });
+
+    it('tells the retry of a subscribe of the same gap', async () => {
+        for (let round = 0; round < 2; round++) expect(await host.subscribe({ cursor: 'stale' })).toMatchObject({ truncated: true });
+    });
+
+    it('skips to the maxAgeMs floor in one gap', async () => {
+        const { cursor } = await host.poll(null);
+        await host.produce(range(350));
+        advance(60_000);
+        await host.produce(['new']);
+        expect(await host.poll(cursor, { maxAgeMs: 1000 })).toMatchObject({ ids: ['new'], truncated: true, hasMore: false });
+    });
+
+    it('keeps one principal from filling the quota with concurrent subscribes, and gives it its share', async () => {
+        host = new Host('emitOnly', { maxSubscriptions: 8 });
+        const keys = host.storage.keys.bind(host.storage);
+        let open!: () => void;
+        const gate = new Promise<void>(resolve => (open = resolve));
+        let held = 0;
+        // Every subscribe passes the first count, then waits in the second with its key reserved.
+        const swap = vi.spyOn(host.storage, 'swap');
+        host.storage.keys = async () => [];
+        swap.mockImplementation(async (...args) => {
+            const swapped = await InMemoryEventsStorage.prototype.swap.apply(host.storage, args);
+            held += 1;
+            await gate;
+            return swapped;
+        });
+        const flood = Promise.all(range(10).map(n => host.rpc('subscribe', { arguments: { n } }, 'eve')));
+        await vi.waitFor(() => expect(held).toBe(10));
+        swap.mockRestore();
+        host.storage.keys = keys;
+        await host.subscribe();
+        open();
+        expect((await flood).filter(reply => 'result' in reply)).toHaveLength(2);
+    });
+
+    it.each(['unsubscribe', 'terminate'])('finishes onUnsubscribe after %s before the next onSubscribe', async how => {
+        const calls: string[] = [];
+        host.onSubscribe.mockImplementation(() => calls.push('start'));
+        host.onUnsubscribe.mockImplementation(() => pause(200).then(() => calls.push('stop')));
+        await host.subscribe();
+        const ending = how === 'terminate' ? host.instance().handle.terminate(new EventsError('forbidden', 'revoked')) : host.rpc(how);
+        await vi.waitFor(() => expect(host.onUnsubscribe).toHaveBeenCalled());
+        await Promise.all([host.subscribe(), ending]);
+        expect(calls).toEqual(['start', 'stop', 'start']);
+    });
+
+    it('leaves the signal of onSubscribe alone once the subscribe is answered', async () => {
+        await host.subscribe();
+        await pause(20);
+        expect(host.onSubscribe.mock.calls[0]![0].signal.aborted).toBe(false);
+    });
+
+    it('delivers one eventId emitted for each of two recipients', async () => {
+        for (const to of ['alice', 'bob']) {
+            await host.subscribe({}, to);
+            await host.instance().emit({ eventId: 'e1', data: { to, text: '' } });
+        }
+        await host.drain();
+        expect(host.sent).toEqual(['e1', 'e1']);
+    });
+
+    it('serves logged events only as the current payloadSchema parses them', async () => {
+        const { cursor } = await host.poll(null);
+        await host.produce(['e1'], 'private');
+        host.deployed = { payloadSchema: z.object({ to: z.string() }) };
+        const { events } = resultOf(await host.rpc('poll', { cursor }));
+        expect((events as EventOccurrence[]).map(event => event.data)).toEqual([{ to: 'alice' }]);
+        host.deployed = { payloadSchema: z.object({ count: z.number() }) };
+        expect(await host.poll(cursor)).toMatchObject({ ids: [], truncated: true });
+    });
+
+    it.each([
+        ['turns webhooks off', { delivery: { webhook: false } }],
+        ['refuses the stored arguments', { inputSchema: z.object({ room: z.string() }) }]
+    ])('sends nothing new after a deploy that %s', async (_what, deployed) => {
+        await host.subscribe();
+        host.deployed = deployed;
+        await host.produce(['e1']);
+        await host.deliver();
+        expect(host.sent).toEqual([]);
+    });
+
+    it('says when the verification limit of a host frees up', async () => {
+        for (const who of range(10)) await host.subscribe({}, who);
+        advance(10_000);
+        expect(errorOf(await host.rpc('subscribe')).data).toMatchObject({ retryAfterMs: 50_000 });
+    });
+
     it('refuses options that storage replaces or needs', async () => {
         const { storage } = host;
+        expect(() => new EventsExtension({ storage, schedule: () => {} })).toThrow(TypeError);
         expect(() => new EventsExtension({ schedule: () => {} })).toThrow(TypeError);
         expect(() => new EventsExtension({ storage, webhookStore: new InMemoryWebhookSubscriptionStore() })).toThrow(TypeError);
         expect(() => new EventsExtension({ storage }).registerEvent('x', { payloadSchema, emitOnly: true, replay: false })).toThrow(

@@ -178,6 +178,7 @@ function assertStorageOptions(options: EventsOptions): void {
         if (options.schedule !== undefined) throw new TypeError('schedule needs storage');
         return;
     }
+    if (options.schedule !== undefined && options.webhookTtlMs === undefined) throw new TypeError('schedule needs webhook delivery');
     for (const name of ['emitBuffer', 'webhookStore', 'webhookRetryQueue'] as const) {
         if (options[name] !== undefined) throw new TypeError(`storage replaces ${name}: set only one of them`);
     }
@@ -577,7 +578,7 @@ export class EventsExtension implements ServerExtension {
         const occurrence = await toOccurrence(entry, input, error => this.#report(error));
         if (occurrence === undefined) return;
         if (this.#log !== undefined) {
-            await this.#log.append(occurrence);
+            await this.#log.append(entry, occurrence);
             if (entry.definition.delivery?.webhook !== false) await this.#stored?.wake({ name: entry.name });
             return;
         }

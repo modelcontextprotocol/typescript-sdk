@@ -31,6 +31,7 @@ import type {
     WebhookSubscriptionRecord
 } from './types';
 import type { ValidSubscription } from './validation';
+import { notOffered } from './validation';
 import { QUEUE_FULL_RETRY_MS, secretsOf, signedHeaders, STRANDED_AFTER_MS, untilAborted, verificationLimit } from './webhookEngine';
 import type { WebhookDeps } from './webhookSubscriptions';
 import { assertDelivery, grantMs, isExpired, notFound, ROTATION_GRACE_MS, subscriptionIdOf } from './webhookSubscriptions';
@@ -38,6 +39,8 @@ import { assertDelivery, grantMs, isExpired, notFound, ROTATION_GRACE_MS, subscr
 const PREFIX = 'webhook/';
 // The subscriptions one call works on at once.
 const CONCURRENCY = 16;
+// Work slower than this stops holding up the subscriptions, or the POSTs, behind it.
+const SLOW_MS = 2000;
 // After this long on one subscription, a run leaves the rest to its next job.
 const RUN_BUDGET_MS = 15_000;
 // How many records a subscribe over the quota reads, to drop the expired ones.
@@ -54,8 +57,16 @@ interface Subscription extends WebhookSubscriptionRecord {
     outbox: Outbox;
     // The time of the job already scheduled.
     wakeAt?: number;
-    // The cursor of the last refresh, when it was told of a gap; the next one carries it again if that answer was lost.
-    gapCursor?: string | null;
+    // The hashed cursor of the last subscribe, when it was told of a gap; the next one carries it again if that answer was lost.
+    gapCursor?: string;
+    // Until onUnsubscribe has run, or this time, the id cannot be subscribed again.
+    stoppingUntil?: number;
+}
+
+interface Sending {
+    readonly attempt: Attempt;
+    readonly answered: Promise<unknown>;
+    outcome?: WebhookSendOutcome;
 }
 
 export interface StoredWebhookDeps extends Omit<WebhookDeps, 'buffer' | 'store' | 'retryQueue'> {
@@ -73,23 +84,53 @@ async function keyOf(name: string, principal: string, id: string): Promise<strin
     return `${prefixOf(name)}${await sha256(principal)}/${id}`;
 }
 
+function ownerOf(key: string): string {
+    return key.split('/')[2]!;
+}
+
 // From a random start, so a call the host cuts short does not always miss the same keys.
 function rotated(keys: string[]): string[] {
     const start = Math.floor(Math.random() * keys.length);
     return [...keys.slice(start), ...keys.slice(0, start)];
 }
 
+async function untilSlow(work: Promise<unknown>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([work, new Promise(resolve => (timer = setTimeout(resolve, SLOW_MS)))]);
+    clearTimeout(timer);
+}
+
+function stopping(sub: Subscription): Subscription {
+    const stoppingUntil = Date.now() + CLAIM_MS;
+    return { ...sub, phase: 'ended', outbox: emptyOutbox(), stoppingUntil, expiresAt: Math.max(sub.expiresAt, stoppingUntil) };
+}
+
+function isStopped(sub: Subscription): boolean {
+    return sub.phase === 'ended' && (sub.stoppingUntil ?? 0) <= Date.now();
+}
+
 // Runs every key, then throws what failed.
 async function each(keys: string[], task: (key: string) => Promise<unknown>): Promise<void> {
     const errors: unknown[] = [];
+    const started: Promise<unknown>[] = [];
     const queue = rotated(keys).values();
     const work = async (): Promise<void> => {
-        for (const key of queue) await task(key).catch((error: unknown) => errors.push(error));
+        for (const key of queue) {
+            const running = task(key).catch((error: unknown) => errors.push(error));
+            started.push(running);
+            await untilSlow(running);
+        }
     };
     await Promise.all(Array.from({ length: CONCURRENCY }, work));
+    await Promise.all(started);
     if (errors.length > 1)
         throw new AggregateError(errors, `${errors.length} webhook subscriptions failed, the first with ${String(errors[0])}`);
     if (errors.length > 0) throw errors[0];
+}
+
+// A page without a cursor cannot be read again after a failed or conflicting write.
+function noCursor({ name }: RegisteredEvent): TypeError {
+    return new TypeError(`event '${name}': with storage, return a cursor from check or set delivery: { webhook: false }`);
 }
 
 function contextOf({ name, id, principal, floor }: Subscription, signal = new AbortController().signal): CheckContext {
@@ -134,11 +175,10 @@ export class StoredWebhooks implements SubscriptionSource {
             ctx.mcpReq.signal.throwIfAborted();
             const existing = parse<Subscription>(await this.#load(key));
             let result: SubscribeEventsResult | undefined;
-            if (existing?.phase === 'starting') {
-                await sleep(WAIT_MS);
-            } else if (existing?.phase === 'live') {
-                result = await this.#refresh(key, existing, secret, from, ttl);
-            } else {
+            if (existing?.phase === 'live') {
+                result = await this.#refresh(key, existing, secret, await sha256(JSON.stringify(from)), ttl);
+            } else if (existing === undefined || isStopped(existing)) {
+                await this.#assertCapacity(key, true);
                 const now = Date.now();
                 const starting: Subscription = {
                     id,
@@ -155,11 +195,14 @@ export class StoredWebhooks implements SubscriptionSource {
                     outbox: emptyOutbox()
                 };
                 const reserved = await update<Subscription, boolean>(storage, key, current =>
-                    current === undefined || current.phase === 'ended' ? [starting, true] : [current, false]
+                    current === undefined || isStopped(current) ? [starting, true] : [current, false]
                 );
                 if (reserved) result = await this.#create(key, starting, valid, from, ttl, ctx.mcpReq.signal);
             }
-            if (result === undefined) continue;
+            if (result === undefined) {
+                await sleep(Math.random() * 2 * WAIT_MS);
+                continue;
+            }
             await this.wake({ name, key }).catch(report);
             return result;
         }
@@ -212,19 +255,28 @@ export class StoredWebhooks implements SubscriptionSource {
         this.#local.clear();
     }
 
+    // Resolves `undefined` when concurrent creates took the last quota places, for the caller to try again.
     async #create(
         key: string,
         starting: Subscription,
         { entry, args }: ValidSubscription,
         from: string | null,
         ttl: number,
-        signal: AbortSignal
-    ): Promise<SubscribeEventsResult> {
+        request: AbortSignal
+    ): Promise<SubscribeEventsResult | undefined> {
         const { storage, report } = this.#deps;
+        // The request's signal also aborts once it is answered, which must not stop what onSubscribe started.
+        const controller = new AbortController();
+        const { signal } = controller;
+        const abort = (): void => controller.abort();
+        request.addEventListener('abort', abort);
         const ctx = contextOf(starting, signal);
+        let counted = false;
         let subscribed = false;
         try {
-            await this.#assertCapacity(key);
+            // Counted again now that `key` is reserved, so concurrent creates cannot all pass.
+            await this.#assertCapacity(key, false);
+            counted = true;
             await verifyStored(storage, starting, ttl, (webhookId, body) => this.#post(starting, webhookId, body));
             // Taken before onSubscribe, so what the upstream it starts emits at once is delivered.
             const head = from === null && entry.kind === 'emitOnly' ? await this.#read(entry, ctx, args, null) : undefined;
@@ -235,12 +287,19 @@ export class StoredWebhooks implements SubscriptionSource {
                 (await (entry.kind === 'check'
                     ? startCheck(entry, ctx, args, from, ctx.maxAgeMs, report)
                     : this.#read(entry, contextOf(starting, signal), args, from)));
+            if (start.position === null) {
+                report(noCursor(entry));
+                throw notOffered(`Event type ${entry.name} does not offer webhook delivery`, 'webhook');
+            }
+            const gapCursor = start.truncated ? await sha256(JSON.stringify(from)) : undefined;
             const expiresAt = Date.now() + ttl;
             const started = await this.#change(key, starting, (current, abandoned) => {
                 current.phase = 'live';
                 current.expiresAt = expiresAt;
                 // The answer tells of this page's truncation.
-                admit(current.outbox, { ...start, truncated: false }, pagesOn(start, from), abandoned);
+                current.outbox.skipping = true;
+                current.gapCursor = gapCursor;
+                admit(current.outbox, start, pagesOn(start, from), abandoned);
                 return true;
             });
             if (started)
@@ -253,27 +312,38 @@ export class StoredWebhooks implements SubscriptionSource {
             const error = parse<Subscription>(await storage.get(key))?.error;
             throw error === undefined ? notFound() : new EventsError(error.kind, error.message, error.data);
         } catch (error) {
+            abort();
             // A later create of this id now owns whatever onSubscribe set up for it.
             const replaced = await update<Subscription, boolean>(storage, key, current =>
-                current?.generation === starting.generation ? [undefined, false] : [current, current?.phase === 'live']
+                current?.generation === starting.generation
+                    ? [subscribed ? stopping(current) : undefined, false]
+                    : [current, current?.phase === 'live']
             ).catch(report);
-            if (subscribed && replaced !== true) await this.#unsubscribed(starting, entry);
+            if (subscribed && replaced !== true) await this.#unsubscribed(key, starting, entry);
+            if (!counted && error instanceof EventsError) return undefined;
             throw error;
+        } finally {
+            request.removeEventListener('abort', abort);
         }
     }
 
-    // Counted after `key` was reserved, so concurrent creates cannot all pass.
-    async #assertCapacity(key: string, reap = true): Promise<void> {
-        const keys = await this.#deps.storage.keys(PREFIX);
+    async #assertCapacity(key: string, reap: boolean): Promise<void> {
+        const { storage, validator } = this.#deps;
+        const keys = await storage.keys(PREFIX);
         const others = keys.filter(other => other !== key);
-        const own = others.filter(other => other.split('/')[2] === key.split('/')[2]);
+        const own = others.filter(other => ownerOf(other) === ownerOf(key));
+        // Reservations past a principal's share are about to be refused, so they take no place from others.
+        const held = new Map<string, number>();
+        for (const other of others) held.set(ownerOf(other), Math.min(validator.share, (held.get(ownerOf(other)) ?? 0) + 1));
+        let total = 0;
+        for (const count of held.values()) total += count;
         try {
-            this.#deps.validator.assertCounts(others.length, own.length);
+            validator.assertCounts(total, own.length);
         } catch (error) {
             if (!reap) throw error;
             await each(
                 [own, others].flatMap(group => rotated(group).slice(0, REAP_SAMPLE / 2)),
-                other => this.#load(other)
+                other => this.#load(other).catch(this.#deps.report)
             );
             await this.#assertCapacity(key, false);
         }
@@ -284,7 +354,7 @@ export class StoredWebhooks implements SubscriptionSource {
         key: string,
         existing: Subscription,
         secret: string,
-        from: string | null,
+        cursorHash: string,
         ttl: number
     ): Promise<SubscribeEventsResult | undefined> {
         return this.#change(key, existing, current => {
@@ -294,8 +364,8 @@ export class StoredWebhooks implements SubscriptionSource {
             current.secret = secret;
             current.expiresAt = now + ttl;
             const untold = outbox.told < outbox.lost;
-            const truncated = untold || current.gapCursor === from;
-            current.gapCursor = untold ? from : undefined;
+            const truncated = untold || current.gapCursor === cursorHash;
+            current.gapCursor = untold ? cursorHash : undefined;
             outbox.told = outbox.lost;
             return {
                 id: current.id,
@@ -311,7 +381,11 @@ export class StoredWebhooks implements SubscriptionSource {
     async #run(key: string, jobAt?: number): Promise<void> {
         const { registry, retryDelaysMs } = this.#deps;
         const deadline = Date.now() + RUN_BUDGET_MS;
+        const sending = new Set<Sending>();
         let unread = true;
+        let readable = true;
+        let sent = false;
+        let firstPages: number | undefined;
         let failure: { error: unknown } | undefined;
         for (;;) {
             const seen = await this.#load(key);
@@ -321,17 +395,23 @@ export class StoredWebhooks implements SubscriptionSource {
                 return;
             }
             // Another deployment may serve a type this one has not registered.
-            const entry = sub.phase === 'live' && failure === undefined ? registry.get(sub.name) : undefined;
+            const entry = registry.get(sub.name);
+            const reads = readable && sub.phase === 'live' && entry !== undefined && entry.definition.delivery?.webhook !== false;
             const from = sub.outbox.position;
+            const room = hasRoom(sub.outbox);
+            firstPages ??= sub.outbox.pages;
             let page: Batch | undefined;
-            if (entry !== undefined && (unread || sub.outbox.more) && hasRoom(sub.outbox)) {
+            // Without room `check` still runs, as it may revoke the subscription.
+            if (reads && (room ? unread || sub.outbox.more : unread && entry.kind === 'check')) {
                 try {
-                    page = await this.#read(entry, contextOf(sub), await entry.parseArguments(sub.arguments), from);
+                    page = await this.#readNext(entry, sub);
                 } catch (error) {
                     if (error instanceof EventsError && TERMINAL_KINDS.has(error.kind)) await this.#end(key, error, entry, sub.generation);
                     else failure = { error };
-                    continue;
                 }
+                readable = page !== undefined;
+                if (!readable) continue;
+                if (!room) page = undefined;
             }
             const inTime = Date.now() < deadline;
             const step = await this.#change(
@@ -339,42 +419,87 @@ export class StoredWebhooks implements SubscriptionSource {
                 sub,
                 (current, abandoned) => {
                     const { outbox } = current;
-                    // Another run added a page meanwhile, so this one is read again; a page without replay cannot be.
-                    const stale = page !== undefined && page.position !== null && outbox.pages !== sub.outbox.pages;
+                    // Another run added a page meanwhile.
+                    const stale = page !== undefined && outbox.pages !== sub.outbox.pages;
                     if (page !== undefined && !stale) admit(outbox, page, pagesOn(page, from), abandoned);
-                    else if (entry !== undefined && unread && !stale) outbox.more = true;
-                    return { current, stale, attempts: inTime ? claim(outbox, retryDelaysMs, abandoned) : [] };
+                    else if (reads && unread && !stale) outbox.more = true;
+                    return { current, stale, attempts: inTime || !sent ? claim(outbox, retryDelaysMs, abandoned) : [] };
                 },
                 seen
             );
             if (step === undefined) continue;
             const { current, stale, attempts } = step;
-            unread = stale;
-            if (attempts.length > 0) {
-                await this.#send(key, current, attempts);
-                continue;
+            // The second page added since this run began was also read since, so it has what this run came for.
+            unread = stale && current.outbox.pages < firstPages + 2;
+            if (attempts.length === 0) {
+                const more = reads && (unread || (current.outbox.more === true && hasRoom(current.outbox)));
+                if (more && inTime) continue;
+                await this.#scheduleNext(key, current, more ? 0 : nextDue(current.outbox), jobAt);
+                if (sending.size === 0) break;
+                // The job just scheduled reads on; this run only waits for its POSTs.
+                unread = false;
+                jobAt = undefined;
             }
-            const more = entry !== undefined && (stale || (current.outbox.more === true && hasRoom(current.outbox)));
-            if (more && inTime) continue;
-            await this.#scheduleNext(key, current, more ? 0 : nextDue(current.outbox), jobAt);
-            if (failure !== undefined) throw failure.error;
-            return;
+            sent = true;
+            await this.#send(key, current, attempts, sending);
+        }
+        if (failure !== undefined) throw failure.error;
+    }
+
+    // The page after the stored position, or `undefined` (reported) when the stored arguments no longer parse.
+    async #readNext(entry: RegisteredEvent, sub: Subscription): Promise<Batch | undefined> {
+        let args: Record<string, unknown>;
+        try {
+            args = await entry.parseArguments(sub.arguments);
+        } catch (error) {
+            this.#deps.report(new Error(`webhook subscription ${sub.id}: skipped, its stored arguments do not parse`, { cause: error }));
+            return undefined;
+        }
+        const controller = new AbortController();
+        const { signal } = controller;
+        const timer = setTimeout(
+            () => controller.abort(new Error(`webhook subscription ${sub.id}: gave up on reading events after ${STRANDED_AFTER_MS} ms`)),
+            STRANDED_AFTER_MS
+        );
+        try {
+            const page = await untilAborted(this.#read(entry, contextOf(sub, signal), args, sub.outbox.position, true), signal);
+            if (page.position === null) throw noCursor(entry);
+            return page;
+        } finally {
+            clearTimeout(timer);
         }
     }
 
-    async #read(entry: RegisteredEvent, ctx: CheckContext, args: Record<string, unknown>, from: string | null): Promise<Batch> {
+    async #read(
+        entry: RegisteredEvent,
+        ctx: CheckContext,
+        args: Record<string, unknown>,
+        from: string | null,
+        stored = false
+    ): Promise<Batch> {
         const { log, report } = this.#deps;
         if (entry.kind === 'check') return checkedBatch(entry, from, await entry.definition.check!(ctx, args, from), ctx.maxAgeMs, report);
-        const page = await log.read(entry, ctx, args, from);
+        const page = await log.read(entry, ctx, args, from, stored);
         const events = await Promise.all(page.events.map(event => checkedSelection(entry, event, report)));
         return { ...page, events: events.filter((event): event is EventOccurrence => event !== undefined) };
     }
 
-    async #send(key: string, sub: Subscription, attempts: Attempt[]): Promise<void> {
-        const outcomes = await Promise.all(attempts.map(({ webhookId, body }) => this.#post(sub, webhookId, body)));
+    // Starts `attempts`, then settles the answered POSTs in one write; slow ones stay in `sending`.
+    async #send(key: string, sub: Subscription, attempts: Attempt[], sending: Set<Sending>): Promise<void> {
+        const started = attempts.map(attempt => {
+            const post: Sending = {
+                attempt,
+                answered: this.#post(sub, attempt.webhookId, attempt.body).then(outcome => (post.outcome = outcome))
+            };
+            sending.add(post);
+            return post.answered;
+        });
+        await untilSlow(Promise.all(started));
+        await Promise.race([...sending].map(post => post.answered));
+        const answered = [...sending].filter(post => post.outcome !== undefined);
+        for (const post of answered) sending.delete(post);
         await this.#change(key, sub, ({ outbox }, abandoned) => {
-            for (const [index, attempt] of attempts.entries())
-                settle(outbox, attempt, outcomes[index]!, this.#deps.retryDelaysMs, abandoned);
+            for (const { attempt, outcome } of answered) settle(outbox, attempt, outcome!, this.#deps.retryDelaysMs, abandoned);
         });
     }
 
@@ -429,7 +554,7 @@ export class StoredWebhooks implements SubscriptionSource {
                 abandoned = [];
                 if (current?.generation !== sub.generation || current.phase !== sub.phase) return [current, undefined];
                 const changed = change(current, abandoned);
-                return [current.phase === 'ended' && current.outbox.messages.length === 0 ? undefined : current, changed];
+                return [isStopped(current) && current.outbox.messages.length === 0 ? undefined : current, changed];
             },
             seen
         );
@@ -446,11 +571,12 @@ export class StoredWebhooks implements SubscriptionSource {
 
     // Only the caller whose write removed a live subscription runs onUnsubscribe.
     async #remove(key: string, when: (sub: Subscription) => boolean): Promise<Subscription | undefined> {
-        const removed = await update<Subscription, Subscription | undefined>(this.#deps.storage, key, current =>
-            current !== undefined && when(current) ? [undefined, current] : [current, undefined]
-        );
+        const removed = await update<Subscription, Subscription | undefined>(this.#deps.storage, key, current => {
+            if (current === undefined || !when(current)) return [current, undefined];
+            return [current.phase !== 'live' && isExpired(current) ? undefined : stopping(current), current];
+        });
         this.#local.idle(key);
-        if (removed?.phase === 'live') await this.#unsubscribed(removed);
+        if (removed?.phase === 'live') await this.#unsubscribed(key, removed);
         return removed;
     }
 
@@ -468,18 +594,19 @@ export class StoredWebhooks implements SubscriptionSource {
                 return [current, undefined];
             const outbox = emptyOutbox();
             if (current.phase === 'live') addControl(outbox, { type: 'terminated', error: sent });
-            return [{ ...current, phase: 'ended', outbox, error: { kind: error.kind, message: sent.message, data: sent.data } }, current];
+            return [{ ...stopping(current), outbox, error: { kind: error.kind, message: sent.message, data: sent.data } }, current];
         });
         if (ended?.phase !== 'live') return false;
-        await this.#unsubscribed(ended, entry);
+        await this.#unsubscribed(key, ended, entry);
         return true;
     }
 
-    async #unsubscribed(sub: Subscription, entry = this.#deps.registry.get(sub.name)): Promise<void> {
+    async #unsubscribed(key: string, sub: Subscription, entry = this.#deps.registry.get(sub.name)): Promise<void> {
         try {
             await entry?.definition.onUnsubscribe?.(contextOf(sub, AbortSignal.abort()), await entry.parseArguments(sub.arguments));
         } catch (error) {
             this.#deps.report(error);
         }
+        await this.#change(key, { ...sub, phase: 'ended' }, current => delete current.stoppingUntil).catch(this.#deps.report);
     }
 }

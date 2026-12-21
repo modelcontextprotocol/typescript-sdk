@@ -23,7 +23,7 @@ export interface ValidatorDeps {
     principalSubscriptionCount(principal: string | null): number;
 }
 
-function notOffered(message: string, mode: DeliveryMode): EventsError {
+export function notOffered(message: string, mode: DeliveryMode): EventsError {
     return new EventsError('unsupported', message, { feature: 'deliveryMode', value: mode });
 }
 
@@ -89,7 +89,11 @@ export class SubscriptionValidator {
         this.assertCounts(this.#deps.subscriptionCount(), this.#deps.principalSubscriptionCount(principal) + adopted);
     }
 
-    // The same for `total` existing subscriptions, `held` of them the principal's.
+    get share(): number {
+        return Math.max(1, Math.floor(this.#deps.maxSubscriptions / PRINCIPAL_SHARE_DIVISOR));
+    }
+
+    // assertCapacity for `total` existing subscriptions, `held` of them the principal's.
     assertCounts(total: number, held: number): void {
         const max = this.#deps.maxSubscriptions;
         if (total >= max) {
@@ -97,7 +101,7 @@ export class SubscriptionValidator {
         }
         // Without getPrincipal every caller is in one bucket, so a share would only shrink the quota.
         if (this.#deps.getPrincipal === undefined) return;
-        const share = Math.max(1, Math.floor(max / PRINCIPAL_SHARE_DIVISOR));
+        const { share } = this;
         if (held >= share) {
             throw new EventsError('resourceExhausted', 'Subscription limit for this principal reached', {
                 limit: 'principalSubscriptions',
