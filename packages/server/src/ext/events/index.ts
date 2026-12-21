@@ -3,6 +3,7 @@
 // Server side of the MCP Events extension (SEP-3415).
 
 export { EventsExtension } from './extension';
+export { InMemoryEventsStorage } from './storage';
 export { InMemoryWebhookSubscriptionStore } from './store';
 export type {
     CheckContext,
@@ -14,7 +15,11 @@ export type {
     EventHandle,
     EventInput,
     EventResult,
+    EventsJob,
+    EventsLogPage,
     EventsOptions,
+    EventsRecord,
+    EventsStorage,
     WebhookRedelivery,
     WebhookSender,
     WebhookSendOutcome,

@@ -130,6 +130,49 @@ Setting `webhookTtlMs` or `webhookSender` without the other two throws `TypeErro
 `trustedOrigins` is for development only. Its exact origins, such as `http://127.0.0.1:9000`, are exempt from the `https` rule and the private-address check, so a receiver on your machine can take deliveries; endpoint verification, signing and the no-redirect rule still apply.
 :::
 
+## Keep events in your own storage
+
+Pass `storage` to keep emitted events, webhook subscriptions, cursors and retries outside the process. Any instance then serves poll, push and webhook for the same event type, even one that lives for a single request.
+
+```ts source="../../examples/guides/servers/events.examples.ts#storage"
+import type { EventsJob } from '@modelcontextprotocol/server/ext/events';
+import { InMemoryEventsStorage } from '@modelcontextprotocol/server/ext/events';
+
+const durable = new EventsExtension({
+    // In production, your own EventsStorage on a database every instance shares.
+    storage: new InMemoryEventsStorage(),
+    schedule: (job, delayMs) => jobQueue.send(job, delayMs),
+    webhookTtlMs: 30 * 60_000,
+    webhookSender: nodeWebhookSender(),
+    getPrincipal: principalOf
+});
+
+const orders = durable.registerEvent('order.paid', {
+    emitOnly: true,
+    payloadSchema: z.object({ orderId: z.string(), customer: z.string() }),
+    match: (ctx, event) => event.data.customer === ctx.principal
+});
+
+await orders.emit({ eventId: 'order-42', data: { orderId: '42', customer: 'alice' } });
+
+// Your queue's consumer, and a cron trigger.
+const onJob = (job: EventsJob) => durable.deliver(job);
+const onCron = () => durable.deliver();
+```
+
+An `EventsStorage` is five methods over opaque strings: `get`, `swap` (compare-and-set) and `keys` for records, and `append` and `read` for logs. Reads must see earlier writes, so an eventually consistent store will not do. Records hold webhook secrets; encrypt `value` in your implementation to protect them at rest. Retention is yours: delete a log's oldest entries when you like, and subscribers that had not read them are told of a gap.
+
+A job only says when to look at the storage, so your queue may run it early or twice. The cron call to `deliver()` picks up lost jobs, runs `check` types and ends expired subscriptions. When a `check` type has something new, call `deliver({ name })` to send it at once.
+
+With no queue, pass `schedule: () => {}` and call `deliver()` yourself. In a long-lived process, leave `schedule` out to use timers, and call `deliver()` at startup to resume what the last process left.
+
+- `storage` replaces `emitBuffer`, `webhookStore`, `webhookRetryQueue` and `replay: false`. The next two sections describe a server without it.
+- Webhook delivery is at least once: a POST whose instance died is due again 65 seconds after it started, under the same `webhook-id`. Delivery is never suspended, but later events wait while 100 of a subscription's events, or 384 KiB of them, are unsettled.
+- A job for an event type reads, and may write, each of its webhook subscriptions. The job of an `emit()` is split through `schedule` into jobs of 16 subscriptions; `deliver()` and `deliver({ name })` serve them all in one call.
+- `maxSubscriptions` and the verification limits count webhook subscriptions across the storage.
+- Push streams read the log every `checkIntervalMs`. They and poll leases still belong to one process, so `terminate` on another does not reach them.
+- A type's log outlives `remove()` and schema changes, so give a breaking change a new event name.
+
 ## Share webhook subscriptions across replicas
 
 Webhook subscriptions live in a `WebhookSubscriptionStore`, in process memory by default; give every replica one shared store.
@@ -259,7 +302,7 @@ A redelivery carries the event body but no secret, and `redeliver()` signs and s
 
 A subscription has no position when its event type has no replay: emit-only types with `replay: false`, and `check` types that return `cursor: null`, whose event bodies carry `cursor: null`. Types with replay keep their retries in the process, as `gap` and `terminated` bodies do: the cursor in an event body never passes an earlier event still being delivered, and an event waiting in a queue would let later cursors pass it. So set `replay: false` on the emit-only types you deliver this way; as [Emit events as they happen](#emit-events-as-they-happen) explains, it also keeps each new instance from reporting a gap.
 
-`check` loops and expiry timers need a long-lived process too: serve `check` types to webhook subscribers from one, or set `delivery: { webhook: false }` on them. A lapsed subscription's `onUnsubscribe` may wait until a process next reads its record.
+`check` loops and expiry timers need a long-lived process too: serve `check` types to webhook subscribers from one, use [`storage`](#keep-events-in-your-own-storage), or set `delivery: { webhook: false }` on them. A lapsed subscription's `onUnsubscribe` may wait until a process next reads its record.
 
 On Cloudflare Workers, pass `settled()` to `waitUntil` after `emit()`, with a signal that aborts within the runtime's `waitUntil` budget of about 30 seconds and retry waits that fit in it: `ctx.waitUntil(events.settled({ signal: AbortSignal.timeout(25_000) }).catch(() => {}))`. Write the `WebhookSender` on `fetch` (`nodeWebhookSender()` uses Node.js's `dns` and `https` modules), following no redirects (`redirect: 'manual'`) and giving up after a timeout of its own, as `WebhookSender` asks. The SDK gives each attempt an `AbortSignal` made when that attempt starts, which the sender may pass to `fetch`. Work that a finished request left behind, such as a POST whose answer never came, a retry timer the runtime dropped, a fan-out pass or a new subscription's replay stuck on a store call, a `webhookRetryQueue` call that never settled, or a subscribe or refresh cut off mid-request, is taken up the next time webhook delivery is used, in any request: a POST or queue call about 60 seconds after it started, a pass or replay once it has made no progress for about 60 seconds, a retry once it is overdue, a subscribe or refresh about 60 seconds after it started. Such a POST counts as a failed attempt and is retried on the schedule, and such a queue call as one that rejected. Such a pass counts as one whose store read failed, so the type's next pass gives the subscriptions it reaches a gap; such a replay gives its own subscription one. A subscribe or refresh unanswered that long is treated as cut off on any host, even one that is only slow: a termination that waited for it is then applied, by an end `settled()` waits for until its store delete is answered; an end not that far about 60 seconds later starts once more, and is given up on and reported to `onerror` if that attempt is not that far 60 seconds later either; any later one for its subscription is applied without waiting for it or the requests behind it; and a subscribe of a new subscription stops counting toward `maxSubscriptions`, so one that still completes can take a place past that limit.
 
@@ -308,6 +351,7 @@ An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reache
 - `emitOnly: true` and the handle's `emit()` publish events as they happen; poll reads them from a bounded in-memory buffer.
 - One `EventsExtension` serves every server constructed with it in `extensions` by poll and push, and by webhook once configured, on 2026-07-28 only; push streams under every `responseMode`.
 - Webhook delivery needs `webhookTtlMs`, `webhookSender` and `getPrincipal`; `trustedOrigins` is for development only.
+- With `storage`, any instance serves every delivery mode; `schedule` and `deliver()` run webhooks from your queue or cron.
 - A shared `WebhookSubscriptionStore` holds webhook secrets and lets replicas share webhook subscriptions, while push streams and the poll buffer stay on one process.
 - On serverless hosts, wait for `settled()` after `emit()`, fit `webhookRetryDelaysMs` to the time limit, and hand longer retries of types without replay to `webhookRetryQueue` and `redeliver()`.
 - `terminate` ends subscriptions with an `EventsError`, such as `forbidden` when access is revoked.

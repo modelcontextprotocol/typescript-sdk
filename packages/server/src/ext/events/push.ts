@@ -22,6 +22,7 @@ import type { BufferedEvent, EmitBuffer } from './emitBuffer';
 import type { SubscriptionSource } from './extension';
 import { checkedEvents, checkedSelection, DEFAULT_MAX_EVENTS, selectEvent } from './poll';
 import type { RegisteredEvent } from './registry';
+import type { StoredLog } from './storedLog';
 import type { CheckContext, EventContext, EventResult } from './types';
 import type { SubscriptionValidator } from './validation';
 import { abortQuietly } from './webhookEngine';
@@ -39,6 +40,8 @@ export const TERMINAL_KINDS: ReadonlySet<EventsErrorKind> = new Set(['forbidden'
 export interface PushDeps {
     readonly validator: SubscriptionValidator;
     readonly buffer: EmitBuffer;
+    // With `storage`, read in place of the buffer.
+    readonly log?: StoredLog;
     // The grant when the client suggests none, and the longest granted.
     readonly heartbeatMs: number;
     readonly checkIntervalMs: number;
@@ -238,7 +241,7 @@ export class StreamSet implements SubscriptionSource {
         const floor = floorOf(params.cursor, params.maxAgeMs);
         const { entry, principal, args } = await this.#deps.validator.validate('push', params, ctx);
         this.#deps.validator.assertCapacity(principal);
-        const stream = this.#create(entry, principal, args, params, ctx, flow, entry.kind === 'check' ? floor : undefined);
+        const stream = this.#create(entry, principal, args, params, ctx, flow, this.#reads(entry) ? floor : undefined);
         const result = { _meta: { [SUBSCRIPTION_ID_META_KEY]: ctx.mcpReq.id } };
         // A termination meanwhile answers as itself, not as the abort it may cause in a hook that honours `ctx.signal`.
         try {
@@ -253,6 +256,9 @@ export class StreamSet implements SubscriptionSource {
             if (entry.kind === 'check' && stream.stopped === undefined) {
                 const ctx = makeContext({ ...stream.ctx, maxEvents: DEFAULT_MAX_EVENTS });
                 checked = await startCheck(entry, ctx, args, params.cursor ?? null, maxAgeSince(floor), this.#deps.report);
+            } else if (this.#deps.log !== undefined && stream.stopped === undefined) {
+                const ctx = makeContext({ ...stream.ctx, maxAgeMs: maxAgeSince(floor) });
+                checked = await this.#deps.log.read(entry, ctx, args, params.cursor ?? null);
             }
         } catch (error) {
             await this.#abandon(stream);
@@ -376,9 +382,14 @@ export class StreamSet implements SubscriptionSource {
         this.#write(stream, EVENTS_EVENT_NOTIFICATION, checkedSelection(stream.entry, event, this.#deps.report), counted);
     }
 
+    // Whether its streams read pages on a timer, from `check` or the stored log.
+    #reads(entry: RegisteredEvent): boolean {
+        return entry.kind === 'check' || this.#deps.log !== undefined;
+    }
+
     // The next check runs once this one's frames reached the transport, so a client that reads slowly holds one batch at most: at once after a page with more waiting, otherwise an interval later.
     #scheduleCheck(stream: PushStream, now = false): void {
-        if (!stream.live || stream.entry.kind !== 'check') return;
+        if (!stream.live || !this.#reads(stream.entry)) return;
         void stream.queue.then(() => {
             if (!stream.live) return;
             const delay = now ? 0 : Math.min(this.#deps.checkIntervalMs, MAX_TIMER_DELAY_MS);
@@ -393,8 +404,13 @@ export class StreamSet implements SubscriptionSource {
         const ctx = makeContext({ ...stream.ctx, maxEvents: DEFAULT_MAX_EVENTS, maxAgeMs });
         let more = false;
         try {
-            const result = await stream.entry.definition.check!(ctx, stream.args, from);
-            const batch = await checkedBatch(stream.entry, from, result, maxAgeMs, this.#deps.report);
+            let batch: Batch;
+            if (stream.entry.kind === 'check') {
+                const result = await stream.entry.definition.check!(ctx, stream.args, from);
+                batch = await checkedBatch(stream.entry, from, result, maxAgeMs, this.#deps.report);
+            } else {
+                batch = await this.#deps.log!.read(stream.entry, ctx, stream.args, from);
+            }
             if (!stream.live) return;
             // One `active { truncated: true }` per run of truncated pages (a stale cursor's catch-up under `maxAgeMs`, say).
             this.#send(stream, batch, batch.truncated && !stream.skipping);

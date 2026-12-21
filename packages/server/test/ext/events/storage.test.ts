@@ -1,0 +1,453 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as z from 'zod/v4';
+
+import type { EventOccurrence, EventsJob, EventsOptions } from '../../../src/ext/events/index';
+import { EventsError, EventsExtension, InMemoryEventsStorage, InMemoryWebhookSubscriptionStore } from '../../../src/ext/events/index';
+import { errorOf, resultOf, serve } from './harness';
+
+const SECRET = `whsec_${btoa('a'.repeat(32))}`;
+const payloadSchema = z.object({ to: z.string(), text: z.string() });
+const range = (count: number) => Array.from({ length: count }, (_, index) => `e${index + 1}`);
+const pause = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+const advance = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+interface Post {
+    url: string;
+    headers: Readonly<Record<string, string>>;
+    eventId?: string;
+    type?: string;
+    cursor?: string | null;
+    status?: number;
+}
+
+// A host that starts a new instance for every call, so only the storage and the queue carry anything over.
+class Host {
+    storage = new InMemoryEventsStorage();
+    jobs: Array<{ job: EventsJob; at: number }> = [];
+    posts: Post[] = [];
+    rows: Array<{ eventId: string; data: z.infer<typeof payloadSchema> }> = [];
+    challenges = 0;
+    echo = true;
+    answer: (post: Post) => number | Promise<number> = () => 200;
+    onSubscribe = vi.fn();
+    onUnsubscribe = vi.fn();
+    onCheck = vi.fn();
+
+    constructor(
+        readonly kind: 'emitOnly' | 'check',
+        readonly options: EventsOptions = {}
+    ) {}
+
+    instance() {
+        const events = new EventsExtension({
+            storage: this.storage,
+            schedule: (job, delayMs) => this.jobs.push({ job: structuredClone(job), at: Date.now() + delayMs }),
+            webhookTtlMs: 3_600_000,
+            webhookRetryDelaysMs: [1000, 2000],
+            getPrincipal: ctx => ctx.http?.authInfo?.clientId ?? null,
+            onerror: () => {},
+            webhookSender: async ({ url, headers, body }) => {
+                const post = { url, headers, ...JSON.parse(body) };
+                if (post.type === 'verification') {
+                    this.challenges += 1;
+                    return { status: 200, body: JSON.stringify(this.echo ? { challenge: post.challenge } : {}) };
+                }
+                this.posts.push(post);
+                post.status = await this.answer(post);
+                return { status: post.status, body: '' };
+            },
+            ...this.options
+        });
+        const base = { payloadSchema, onSubscribe: this.onSubscribe, onUnsubscribe: this.onUnsubscribe };
+        if (this.kind === 'emitOnly') {
+            const handle = events.registerEvent('mail', {
+                ...base,
+                emitOnly: true,
+                match: (ctx, event) => event.data.to === ctx.principal
+            });
+            return { events, handle, emit: handle.emit };
+        }
+        const handle = events.registerEvent('mail', {
+            ...base,
+            check: (ctx, _args, cursor) => {
+                this.onCheck(ctx.principal);
+                const from = Number(cursor ?? this.rows.length);
+                const to = Math.min(this.rows.length, from + ctx.maxEvents!);
+                return {
+                    events: this.rows.slice(from, to).filter(row => row.data.to === ctx.principal),
+                    cursor: String(to),
+                    hasMore: to < this.rows.length
+                };
+            }
+        });
+        const emit = async (row: Host['rows'][number]) => {
+            this.rows.push(row);
+            this.jobs.push({ job: { name: 'mail' }, at: 0 });
+        };
+        return { events, handle, emit };
+    }
+
+    rpc(method: string, params: object = {}, who = 'alice') {
+        const delivery = method === 'poll' ? {} : { delivery: { mode: 'webhook', url: `https://hooks.example/${who}`, secret: SECRET } };
+        return serve(this.instance().events, { authInfo: { token: 't', clientId: who, scopes: [] } }).rpc(`events/${method}`, {
+            name: 'mail',
+            ...delivery,
+            ...params
+        });
+    }
+
+    async subscribe(params?: object, who?: string) {
+        return resultOf(await this.rpc('subscribe', params, who));
+    }
+
+    async poll(cursor: unknown, params?: object) {
+        const { events, ...rest } = resultOf(await this.rpc('poll', { cursor, ...params }));
+        return { ...rest, cursor: rest.cursor, ids: (events as EventOccurrence[]).map(event => event.eventId) };
+    }
+
+    async produce(ids: string[], text = '') {
+        for (const eventId of ids) await this.instance().emit({ eventId, data: { to: 'alice', text } });
+    }
+
+    deliver(job?: EventsJob) {
+        return this.instance().events.deliver(job);
+    }
+
+    // Runs the queue until it is empty, the jobs due together at once.
+    async drain() {
+        while (this.jobs.length > 0) {
+            vi.setSystemTime(Math.max(Date.now(), Math.min(...this.jobs.map(({ at }) => at))));
+            const due = this.jobs.filter(({ at }) => at <= Date.now());
+            this.jobs = this.jobs.filter(job => !due.includes(job));
+            await Promise.all(due.map(({ job }) => this.deliver(job)));
+        }
+    }
+
+    get sent() {
+        return this.posts.map(post => post.eventId ?? post.type).sort();
+    }
+}
+
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }));
+afterEach(() => void vi.useRealTimers());
+
+describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
+    let host: Host;
+    beforeEach(() => void (host = new Host(kind)));
+
+    it('serves poll and webhook from one type on separate instances, to its recipient only', async () => {
+        const { cursor } = await host.subscribe();
+        await host.subscribe({}, 'bob');
+        await host.produce(['e1']);
+        await host.drain();
+        const polled = await host.poll(cursor);
+        expect(polled).toMatchObject({ ids: ['e1'], truncated: false });
+        expect(host.posts).toMatchObject([{ url: 'https://hooks.example/alice', eventId: 'e1', cursor: polled.cursor }]);
+    });
+
+    it('sends each event once however jobs overlap', async () => {
+        await host.subscribe();
+        host.answer = () => pause(2).then(() => 200);
+        const runs = [];
+        for (const id of range(150)) {
+            await host.produce([id]);
+            runs.push(host.deliver({ name: 'mail' }));
+        }
+        await Promise.all(runs);
+        expect(host.sent).toEqual(range(150).sort());
+    });
+
+    it('replays several pages from the cursor of a new subscription, but not of a refresh', async () => {
+        const { cursor } = await host.poll(null);
+        await host.produce(range(230));
+        host.jobs = [];
+        for (let round = 0; round < 2; round++) {
+            await host.subscribe({ cursor });
+            await host.drain();
+        }
+        expect(host.sent).toEqual(range(230).sort());
+    });
+
+    it('recovers a lost job in a sweep', async () => {
+        await host.subscribe();
+        await host.produce(['e1']);
+        await host.deliver();
+        expect(host.sent).toEqual(['e1']);
+    });
+
+    it('holds the cursor, not later events, behind a failing one, then gives it up with a gap', async () => {
+        const { cursor } = await host.subscribe();
+        host.answer = post => (post.eventId === 'e1' ? 500 : 200);
+        await host.produce(['e1', 'e2']);
+        await host.deliver();
+        expect(host.posts.find(post => post.eventId === 'e2')).toMatchObject({ cursor });
+        expect(await host.subscribe()).toMatchObject({ cursor });
+        await host.drain();
+        expect(host.sent).toEqual(['e1', 'e1', 'e1', 'e2', 'gap']);
+        expect(new Set(host.posts.map(post => post.headers['webhook-id'])).size).toBe(3);
+        expect(await host.subscribe()).toMatchObject({ cursor: (await host.poll(null)).cursor, truncated: false });
+    });
+
+    it('tells the next refresh, and its retry, of a gap the receiver never acknowledged', async () => {
+        const { cursor } = await host.subscribe();
+        host.answer = () => 503;
+        await host.produce(['e1']);
+        await host.drain();
+        expect(await host.subscribe({ cursor })).toMatchObject({ truncated: true, deliveryStatus: { lastError: 'http_5xx' } });
+        const retried = await host.subscribe({ cursor });
+        expect(retried.truncated).toBe(true);
+        expect(await host.subscribe({ cursor: retried.cursor })).toMatchObject({ truncated: false });
+    });
+
+    it.each([
+        [410, ['e1']],
+        [413, ['e1', 'gap']]
+    ])('does not retry a %i', async (status, sent) => {
+        await host.subscribe();
+        host.answer = () => status;
+        await host.produce(['e1']);
+        await host.drain();
+        expect(host.sent).toEqual(sent);
+    });
+
+    it('takes over the POST of a stalled instance under the same webhook-id, and ignores its late answer', async () => {
+        await host.subscribe();
+        let late!: (status: number) => void;
+        host.answer = () => new Promise(resolve => (late = resolve));
+        await host.produce(['e1']);
+        const stalled = host.deliver();
+        await vi.waitFor(() => expect(host.sent).toEqual(['e1']));
+        host.answer = () => 200;
+        await host.drain();
+        late(500);
+        await stalled;
+        await host.drain();
+        expect(host.sent).toEqual(['e1', 'e1']);
+        expect(host.posts[1]!.headers['webhook-id']).toBe(host.posts[0]!.headers['webhook-id']);
+    });
+
+    it('schedules one retry job however often it is woken, and again if that job runs early', async () => {
+        await host.subscribe();
+        host.answer = () => 500;
+        await host.produce(['e1']);
+        host.jobs = [];
+        for (let round = 0; round < 3; round++) await host.deliver();
+        await host.deliver(host.jobs.pop()!.job);
+        expect(host.jobs).toHaveLength(1);
+        expect(host.sent).toEqual(['e1']);
+    });
+
+    it('keeps records under 1 MiB with large events, and reports one too large to send', async () => {
+        await host.subscribe();
+        const swap = vi.spyOn(host.storage, 'swap');
+        await host.produce(range(9), 'x'.repeat(250_000));
+        await host.produce(['huge'], 'x'.repeat(300_000));
+        await host.deliver();
+        expect(host.sent).toEqual([...range(9), 'gap']);
+        expect(Math.max(...swap.mock.calls.map(call => call[2]?.value.length ?? 0))).toBeLessThan(2 ** 20);
+    });
+
+    it('loses nothing and sends no unsafe cursor while storage calls fail before or after they apply', async () => {
+        host = new Host(kind, { webhookRetryDelaysMs: Array.from({ length: 50 }, () => 1000) });
+        await host.subscribe();
+        let seed = 7;
+        const chance = (odds: number) => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647 < odds;
+        const swap = host.storage.swap.bind(host.storage);
+        const flaky = vi.spyOn(host.storage, 'swap').mockImplementation(async (...args) => {
+            if (chance(0.5)) await pause();
+            if (chance(0.1)) throw new Error('down');
+            const swapped = await swap(...args);
+            if (chance(0.1)) throw new Error('answer lost');
+            return swapped;
+        });
+        const acknowledged = new Set<string | undefined>();
+        const skipped: string[] = [];
+        host.answer = post => {
+            if (chance(0.3)) return 500;
+            acknowledged.add(post.eventId);
+            skipped.push(...range(Number(post.cursor!.split('.').at(-1))).filter(id => !acknowledged.has(id)));
+            return 200;
+        };
+        for (const id of range(60)) {
+            await host.produce([id]);
+            await Promise.allSettled([host.deliver(), host.deliver(), host.deliver()]);
+            advance(10_000);
+        }
+        flaky.mockRestore();
+        await host.drain();
+        expect(acknowledged).toEqual(new Set(range(60)));
+        expect(skipped).toEqual([]);
+    });
+
+    it('delivers once on in-process timers without schedule, with two instances running', async () => {
+        vi.useRealTimers();
+        host = new Host(kind, { schedule: undefined, checkIntervalMs: 5, webhookRetryDelaysMs: [10] });
+        await host.subscribe();
+        await host.subscribe();
+        host.answer = () => (host.posts.length === 1 ? 500 : 200);
+        await host.produce(['e1']);
+        await vi.waitFor(() => expect(host.posts).toHaveLength(2));
+        await pause(50);
+        expect(host.posts.map(post => post.status)).toEqual([500, 200]);
+        await host.rpc('unsubscribe');
+    });
+});
+
+describe('storage', () => {
+    let host: Host;
+    beforeEach(() => void (host = new Host('emitOnly')));
+
+    it('has delivered an emit, retries included, once settled() resolves', async () => {
+        vi.useRealTimers();
+        await host.subscribe();
+        Object.assign(host.options, { schedule: undefined, webhookRetryDelaysMs: [20] });
+        host.answer = () => (host.posts.length === 1 ? 500 : 200);
+        const { events, emit } = host.instance();
+        await emit({ eventId: 'e1', data: { to: 'alice', text: '' } });
+        await events.settled();
+        expect(host.posts.map(post => post.status)).toEqual([500, 200]);
+    });
+
+    it('stores an emit retried after schedule failed once', async () => {
+        const { cursor } = await host.poll(null);
+        host.options.schedule = vi.fn().mockRejectedValueOnce(new Error('queue down'));
+        await expect(host.produce(['e1'])).rejects.toThrow('queue down');
+        await host.produce(['e1']);
+        expect(await host.poll(cursor)).toMatchObject({ ids: ['e1'] });
+        expect(host.options.schedule).toHaveBeenCalledTimes(2);
+    });
+
+    it('pages polls, and reports old, trimmed and wiped events as a gap', async () => {
+        const { cursor } = await host.subscribe();
+        await host.produce(['e1']);
+        advance(5000);
+        await host.produce(['e2']);
+        expect(await host.poll(cursor, { maxEvents: 1 })).toMatchObject({ ids: ['e1'], hasMore: true, truncated: false });
+        expect(await host.poll(cursor, { maxAgeMs: 1000 })).toMatchObject({ ids: ['e2'], truncated: true });
+        const read = host.storage.read.bind(host.storage);
+        host.storage.read = (log, after, limit) => read(log, Math.max(after, 1), limit);
+        expect(await host.poll(cursor)).toMatchObject({ ids: ['e2'], truncated: true });
+        await host.drain();
+        expect(host.sent).toEqual(['e2', 'gap']);
+        host.storage = new InMemoryEventsStorage();
+        await host.produce(['e3']);
+        expect(await host.poll(cursor)).toMatchObject({ ids: ['e3'], truncated: true });
+    });
+
+    it('creates once for concurrent subscribes, and delivers what onSubscribe emits', async () => {
+        host.onSubscribe.mockImplementation(() => host.produce(['e1']));
+        await Promise.all([host.subscribe(), host.subscribe()]);
+        await host.drain();
+        expect(host.onSubscribe).toHaveBeenCalledOnce();
+        expect(host.sent).toEqual(['e1']);
+    });
+
+    it('spreads the fan-out of an emit over jobs', async () => {
+        for (const tag of range(40)) await host.subscribe({ arguments: { tag } });
+        await host.drain();
+        await host.produce(['e1']);
+        await host.deliver(host.jobs.pop()!.job);
+        expect(host.jobs).toHaveLength(3);
+        await host.drain();
+        expect(host.posts).toHaveLength(40);
+    });
+
+    it('verifies a URL once for concurrent subscriptions to it', async () => {
+        await Promise.all(range(8).map(tag => host.subscribe({ arguments: { tag } })));
+        expect(host.challenges).toBe(1);
+    });
+
+    it('limits failed verifications across instances, and delivers nothing to an unverified URL', async () => {
+        host.echo = false;
+        for (const path of range(6))
+            errorOf(await host.rpc('subscribe', { delivery: { mode: 'webhook', url: `https://victim.example/${path}`, secret: SECRET } }));
+        await host.produce(['e1']);
+        await host.drain();
+        expect(host.challenges).toBe(3);
+        expect(host.sent).toEqual([]);
+    });
+
+    it('counts the quota across instances, and frees an expired place', async () => {
+        host.options.maxSubscriptions = 4;
+        await host.subscribe();
+        expect(errorOf(await host.rpc('subscribe', { arguments: { n: 2 } })).data).toMatchObject({ limit: 'principalSubscriptions' });
+        advance(3_600_000);
+        await host.subscribe({ arguments: { n: 2 } });
+        expect(host.onUnsubscribe).toHaveBeenCalledOnce();
+    });
+
+    it('signs with both secrets after a rotation', async () => {
+        await host.subscribe();
+        await host.subscribe({
+            delivery: { mode: 'webhook', url: 'https://hooks.example/alice', secret: `whsec_${btoa('b'.repeat(32))}` }
+        });
+        await host.produce(['e1']);
+        await host.drain();
+        expect(host.posts[0]!.headers['webhook-signature']!.split(' ')).toHaveLength(2);
+    });
+
+    it('stays unsubscribed when a POST in flight fails afterwards', async () => {
+        await host.subscribe();
+        host.answer = () => host.rpc('unsubscribe').then(() => 500);
+        await host.produce(['e1']);
+        await host.drain();
+        expect(host.sent).toEqual(['e1']);
+        expect(await host.storage.keys('webhook/')).toEqual([]);
+    });
+
+    it('ends an expired subscription once', async () => {
+        await host.subscribe();
+        advance(3_600_000);
+        await host.produce(['e1']);
+        await Promise.all([host.deliver(), host.deliver()]);
+        expect(host.sent).toEqual([]);
+        expect(host.onUnsubscribe).toHaveBeenCalledOnce();
+    });
+
+    it('retries a terminated body from other instances', async () => {
+        const { id } = await host.subscribe();
+        await host.subscribe({}, 'bob');
+        host.answer = () => (host.posts.length === 1 ? 500 : 200);
+        await host.instance().handle.terminate(new EventsError('forbidden', 'revoked'), { subscriptionId: id as string });
+        await host.produce(['e1']);
+        await host.drain();
+        expect(host.sent).toEqual(['terminated', 'terminated']);
+        expect(host.onUnsubscribe).toHaveBeenCalledOnce();
+        expect(await host.storage.keys('webhook/')).toHaveLength(1);
+    });
+
+    it('fails a subscribe that another instance terminates meanwhile', async () => {
+        host.onSubscribe.mockImplementation(() => host.instance().handle.terminate(new EventsError('forbidden', 'revoked')));
+        expect(errorOf(await host.rpc('subscribe')).message).toBe('revoked');
+        expect(host.onUnsubscribe).toHaveBeenCalledOnce();
+        expect(await host.storage.keys('webhook/')).toEqual([]);
+    });
+
+    it('runs onUnsubscribe for a removed type', async () => {
+        await host.subscribe();
+        host.instance().handle.remove();
+        await vi.waitFor(() => expect(host.onUnsubscribe).toHaveBeenCalledOnce());
+    });
+
+    it('serves the others when a check fails, and ends a subscription whose check refuses it', async () => {
+        host = new Host('check');
+        for (const who of ['alice', 'bob', 'carol']) await host.subscribe({}, who);
+        host.onCheck.mockImplementation(who => {
+            if (who === 'bob') throw new Error('upstream down');
+            if (who === 'carol') throw new EventsError('forbidden', 'revoked');
+        });
+        await host.produce(['e1']);
+        await expect(host.deliver()).rejects.toThrow('upstream down');
+        expect(host.sent).toEqual(['e1', 'terminated']);
+    });
+
+    it('refuses options that storage replaces or needs', async () => {
+        const { storage } = host;
+        expect(() => new EventsExtension({ schedule: () => {} })).toThrow(TypeError);
+        expect(() => new EventsExtension({ storage, webhookStore: new InMemoryWebhookSubscriptionStore() })).toThrow(TypeError);
+        expect(() => new EventsExtension({ storage }).registerEvent('x', { payloadSchema, emitOnly: true, replay: false })).toThrow(
+            TypeError
+        );
+        await expect(new EventsExtension().deliver()).rejects.toThrow(TypeError);
+    });
+});

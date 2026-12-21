@@ -21,7 +21,7 @@ import { abortQuietly, MAX_HELD_MESSAGES, RECOVER_EVERY_MS, recoveryDue, STRANDE
 // The shortest TTL granted, whatever the client suggests.
 const TTL_FLOOR_MS = 60_000;
 // How long deliveries stay signed with the previous secret too after a rotation.
-const ROTATION_GRACE_MS = 300_000;
+export const ROTATION_GRACE_MS = 300_000;
 // setTimeout fires at once for longer delays; a longer grant re-arms when the timer fires early, and a longer check interval runs early.
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 // After a store call at expiry fails, the expiry timer reads the record again this much later, as the engine's sweep does.
@@ -185,24 +185,46 @@ function enqueue<T>(queues: Queues, key: string, task: () => Promise<T>): Promis
     return run;
 }
 
-function isExpired(record: WebhookSubscriptionRecord): boolean {
+export function isExpired(record: WebhookSubscriptionRecord): boolean {
     return record.expiresAt <= Date.now();
 }
 
 // No suggestion or `null` gets the cap; a suggestion is clamped up to the floor and down to the cap.
-function grantMs(ttlMs: number | null | undefined, maxMs: number): number {
+export function grantMs(ttlMs: number | null | undefined, maxMs: number): number {
     return ttlMs === undefined || ttlMs === null ? maxMs : Math.min(maxMs, Math.max(TTL_FLOOR_MS, ttlMs));
 }
 
 // `sub_` and 22 base64url characters of the SHA-256 of the canonical key, with the arguments as the client sent them, so every replica and schema version derives the same id.
-async function subscriptionIdOf(principal: string, url: string, name: string, rawArgs: Record<string, unknown>): Promise<string> {
+export async function subscriptionIdOf(principal: string, url: string, name: string, rawArgs: Record<string, unknown>): Promise<string> {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(canonicalJson([principal, url, name, rawArgs])));
     let binary = '';
     for (const byte of new Uint8Array(digest)) binary += String.fromCodePoint(byte);
     return `sub_${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').slice(0, 22)}`;
 }
 
-function notFound(): EventsError {
+// An absolute `https` URL, or one whose exact origin is trusted, of at most MAX_CALLBACK_URL_LENGTH characters.
+function assertCallback(url: string, trustedOrigins: ReadonlySet<string>): void {
+    if (url.length > MAX_CALLBACK_URL_LENGTH) {
+        throw new EventsError('invalidParams', `delivery.url must be at most ${MAX_CALLBACK_URL_LENGTH} characters`);
+    }
+    let parsed: URL | undefined;
+    try {
+        parsed = new URL(url);
+    } catch {
+        parsed = undefined;
+    }
+    if (parsed !== undefined && (parsed.protocol === 'https:' || trustedOrigins.has(parsed.origin))) return;
+    throw new EventsError('invalidParams', 'delivery.url must be an absolute https URL, or one whose origin is in trustedOrigins');
+}
+
+export function assertDelivery(url: string, secret: string, trustedOrigins: ReadonlySet<string>): void {
+    assertCallback(url, trustedOrigins);
+    if (parseWebhookSecret(secret) === undefined) {
+        throw new EventsError('invalidParams', 'delivery.secret must be whsec_ followed by base64 of 24 to 64 bytes');
+    }
+}
+
+export function notFound(): EventsError {
     return new EventsError('notFound', 'Subscription not found', { kind: 'subscription' });
 }
 
@@ -273,12 +295,9 @@ export class WebhookSubscriptions implements SubscriptionSource {
         this.#recover();
         const floor = floorOf(params.cursor, params.maxAgeMs);
         const { url, secret } = params.delivery;
-        const valid = await this.#deps.validator.validate('webhook', params, ctx, () => {
-            this.#assertCallback(url);
-            if (parseWebhookSecret(secret) === undefined) {
-                throw new EventsError('invalidParams', 'delivery.secret must be whsec_ followed by base64 of 24 to 64 bytes');
-            }
-        });
+        const valid = await this.#deps.validator.validate('webhook', params, ctx, () =>
+            assertDelivery(url, secret, this.#deps.trustedOrigins)
+        );
         // validate('webhook', …) refuses a request without a principal.
         const id = await subscriptionIdOf(valid.principal!, url, valid.entry.name, params.arguments ?? {});
         const ttl = grantMs(params.ttlMs, this.#deps.webhookTtlMs);
@@ -467,21 +486,6 @@ export class WebhookSubscriptions implements SubscriptionSource {
         for (const drops of this.#drops.values()) clearTimeout(drops.timer);
         this.#drops.clear();
         this.#engine.clear();
-    }
-
-    // An absolute `https` URL, or one whose exact origin is trusted, of at most MAX_CALLBACK_URL_LENGTH characters.
-    #assertCallback(url: string): void {
-        if (url.length > MAX_CALLBACK_URL_LENGTH) {
-            throw new EventsError('invalidParams', `delivery.url must be at most ${MAX_CALLBACK_URL_LENGTH} characters`);
-        }
-        let parsed: URL | undefined;
-        try {
-            parsed = new URL(url);
-        } catch {
-            parsed = undefined;
-        }
-        if (parsed !== undefined && (parsed.protocol === 'https:' || this.#deps.trustedOrigins.has(parsed.origin))) return;
-        throw new EventsError('invalidParams', 'delivery.url must be an absolute https URL, or one whose origin is in trustedOrigins');
     }
 
     // Quota, verification and onSubscribe, then the start position, tracked before the record is stored; a termination meanwhile fails it. A check type's loop keeps to `floor`.

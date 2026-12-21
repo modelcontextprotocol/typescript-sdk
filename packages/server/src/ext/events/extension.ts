@@ -30,6 +30,8 @@ import { StreamSet } from './push';
 import type { AnyEventDefinition, RegisteredEvent } from './registry';
 import { changedSchema, deliveryModes, EventRegistry } from './registry';
 import { InMemoryWebhookSubscriptionStore } from './store';
+import { StoredLog } from './storedLog';
+import { StoredWebhooks } from './storedWebhooks';
 import { installTestHook } from './testHook';
 import type {
     CheckEventDefinition,
@@ -37,6 +39,7 @@ import type {
     EmitOnlyEventHandle,
     EventHandle,
     EventInput,
+    EventsJob,
     EventsOptions,
     WebhookRedelivery
 } from './types';
@@ -170,6 +173,16 @@ function assertWebhookOptions(options: EventsOptions): void {
     }
 }
 
+function assertStorageOptions(options: EventsOptions): void {
+    if (options.storage === undefined) {
+        if (options.schedule !== undefined) throw new TypeError('schedule needs storage');
+        return;
+    }
+    for (const name of ['emitBuffer', 'webhookStore', 'webhookRetryQueue'] as const) {
+        if (options[name] !== undefined) throw new TypeError(`storage replaces ${name}: set only one of them`);
+    }
+}
+
 // The two kinds, checked at runtime for plain JavaScript as the types check them for TypeScript.
 function assertKind(name: string, definition: AnyEventDefinition): void {
     const hasCheck = definition.check !== undefined;
@@ -209,6 +222,9 @@ export class EventsExtension implements ServerExtension {
     readonly #push: StreamSet;
     // Webhook subscriptions and delivery, in webhook mode.
     readonly #webhooks: WebhookSubscriptions | undefined;
+    // With `storage`, these take the place of #buffer and #webhooks.
+    readonly #log: StoredLog | undefined;
+    readonly #stored: StoredWebhooks | undefined;
     // Each emitted event is handed to these after it is buffered; push and webhook delivery add theirs.
     readonly #fanOuts: EmitFanOut[] = [];
     // Clears process-memory state on a simulated restart; each delivery mode adds its own.
@@ -218,6 +234,7 @@ export class EventsExtension implements ServerExtension {
     /** Throws `TypeError` for an invalid option, including webhook options set only in part. */
     constructor(options: EventsOptions = {}) {
         assertWebhookOptions(options);
+        assertStorageOptions(options);
         for (const name of DURATION_OPTIONS) assertPositive(name, options[name]);
         for (const name of WIRE_DURATION_OPTIONS) assertCount(name, options[name]);
         assertCount('maxSubscriptions', options.maxSubscriptions);
@@ -243,7 +260,10 @@ export class EventsExtension implements ServerExtension {
             principalSubscriptionCount: principal =>
                 this.#poll.countOf(principal) + this.#push.countOf(principal) + (this.#webhooks?.countOf(principal) ?? 0)
         });
+        const { storage, schedule } = options;
+        this.#log = storage === undefined ? undefined : new StoredLog(storage, error => this.#report(error));
         this.#poll = new PollSource({
+            log: this.#log,
             validator: this.#validator,
             buffer: this.#buffer,
             pollSubscriptionTtlMs,
@@ -251,6 +271,7 @@ export class EventsExtension implements ServerExtension {
             report: error => this.#report(error)
         });
         this.#push = new StreamSet({
+            log: this.#log,
             validator: this.#validator,
             buffer: this.#buffer,
             heartbeatMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
@@ -258,23 +279,25 @@ export class EventsExtension implements ServerExtension {
             report: error => this.#report(error)
         });
         const { webhookTtlMs, webhookSender } = options;
-        const webhooks =
-            webhookTtlMs === undefined || webhookSender === undefined
-                ? undefined
-                : new WebhookSubscriptions({
-                      validator: this.#validator,
-                      registry: this.#registry,
-                      buffer: this.#buffer,
-                      sender: webhookSender,
-                      store: options.webhookStore ?? new InMemoryWebhookSubscriptionStore(),
-                      trustedOrigins: this.#trustedOrigins,
-                      webhookTtlMs,
-                      checkIntervalMs: options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS,
-                      retryDelaysMs: [...(options.webhookRetryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS)],
-                      retryQueue: options.webhookRetryQueue,
-                      report: error => this.#report(error)
-                  });
-        this.#webhooks = webhooks;
+        if (webhookTtlMs !== undefined && webhookSender !== undefined) {
+            const deps = {
+                validator: this.#validator,
+                registry: this.#registry,
+                sender: webhookSender,
+                trustedOrigins: this.#trustedOrigins,
+                webhookTtlMs,
+                checkIntervalMs: options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS,
+                retryDelaysMs: [...(options.webhookRetryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS)],
+                report: (error: unknown) => this.#report(error)
+            };
+            if (storage === undefined) {
+                const store = options.webhookStore ?? new InMemoryWebhookSubscriptionStore();
+                this.#webhooks = new WebhookSubscriptions({ ...deps, buffer: this.#buffer, store, retryQueue: options.webhookRetryQueue });
+            } else {
+                this.#stored = new StoredWebhooks({ ...deps, storage, schedule, log: this.#log! });
+            }
+        }
+        const webhooks = this.#webhooks;
         this.#sources.push(this.#poll, this.#push);
         this.#fanOuts.push((name, buffered, { cursor }) => this.#push.fanOut(name, buffered, cursor));
         if (webhooks !== undefined) {
@@ -285,7 +308,7 @@ export class EventsExtension implements ServerExtension {
             () => this.#buffer.clear(),
             () => this.#poll.clear(),
             () => this.#push.closeAll(),
-            () => this.#webhooks?.clear()
+            () => (this.#stored ?? this.#webhooks)?.clear()
         );
         installTestHook(this, {
             generation: () => this.#generation,
@@ -324,6 +347,7 @@ export class EventsExtension implements ServerExtension {
      */
     setup(ctx: ServerExtensionContext): void {
         const server = ctx.mcp.server;
+        const webhooks = this.#stored ?? this.#webhooks;
         ctx.setRequestHandler(EVENTS_LIST_METHOD, { params: ListEventsRequestParamsSchema }, (_params, requestCtx) =>
             this.#modernOnly(server, () => this.#list(requestCtx))
         );
@@ -335,12 +359,12 @@ export class EventsExtension implements ServerExtension {
         );
         ctx.setRequestHandler(EVENTS_SUBSCRIBE_METHOD, { params: SubscribeEventsRequestParamsSchema }, (params, requestCtx) =>
             this.#modernOnly(server, () =>
-                this.#webhooks === undefined ? this.#refuseWebhook(params, requestCtx) : this.#webhooks.subscribe(params, requestCtx)
+                webhooks === undefined ? this.#refuseWebhook(params, requestCtx) : webhooks.subscribe(params, requestCtx)
             )
         );
         ctx.setRequestHandler(EVENTS_UNSUBSCRIBE_METHOD, { params: UnsubscribeEventsRequestParamsSchema }, (params, requestCtx) =>
             this.#modernOnly(server, () =>
-                this.#webhooks === undefined ? this.#refuseWebhook(params, requestCtx) : this.#webhooks.unsubscribe(params, requestCtx)
+                webhooks === undefined ? this.#refuseWebhook(params, requestCtx) : webhooks.unsubscribe(params, requestCtx)
             )
         );
         // Measured as the protocol layer keeps it, as a push stream does, before the params parse drops anything.
@@ -374,6 +398,9 @@ export class EventsExtension implements ServerExtension {
     ): EventHandle;
     registerEvent(name: string, definition: AnyEventDefinition): EventHandle {
         assertKind(name, definition);
+        if (this.#log !== undefined && definition.replay === false) {
+            throw new TypeError(`event '${name}': with storage every emit-only type has replay, so remove replay: false`);
+        }
         if (deliveryModes(definition.delivery, this.#webhookEnabled).length === 0) {
             throw new TypeError(`event '${name}': delivery turns off every mode this server offers`);
         }
@@ -385,7 +412,7 @@ export class EventsExtension implements ServerExtension {
             this.#buffer.drop(name);
             const feature = changedSchema(previous, current)!;
             this.#terminateLater(
-                name,
+                previous,
                 new EventsError('unsupported', `Event type ${feature} changed`, { feature, reason: 'schema_changed' })
             );
         }
@@ -408,7 +435,7 @@ export class EventsExtension implements ServerExtension {
                 if (this.#registry.get(name) !== current) return;
                 this.#registry.remove(name);
                 this.#buffer.drop(name);
-                this.#terminateLater(name, new EventsError('notFound', 'Event type removed', { kind: 'event' }));
+                this.#terminateLater(current, new EventsError('notFound', 'Event type removed', { kind: 'event' }));
             },
             terminate: (error, options) => this.#terminate(name, error, options?.subscriptionId)
         };
@@ -438,6 +465,8 @@ export class EventsExtension implements ServerExtension {
      * For hosts that freeze or end the process once a request is answered: `await` it after `emit()`, or pass it to
      * `waitUntil` with a `signal` that ends it within the host's time limit.
      *
+     * With `storage` it waits for the deliveries and retries on this process's timers, and with `schedule` there are none.
+     *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
      *
      * @experimental
@@ -445,7 +474,25 @@ export class EventsExtension implements ServerExtension {
     async settled(options?: { signal?: AbortSignal }): Promise<void> {
         const signal = options?.signal;
         if (signal?.aborted === true) throw signal.reason;
-        await untilAborted(this.#webhooks?.settled(signal) ?? Promise.resolve(), signal);
+        await untilAborted((this.#stored ?? this.#webhooks)?.settled(signal) ?? Promise.resolve(), signal);
+    }
+
+    /**
+     * With `storage`, sends the webhooks that are due and ends expired subscriptions. Pass a job that `schedule` was
+     * given, `{ name }` when a `check` type has something new, or nothing to cover every subscription. Calls may
+     * overlap, on any instances.
+     *
+     * A failed POST is retried by a later job. When the storage, `schedule` or a `check` fails, it rejects once the
+     * other subscriptions are served, so run the job again. It rejects with `TypeError` without `storage` and webhook delivery.
+     *
+     * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+     *
+     * @experimental
+     */
+    async deliver(job?: EventsJob): Promise<void> {
+        if (this.#stored === undefined) throw new TypeError('deliver() needs storage and webhook delivery');
+        if (job !== undefined && typeof job?.name !== 'string') throw new TypeError('a job has the name of an event type');
+        await this.#stored.deliver(job);
     }
 
     /**
@@ -473,6 +520,7 @@ export class EventsExtension implements ServerExtension {
      * @experimental
      */
     async redeliver(redelivery: WebhookRedelivery): Promise<void> {
+        if (this.#stored !== undefined) throw new TypeError('with storage, deliver() replaces redeliver()');
         if (this.#webhooks === undefined) throw new TypeError('webhook delivery is not configured');
         assertRedelivery(redelivery);
         await this.#webhooks.redeliver(redelivery);
@@ -528,6 +576,11 @@ export class EventsExtension implements ServerExtension {
     async #emit(entry: RegisteredEvent, input: EventInput<unknown>): Promise<void> {
         const occurrence = await toOccurrence(entry, input, error => this.#report(error));
         if (occurrence === undefined) return;
+        if (this.#log !== undefined) {
+            await this.#log.append(occurrence);
+            if (entry.definition.delivery?.webhook !== false) await this.#stored?.wake({ name: entry.name });
+            return;
+        }
         const buffered: BufferedEvent = { occurrence };
         const previous = this.#buffer.append(entry.name, buffered);
         // A type without replay hands out no buffer position (SEP-3415: `cursor: null`).
@@ -543,13 +596,16 @@ export class EventsExtension implements ServerExtension {
         );
     }
 
-    async #terminate(name: string, error: EventsError, subscriptionId: string | undefined): Promise<void> {
-        await Promise.all(this.#sources.map(source => source.terminate(name, error, subscriptionId)));
+    async #terminate(name: string, error: EventsError, subscriptionId: string | undefined, entry?: RegisteredEvent): Promise<void> {
+        await Promise.all([
+            ...this.#sources.map(source => source.terminate(name, error, subscriptionId)),
+            this.#stored?.terminate(name, error, subscriptionId, entry)
+        ]);
     }
 
     // For callers that cannot wait: a failed termination goes to onerror.
-    #terminateLater(name: string, error: EventsError): void {
-        this.#terminate(name, error, undefined).catch((error_: unknown) => this.#report(error_));
+    #terminateLater(entry: RegisteredEvent, error: EventsError): void {
+        this.#terminate(entry.name, error, undefined, entry).catch((error_: unknown) => this.#report(error_));
     }
 
     #report(error: unknown): void {
