@@ -33,7 +33,8 @@ import type {
     RequestTypeMap,
     Result,
     ResultTypeMap,
-    ServerCapabilities
+    ServerCapabilities,
+    Task
 } from '../types/index';
 import {
     CLIENT_CAPABILITIES_META_KEY,
@@ -274,7 +275,9 @@ export type OutgoingRequestMiddleware<M extends RequestMethod | 'tasks/get'> = (
     next: (request: OutgoingRequests[M], call: RequestOptions) => Promise<OutgoingResults[M]>
 ) => OutgoingResults[M] | Promise<OutgoingResults[M]>;
 type OutgoingRequests = RequestTypeMap & { 'tasks/get': { method: 'tasks/get'; params: GetTaskParams } };
-type OutgoingResults = ResultTypeMap & { 'tasks/get': DetailedTask };
+type OutgoingResults = ResultTypeMap & { 'tasks/get': DetailedTask | LegacyTask };
+// A 2025-11-25 task carries its status only.
+type LegacyTask = Task & { _meta?: Result['_meta']; result?: undefined; error?: undefined; inputRequests?: undefined };
 
 // Keys the option that derives headers from the params as middleware left them; package-internal.
 export const PARAM_HEADERS = Symbol('paramHeaders');
@@ -2225,14 +2228,13 @@ export abstract class Protocol<ContextT extends BaseContext> {
     protected assertMiddlewareMethod(_method: string): void {}
 
     // Whether middleware on `method` wraps the request this side receives or the one it sends.
-    protected _middlewareDirection(_method: string, _served: boolean): 'incoming' | 'outgoing' {
+    protected _middlewareDirection(_method: string): 'incoming' | 'outgoing' {
         return 'incoming';
     }
 
     /** The middleware for `method`, outermost first: extension middleware (`ctx.use`), then `use()`. */
     private _middlewareFor(method: string, direction: 'incoming' | 'outgoing'): RequestMiddleware<ContextT>[] {
-        const served = this._requestHandlers.has(method) || this.fallbackRequestHandler !== undefined;
-        if (this._middlewareDirection(method, served) !== direction) return [];
+        if (this._middlewareDirection(method) !== direction) return [];
         return [...this._extensionMiddleware, ...this._requestMiddleware]
             .filter(entry => entry.method === method)
             .map(entry => entry.middleware);

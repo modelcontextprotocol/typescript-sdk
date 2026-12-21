@@ -137,7 +137,7 @@ verifies('typescript:tasks:middleware:result', async ({ transport }: TestArgs) =
         setup: ctx =>
             ctx.use('tasks/get', async (request, call, next) => {
                 const task = await next(request, call);
-                if (task.status !== 'completed') return task;
+                if (task.status !== 'completed' || !task.result) return task;
                 seen.set(request.params.taskId, task.result._meta);
                 return { ...task, result: { ...task.result, content: [] } };
             })

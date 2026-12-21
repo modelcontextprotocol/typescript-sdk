@@ -376,18 +376,26 @@ describe('middleware direction on a client', () => {
         await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ id: 'srv-1', error: { code: -32_601 } }));
     });
 
-    it.each(['handler', 'fallback'])('wraps a received tasks/get on a legacy connection only with a %s', async kind => {
+    it.each(['handler', 'fallback'])('wraps tasks/get only when sent, even with a %s', async kind => {
         const { client, serverTx, written } = await connected('legacy');
         const method: string = 'tasks/get';
         client.use(method, () => ({ wrapped: true }));
+        if (kind === 'fallback') client.fallbackRequestHandler = async () => ({ served: true });
+        else client.setRequestHandler(method, { params: z.looseObject({}) }, () => ({ served: true }));
         expect(await client.request({ method }, z.looseObject({}), { timeout: 5 })).toEqual({ wrapped: true });
-        await serverTx.send({ jsonrpc: '2.0', id: 'srv-1', method });
-        await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ id: 'srv-1', error: { code: -32_601 } }));
+        await serverTx.send({ jsonrpc: '2.0', id: 'srv-1', method, params: {} });
+        await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ id: 'srv-1', result: { served: true } }));
+    });
 
-        if (kind === 'fallback') client.fallbackRequestHandler = async () => ({});
-        else client.setRequestHandler(method, { params: z.looseObject({}) }, () => ({}));
-        await serverTx.send({ jsonrpc: '2.0', id: 'srv-2', method });
-        await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ id: 'srv-2', result: { wrapped: true } }));
+    it('types a completed task as possibly having no result', async () => {
+        const { client } = await connected('legacy');
+        client.use('tasks/get', async (request, call, next) => {
+            const task = await next(request, call);
+            void task._meta;
+            // @ts-expect-error a 2025-11-25 task has no result
+            if (task.status === 'completed') void task.result._meta;
+            return task;
+        });
     });
 
     it.each(['ping', 'x/custom'])('wraps %s only when received', async method => {

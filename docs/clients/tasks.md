@@ -78,14 +78,14 @@ When a tool answers with a task, `tools/call` [middleware](../advanced/extension
 ```ts
 client.use('tasks/get', async (request, call, next) => {
     const task = await next(request, call);
-    if (task.status === 'completed') results.set(task.taskId, task.result);
+    if (task.status === 'completed' && task.result) results.set(task.taskId, task.result);
     return task;
 });
 ```
 
 It runs on every `tasks.get` and every `waitFor` poll, so it can see one result more than once: key what you record by `taskId`. The snapshot is validated after middleware, not before.
 
-Before 2026-07-28, a client with its own `tasks/get` handler or a `fallbackRequestHandler` wraps the `tasks/get` it receives instead, and not the one it sends. With neither, a received `tasks/get` gets `-32601`. A 2025-11-25 task reaches middleware in its own shape, with no `result`.
+It never wraps a `tasks/get` the client receives. A 2025-11-25 task reaches middleware in its own shape, with no `result`.
 
 ## The raw methods
 
