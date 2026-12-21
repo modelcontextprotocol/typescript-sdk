@@ -26,7 +26,7 @@ function principalOf(ctx: ServerContext): string | null {
 }
 
 // Your access rule: here, a table of what each user may read.
-const grants = new Map([['alice', ['billing', 'incidents']]]);
+const grants = new Map([['alice', ['queue:billing', 'incidents']]]);
 function canRead(principal: string | null, resource: string): boolean {
     return principal !== null && (grants.get(principal) ?? []).includes(resource);
 }
@@ -38,7 +38,7 @@ events.registerEvent('ticket.updated', {
     inputSchema: z.object({ queue: z.string() }),
     payloadSchema: z.object({ ticketId: z.string(), status: z.string() }),
     check: async (ctx, { queue }, cursor) => {
-        if (!(await canRead(ctx.principal, queue))) throw new EventsError('forbidden', 'No access');
+        if (!(await canRead(ctx.principal, 'queue:' + queue))) throw new EventsError('forbidden', 'No access');
         if (cursor === null) return { events: [], cursor: String(changes.length) };
         const from = Number(cursor);
         const to = Math.min(changes.length, from + (ctx.maxEvents ?? changes.length));
@@ -172,7 +172,7 @@ claim(
 claim(open.size === 0, 'onUnsubscribe must run when the subscription ends');
 
 // Another user who passes alice's arguments is refused.
-grants.set('bob', ['shipping']);
+grants.set('bob', ['queue:shipping']);
 const bob = await connect(handler, {}, 'bob');
 for (const delivery of ['push', 'poll'] as const) {
     for (const type of [
@@ -187,15 +187,19 @@ for (const delivery of ['push', 'poll'] as const) {
     }
 }
 
-// An open subscription gets nothing emitted while its user has no access.
+// A live push stream gets nothing emitted while its user has no access.
 grants.set('bob', ['incidents']);
-const watching = await bob.subscriber.subscribe({ name: 'incident.created', arguments: {} });
+const sameName = await bob.subscriber
+    .subscribe({ name: 'ticket.updated', arguments: { queue: 'incidents' } })
+    .catch((error: unknown) => error);
+claim(sameName instanceof ClientEventsError && sameName.kind === 'forbidden', 'the incident grant must not open a queue of that name');
+const watching = await bob.subscriber.subscribe({ name: 'incident.created', arguments: {}, delivery: 'push' });
 grants.delete('bob');
 await incidents.emit({ data: { incidentId: 'hidden', title: 'Hidden', severity: 'P3' } });
 await new Promise(resolve => setTimeout(resolve, 50));
 grants.set('bob', ['incidents']);
 await incidents.emit({ data: { incidentId: 'shown', title: 'Shown', severity: 'P3' } });
-claim(JSON.stringify(await take(watching, 1)).includes('shown'), 'match must keep an incident from a user who lost access');
+claim(JSON.stringify(await take(watching, 1)).includes('shown'), 'push: match must keep an incident from a user who lost access');
 await bob.client.close();
 
 // Terminate one subscription; its client's loop ends with the error.
