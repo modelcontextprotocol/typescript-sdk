@@ -1125,6 +1125,13 @@ export class Server extends Protocol<ServerContext> {
         if ((params.tools || params.toolChoice) && !this._clientCapabilities?.sampling?.tools) {
             throw new SdkError(SdkErrorCode.CapabilityNotSupported, 'Client does not support sampling tools capability.');
         }
+        // includeContext thisServer/allServers requires the sampling.context capability.
+        if (
+            (params.includeContext === 'thisServer' || params.includeContext === 'allServers') &&
+            !this._clientCapabilities?.sampling?.context
+        ) {
+            throw new SdkError(SdkErrorCode.CapabilityNotSupported, 'Client does not support sampling context capability.');
+        }
 
         // Message structure validation - always validate tool_use/tool_result pairs.
         // These may appear even without tools/toolChoice in the current request when
