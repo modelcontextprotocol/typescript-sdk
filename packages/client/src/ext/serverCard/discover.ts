@@ -50,7 +50,7 @@ export interface DiscoveredServerCard {
     cardUrl?: string;
     /** Host of `cardUrl`: where traffic would go. Undefined for inline entries. */
     hostingDomain?: string;
-    /** As on {@link ServerCardFetchResult}. Undefined for inline entries. */
+    /** Same meaning as `trustedOrigin` on the `fetchServerCard` result. Undefined for inline entries. */
     trustedOrigin?: string;
 }
 
