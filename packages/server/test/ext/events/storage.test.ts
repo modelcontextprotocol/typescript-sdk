@@ -795,6 +795,31 @@ describe('flush() beside the timers of its process', () => {
         await flushing;
     });
 
+    it('shares one later pass among the emits that arrive during a pass', async () => {
+        const { events, emit } = await restart('emitOnly');
+        const stored = await host.storage.keys('webhook/');
+        let list!: (keys: string[]) => void;
+        const keys = vi.spyOn(host.storage, 'keys').mockReturnValueOnce(new Promise(resolve => (list = resolve)));
+        for (const eventId of range(5)) await emit({ ...row, eventId }).then(() => pause(5));
+        list(stored);
+        await events.settled();
+        expect(keys).toHaveBeenCalledTimes(2);
+        expect(host.sent).toEqual(range(5));
+    });
+
+    it('starts the next pass while a POST of the last is unanswered', async () => {
+        const { events, emit } = await restart('emitOnly');
+        await host.subscribe({}, 'bob');
+        let answer!: (status: number) => void;
+        host.answer = post => (post.eventId === 'e1' ? new Promise(resolve => (answer = resolve)) : 200);
+        await emit(row);
+        await vi.waitFor(() => expect(host.sent).toEqual(['e1']), 4000);
+        await emit({ eventId: 'e2', data: { to: 'bob', text: '' } });
+        await vi.waitFor(() => expect(host.sent).toEqual(['e1', 'e2']), 1500);
+        answer(200);
+        await events.settled();
+    });
+
     it('resumes checks and retries after one flush at startup', async () => {
         const { events, emit } = await restart('check');
         await events.flush();

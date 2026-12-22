@@ -480,6 +480,9 @@ export class EventsExtension implements ServerExtension {
      * `emit()` and from cron. On Cloudflare Workers, Durable Objects included, no timer does it for you. Calls may
      * overlap, on any instances.
      *
+     * Each call runs `check` for every webhook subscriber, whatever `checkIntervalMs` is. After a frequent `emit()`,
+     * use {@linkcode EventsExtension.settled} instead, which serves only what this instance has pending.
+     *
      * It starts POSTs for about 15 seconds per subscription and leaves a longer backlog to the next flush. It also waits
      * for work a timer began, so do not await it in a `check`, a hook or a webhook receiver in this process.
      *

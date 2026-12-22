@@ -145,7 +145,7 @@ export class StoredWebhooks implements SubscriptionSource {
 
     constructor(deps: StoredWebhookDeps) {
         this.#deps = deps;
-        this.#timers = new FlushTimers(target => this.#flush(target).catch(deps.report));
+        this.#timers = new FlushTimers((target, progress) => this.#flush(target, progress).catch(deps.report));
     }
 
     async subscribe(params: SubscribeEventsRequestParams, ctx: ServerContext): Promise<SubscribeEventsResult> {
@@ -233,7 +233,7 @@ export class StoredWebhooks implements SubscriptionSource {
     }
 
     // `target` is a subscription's key or a prefix of keys; what fails is tried again on a timer.
-    async #flush(target: string): Promise<void> {
+    async #flush(target: string, progress?: (left: number) => void): Promise<void> {
         const { storage, checkIntervalMs } = this.#deps;
         const retry = (failed: string, error: unknown): never => {
             this.#timers.add(failed, Date.now() + checkIntervalMs, false);
@@ -242,7 +242,11 @@ export class StoredWebhooks implements SubscriptionSource {
         const keys = target.endsWith('/') ? await storage.keys(target).catch((error: unknown) => retry(target, error)) : [target];
         // A fan-out is retried by event type, so it stays within the concurrency limit.
         const scopeOf = (key: string): string => (key === target ? key : key.slice(0, key.indexOf('/', PREFIX.length) + 1));
-        await each(keys, key => this.#run(key).catch((error: unknown) => retry(scopeOf(key), error)));
+        let left = keys.length;
+        await each(keys, key => {
+            progress?.(--left);
+            return this.#run(key).catch((error: unknown) => retry(scopeOf(key), error));
+        });
     }
 
     // Resolves `undefined` when concurrent creates took the last quota places, for the caller to try again.

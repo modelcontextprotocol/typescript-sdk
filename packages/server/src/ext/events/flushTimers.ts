@@ -6,22 +6,29 @@ import { sleep } from './storage';
 // setTimeout fires at once for longer delays; an early run sets its timer again.
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 const SETTLED_POLL_MS = 10;
+// How long a run holds up the next run of its id without beginning another subscription, and after beginning its last.
+const STALL_MS = 1000;
+const TAIL_MS = 100;
+
+// Never rejects, and calls `progress` as it begins each subscription.
+export type Run = (id: string, progress: (left: number) => void) => Promise<void>;
 
 interface Waiting {
     readonly at: number;
     // settled() waits for it: a delivery or retry, not a `check` interval or an expiry.
     awaited: boolean;
-    readonly timer?: ReturnType<typeof setTimeout>;
+    timer?: ReturnType<typeof setTimeout>;
 }
 
 // Flushes stored webhook subscriptions on this process's timers.
 export class FlushTimers {
-    readonly #run: (id: string) => Promise<void>;
+    readonly #run: Run;
+    // The run that the next one of each id waits for, so that emits arriving meanwhile share a pass.
+    readonly #turns = new Map<string, { until: number }>();
     readonly #waiting = new Map<string, Waiting>();
     readonly #running = new Set<{ startedAt: number; awaited: boolean; manual?: true }>();
 
-    // `run` never rejects.
-    constructor(run: (id: string) => Promise<void>) {
+    constructor(run: Run) {
         this.#run = run;
     }
 
@@ -35,8 +42,7 @@ export class FlushTimers {
             return;
         }
         clearTimeout(held?.timer);
-        const timer = setTimeout(() => this.#start(id), Math.min(Math.max(0, earliest - Date.now()), MAX_TIMER_DELAY_MS));
-        (timer as { unref?: () => void }).unref?.();
+        const timer = this.#timer(id, earliest - Date.now());
         this.#waiting.set(id, { at: earliest, awaited: awaited || held?.awaited === true, timer });
     }
 
@@ -84,13 +90,29 @@ export class FlushTimers {
         for (const running of this.#running) if (Date.now() - running.startedAt > 2 * CLAIM_MS) this.#running.delete(running);
     }
 
+    #timer(id: string, delayMs: number): ReturnType<typeof setTimeout> {
+        const timer = setTimeout(() => this.#start(id), Math.min(Math.max(0, delayMs), MAX_TIMER_DELAY_MS));
+        (timer as { unref?: () => void }).unref?.();
+        return timer;
+    }
+
     #start(id: string): void {
         const waiting = this.#waiting.get(id);
         if (waiting === undefined) return;
-        this.#waiting.delete(id);
         clearTimeout(waiting.timer);
+        if ((this.#turns.get(id)?.until ?? 0) > Date.now()) {
+            waiting.timer = this.#timer(id, SETTLED_POLL_MS);
+            return;
+        }
+        this.#waiting.delete(id);
+        const turn = { until: Date.now() + STALL_MS };
+        // A run that may be cut off with its request must not hold up another's.
+        if (TIMERS_OUTLIVE_REQUESTS) this.#turns.set(id, turn);
         const running = { startedAt: Date.now(), awaited: waiting.awaited };
         this.#running.add(running);
-        void this.#run(id).then(() => this.#running.delete(running));
+        void this.#run(id, left => (turn.until = Date.now() + (left > 0 ? STALL_MS : TAIL_MS))).then(() => {
+            this.#running.delete(running);
+            if (this.#turns.get(id) === turn) this.#turns.delete(id);
+        });
     }
 }

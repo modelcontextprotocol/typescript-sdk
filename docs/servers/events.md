@@ -186,6 +186,8 @@ const onCron = () => durable.flush();
 
 `flush()` also runs `check` for webhook subscribers, so call it after writing something a `check` reads. Retries, a new subscription's replay, `terminated` POSTs and the cleanup of expired subscriptions can wait until the next flush. Calls may overlap, on any instances. Poll and push need no flush.
 
+Every flush covers every event type, whatever `checkIntervalMs` is. If you emit often and also have `check` types, leave `flush()` to cron and follow `emit()` with `ctx.waitUntil(durable.settled({ signal: AbortSignal.timeout(25_000) }).catch(() => {}))`. It serves only the types this instance emitted, and the retries and new subscriptions it has pending.
+
 ### Implement the storage
 
 An `EventsStorage` is five methods over opaque strings: `get`, `swap` (compare-and-set) and `keys` for records, and `append` and `read` for logs. Reads must see earlier writes, so an eventually consistent store will not do. Records hold webhook secrets; encrypt `value` in your implementation to protect them at rest, and keep old keys readable, as a record that cannot be read never expires. A storage error goes to `onerror`; the client is told only that the storage failed. Retention is yours: delete a log's oldest entries when you like, and subscribers that had not read them are told of a gap.
@@ -201,6 +203,9 @@ An `EventsStorage` is five methods over opaque strings: `get`, `swap` (compare-a
 - Webhook delivery is at least once: a POST whose instance died is due again 65 seconds after it started, under the same `webhook-id`, and counts as a failed attempt. Delivery is never suspended, but later events wait while 100 of a subscription's events, or 384 KiB of them, are unsettled.
 - `flush()` reads, and may write, every webhook subscription, at most 64 at once, so your host's limits on one invocation cap how many it can serve. When the storage or a `check` fails, it rejects after serving the other subscriptions.
 - `maxSubscriptions` and the verification limits count across the storage, so all instances together verify at most ten endpoints a minute per callback host. A terminated subscription counts until its `terminated` POST is done.
+- On a long-lived server, emits that arrive during a pass over a type's subscriptions share the next pass, which starts early if that one stalls. On a serverless host each request makes its own pass.
+- Challenges to one callback host may run at the same time, and a failed one is not remembered: subscribing again sends another, until the failure limit answers `resourceExhausted`. Abandoned events go to `onerror` as they are dropped, not once a minute.
+- On a Node.js host that freezes between requests, such as AWS Lambda, the timers stay on. A POST that one starts can be frozen part-way, which counts as a failed attempt, so an event can be sent twice or abandoned with a gap.
 - Push streams read the log every `checkIntervalMs`. They and poll leases still belong to one process, so `terminate` on another does not reach them.
 - `terminate` takes effect at once, so an event emitted just before it may never be sent.
 - Any subscriber, even a new one, can replay every retained event that the type's current `match` accepts, including events from before a `remove()` or a deploy. Events replay as they were emitted, whatever the current `payloadSchema`, so use a new event name, or delete the log's entries, when you remove a field or widen the audience.
