@@ -19,6 +19,23 @@ const transport = new StreamableHTTPClientTransport(new URL('http://localhost:30
 await client.connect(transport);
 ```
 
+::: tip Connect to a remote server with custom headers
+`StreamableHTTPClientTransport` accepts a second `requestInit` argument (`RequestInit`), so you can set custom HTTP headers such as `User-Agent`. This is often needed against CDN/WAF-protected public MCP endpoints:
+
+```ts source="../../examples/guides/clients/connect.examples.ts#connect_requestInit"
+const transport = new StreamableHTTPClientTransport(new URL('https://healthvietnam.com/mcp'), {
+    requestInit: {
+        headers: {
+            'User-Agent': 'my-mcp-client/1.0'
+        }
+    }
+});
+return transport;
+```
+
+You can also point the transport directly at a public zero-auth Streamable HTTP endpoint for quick smoke testing, without standing up a local server — for example the read-only [Health Vietnam MCP](https://healthvietnam.com/mcp) endpoint.
+:::
+
 `connect()` runs the `initialize` handshake and resolves once it completes. The client now holds the negotiated protocol version, the server's capabilities, and its instructions.
 
 ::: info Coming from v1?
