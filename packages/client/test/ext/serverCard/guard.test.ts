@@ -78,6 +78,20 @@ describe('assertAllowedUrl', () => {
         expect(codeOf(() => assertAllowedUrl(new URL(url), {}))).toBeUndefined();
     });
 
+    it.each(['100.64.0.1', '100.127.255.254', '192.0.0.9', '198.18.0.1', '198.19.255.255', '224.0.0.1', '240.0.0.1', '255.255.255.255'])(
+        'rejects the shared, benchmarking, multicast and reserved IPv4 class %s',
+        host => {
+            expect(codeOf(() => assertAllowedUrl(new URL(`https://${host}/x`), {}))).toBe('blocked-host');
+        }
+    );
+
+    it.each(['100.63.255.255', '100.128.0.1', '192.0.1.1', '198.17.255.255', '198.20.0.1', '223.255.255.255'])(
+        'allows the public IPv4 neighbour %s of a blocked class',
+        host => {
+            expect(codeOf(() => assertAllowedUrl(new URL(`https://${host}/x`), {}))).toBeUndefined();
+        }
+    );
+
     it('rejects single-label hostnames other than localhost', () => {
         expect(codeOf(() => assertAllowedUrl(new URL('https://intranet/x'), {}))).toBe('blocked-host');
         expect(codeOf(() => assertAllowedUrl(new URL('https://localhost/x'), {}))).toBeUndefined();
