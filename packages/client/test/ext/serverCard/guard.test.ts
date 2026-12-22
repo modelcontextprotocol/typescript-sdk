@@ -18,6 +18,11 @@ describe('assertAllowedUrl', () => {
         expect(codeOf(() => assertAllowedUrl(new URL('https://example.com/x'), {}))).toBeUndefined();
     });
 
+    it('rejects URLs carrying userinfo credentials', () => {
+        expect(codeOf(() => assertAllowedUrl(new URL('https://user:secret@example.com/x'), {}))).toBe('blocked-host');
+        expect(codeOf(() => assertAllowedUrl(new URL('https://user@example.com/x'), { allowPrivateHosts: true }))).toBe('blocked-host');
+    });
+
     it('rejects non-http(s) schemes', () => {
         expect(codeOf(() => assertAllowedUrl(new URL('ftp://example.com/x'), {}))).toBe('blocked-host');
         expect(codeOf(() => assertAllowedUrl(new URL('file:///etc/passwd'), {}))).toBe('blocked-host');

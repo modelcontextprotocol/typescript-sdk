@@ -166,6 +166,12 @@ function isPrivateIpv6(host: string): boolean {
  */
 export function assertAllowedUrl(url: URL, options: DiscoveryFetchOptions): void {
     const host = url.hostname;
+    if (url.username !== '' || url.password !== '') {
+        // Discovery requests carry no credentials, and fetch rejects such URLs
+        // with a bare TypeError anyway; classify it here so a redirect to
+        // `https://user:secret@host` is a guard rejection like any other.
+        throw new ServerCardError('blocked-host', 'Discovery URLs must not carry userinfo credentials', { url: url.href });
+    }
     if (url.protocol !== 'https:') {
         if (url.protocol !== 'http:') {
             throw new ServerCardError('blocked-host', `Discovery URLs must be http(s), got ${url.protocol}`, { url: url.href });

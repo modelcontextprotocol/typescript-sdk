@@ -201,7 +201,9 @@ export function resolveRemote(remote: ServerCardRemote, inputs: Record<string, s
  * for inline catalog entries.
  *
  * `trustedOrigin` comes from `fetchServerCard` or `discoverServerCards`;
- * `remoteUrl` is the substituted URL from {@link resolveRemote}.
+ * `remoteUrl` is the substituted URL from {@link resolveRemote}. A
+ * `remoteUrl` that is not a parseable URL (for example a template with
+ * unresolved variables) yields undefined.
  *
  * @experimental
  */
@@ -210,8 +212,16 @@ export function trustedExtensionsInfo(
     remoteUrl: string | URL,
     trustedOrigin: string | undefined
 ): ServerCardRemote['extensionsInfo'] {
-    if (trustedOrigin === undefined) {
+    if (trustedOrigin === undefined || remote.extensionsInfo === undefined) {
         return undefined;
     }
-    return new URL(remoteUrl).origin === trustedOrigin ? remote.extensionsInfo : undefined;
+    let origin: string;
+    try {
+        origin = new URL(remoteUrl).origin;
+    } catch {
+        // An unresolved template or otherwise malformed URL has no origin to
+        // compare against: fail closed instead of throwing.
+        return undefined;
+    }
+    return origin === trustedOrigin ? remote.extensionsInfo : undefined;
 }

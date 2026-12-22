@@ -162,4 +162,19 @@ describe('trustedExtensionsInfo', () => {
         expect(trustedExtensionsInfo(remote, url, 'https://other.example.com')).toBeUndefined();
         expect(trustedExtensionsInfo(remote, url, undefined)).toBeUndefined();
     });
+
+    it('treats a differing scheme or port as another origin', () => {
+        expect(trustedExtensionsInfo(remote, 'http://acme.example.com/mcp', 'https://acme.example.com')).toBeUndefined();
+        expect(trustedExtensionsInfo(remote, 'https://acme.example.com:8443/mcp', 'https://acme.example.com')).toBeUndefined();
+        expect(trustedExtensionsInfo(remote, 'https://acme.example.com:443/mcp', 'https://acme.example.com')).toEqual(extensionsInfo);
+    });
+
+    it('fails closed on an unresolved template or malformed remote URL instead of throwing', () => {
+        expect(trustedExtensionsInfo(remote, remote.url, 'https://acme.example.com')).toBeUndefined();
+        expect(trustedExtensionsInfo(remote, 'not a url', 'https://acme.example.com')).toBeUndefined();
+    });
+
+    it('returns undefined when the remote declares no extensionsInfo', () => {
+        expect(trustedExtensionsInfo(templatedRemote, 'https://acme.example.com/mcp', 'https://acme.example.com')).toBeUndefined();
+    });
 });
