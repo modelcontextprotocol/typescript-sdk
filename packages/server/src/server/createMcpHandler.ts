@@ -31,15 +31,19 @@ import type {
     ClientCapabilities,
     Implementation,
     InboundClassificationOutcome,
+    InboundHttpRequest,
     InboundLadderRejection,
     InboundLegacyRoute,
     InboundModernRoute,
-    RequestId
+    RequestId,
+    SdkLogger
 } from '@modelcontextprotocol/core-internal';
 import {
     classifyInboundRequest,
     CLIENT_CAPABILITIES_META_KEY,
     CLIENT_INFO_META_KEY,
+    extensionsSettled,
+    guardLogger,
     httpStatusForErrorCode,
     isJsonContentType,
     mediaTypeEssence,
@@ -59,14 +63,19 @@ import {
 } from '@modelcontextprotocol/core-internal';
 
 import { invoke } from './invoke';
-import { createListenRouter, DEFAULT_LISTEN_KEEPALIVE_MS, DEFAULT_MAX_SUBSCRIPTIONS } from './listenRouter';
+import { createListenRouter, DEFAULT_MAX_SUBSCRIPTIONS } from './listenRouter';
 import { McpServer } from './mcp';
+import { paramHeaderSchemaFor } from './paramHeaderSources';
 import type { PerRequestResponseMode } from './perRequestTransport';
+import { DEFAULT_MAX_REQUEST_BODY_SIZE, readRequestBody, requestBodyTooLargeMessage, resolveMaxRequestBodySize } from './requestBody';
+import { createScopeChallengeResponse, findScopeChallenge, scopeChallengeResourceMetadataUrl } from './scopeChallenge';
 import type { Server } from './server';
 import { installModernOnlyHandlers, seedClientIdentityFromEnvelope, serverIdentityOf } from './server';
 import type { ServerEventBus, ServerNotifier } from './serverEventBus';
 import { createServerNotifier, InMemoryServerEventBus } from './serverEventBus';
+import { DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
 import { WebStandardStreamableHTTPServerTransport } from './streamableHttp';
+import { isStreamingMethod } from './streamingMethods';
 
 /* ------------------------------------------------------------------------ *
  * Factory and handler types
@@ -164,6 +173,8 @@ export interface CreateMcpHandlerOptions {
     legacy?: 'stateless' | 'reject';
     /** Callback for out-of-band errors and rejected requests (reporting only; it never alters the response). */
     onerror?: (error: Error) => void;
+    /** Logger used for SDK diagnostics emitted by the HTTP handler. Defaults to `console`. */
+    logger?: SdkLogger;
     /**
      * Response shaping for modern (2026-07-28) request exchanges:
      *
@@ -173,8 +184,9 @@ export interface CreateMcpHandlerOptions {
      * - `'sse'` — always stream.
      * - `'json'` — never stream. **Mid-call notifications (progress, logging,
      *   any related message emitted before the result) are dropped** — only the
-     *   terminal result is delivered. Listen-class subscription streams are
-     *   always served over SSE regardless of this setting.
+     *   terminal result is delivered. `subscriptions/listen` streams and the
+     *   Events extension's `events/stream` streams are always served over SSE
+     *   regardless of this setting.
      */
     responseMode?: PerRequestResponseMode;
     /**
@@ -194,11 +206,23 @@ export interface CreateMcpHandlerOptions {
      */
     maxSubscriptions?: number;
     /**
-     * SSE comment-frame keepalive interval for `subscriptions/listen` streams,
-     * in milliseconds. Set to `0` to disable.
+     * SSE comment-frame keepalive interval for every SSE stream this handler
+     * serves, except the Events extension's `events/stream` streams, whose
+     * heartbeat notifications keep them alive. In modern `auto` mode it starts
+     * after SSE upgrade. Set to `0` to disable.
      * @default 15000
      */
     keepAliveMs?: number;
+    /**
+     * Upper bound, in bytes, on a POST body the handler reads itself (the
+     * classification step and the stateless legacy leg). A body over the bound
+     * is answered `413` before anything is parsed or any server instance is
+     * created. Not applied to a body supplied as `parsedBody`. Must be a
+     * positive number. Hand-wired compositions routing on
+     * {@linkcode isLegacyRequest} pass the same value to the predicate.
+     * @default 4194304 (4 MiB)
+     */
+    maxRequestBodySize?: number;
 }
 
 /**
@@ -267,7 +291,8 @@ function jsonRpcErrorResponse(httpStatus: number, code: number, message: string,
             error: { code, message, ...(data !== undefined && { data }) },
             id
         },
-        { status: httpStatus }
+        // This entry serves POST only, so every 405 it answers names POST (RFC 9110 §15.5.6).
+        { status: httpStatus, ...(httpStatus === 405 && { headers: { Allow: 'POST' } }) }
     );
 }
 
@@ -281,6 +306,13 @@ function toError(value: unknown): Error {
 
 function internalServerErrorResponse(id: RequestId | null = null): Response {
     return jsonRpcErrorResponse(500, -32_603, 'Internal server error', undefined, id);
+}
+
+/** Throws when the factory returned an instance that is still connected to another exchange. */
+function assertNotServing(server: Server): void {
+    if (server.transport !== undefined) {
+        throw new Error('The factory returned an instance that is still serving another request. Return a new instance for each request.');
+    }
 }
 
 /* ------------------------------------------------------------------------ *
@@ -306,7 +338,12 @@ function internalServerErrorResponse(id: RequestId | null = null): Response {
  * The entry passes its own `onerror` here when expanding the default, so
  * legacy-leg failures are never silently swallowed.
  */
-export function legacyStatelessFallback(factory: McpServerFactory, onerror?: (error: Error) => void): LegacyHttpHandler {
+function createLegacyStatelessFallback(
+    factory: McpServerFactory,
+    onerror?: (error: Error) => void,
+    keepAliveMs?: number,
+    maxRequestBodySize?: number
+): LegacyHttpHandler {
     return async (request, options) => {
         if (request.method.toUpperCase() !== 'POST') {
             return jsonRpcErrorResponse(405, -32_000, 'Method not allowed.');
@@ -317,7 +354,11 @@ export function legacyStatelessFallback(factory: McpServerFactory, onerror?: (er
                 ...(options?.authInfo !== undefined && { authInfo: options.authInfo }),
                 requestInfo: request
             });
-            const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+            const transport = new WebStandardStreamableHTTPServerTransport({
+                sessionIdGenerator: undefined,
+                ...(keepAliveMs !== undefined && { keepAliveMs }),
+                ...(maxRequestBodySize !== undefined && { maxRequestBodySize })
+            });
             await product.connect(transport);
 
             const teardown = () => {
@@ -390,14 +431,53 @@ export function legacyStatelessFallback(factory: McpServerFactory, onerror?: (er
     };
 }
 
+/** Options for {@linkcode legacyStatelessFallback}. */
+export interface LegacyStatelessFallbackOptions {
+    /**
+     * Upper bound, in bytes, on a POST body the leg reads itself (not applied
+     * to a body supplied as `parsedBody`). Must be a positive number.
+     * @default 4194304 (4 MiB)
+     */
+    maxRequestBodySize?: number;
+}
+
+export function legacyStatelessFallback(
+    factory: McpServerFactory,
+    onerror?: (error: Error) => void,
+    options?: LegacyStatelessFallbackOptions
+): LegacyHttpHandler {
+    return createLegacyStatelessFallback(factory, onerror, undefined, resolveMaxRequestBodySize(options?.maxRequestBodySize));
+}
+
 /* ------------------------------------------------------------------------ *
  * The entry's classification step (shared with isLegacyRequest)
  * ------------------------------------------------------------------------ */
+
+/**
+ * Read the SEP-2243 standard request headers off the inbound request.
+ *
+ * Both halves of the standard-header story need them — the body-primary
+ * classifier for its cross-check cells, and
+ * {@linkcode validateStandardRequestHeaders} for the presence half — and a
+ * header read at one site but not the other is precisely how a required header
+ * goes unenforced: that divergence is what let a modern POST omitting
+ * `MCP-Protocol-Version` be served. Read them here once so a header added to
+ * {@linkcode InboundHttpRequest} reaches both sites together.
+ */
+function standardHeadersOf(request: Request): Omit<InboundHttpRequest, 'httpMethod' | 'body'> {
+    return {
+        protocolVersionHeader: request.headers.get('mcp-protocol-version') ?? undefined,
+        mcpMethodHeader: request.headers.get('mcp-method') ?? undefined,
+        mcpNameHeader: request.headers.get('mcp-name') ?? undefined
+    };
+}
 
 /** The outcome of the entry's classification step for one inbound HTTP request. */
 type EntryClassification =
     /** The body bytes could not be read at all (a failing stream, not malformed JSON). */
     | { step: 'unreadable-body' }
+    /** A POST body over the size limit; nothing past the limit was read. */
+    | { step: 'body-too-large' }
     /** A POST with an empty or non-JSON body: nothing to classify, so there is no envelope claim. */
     | { step: 'no-json-body'; forwardRequest: Request }
     /** A classifiable request, with the classifier's routing outcome. */
@@ -414,7 +494,12 @@ type EntryClassification =
  * the body-preserving clone is then skipped and `forwardRequest` is the
  * (consumed) input request.
  */
-async function classifyEntryRequest(request: Request, providedParsedBody?: unknown, needsForward = true): Promise<EntryClassification> {
+async function classifyEntryRequest(
+    request: Request,
+    providedParsedBody?: unknown,
+    needsForward = true,
+    maxRequestBodySize: number = DEFAULT_MAX_REQUEST_BODY_SIZE
+): Promise<EntryClassification> {
     const httpMethod = request.method.toUpperCase();
 
     let body: unknown;
@@ -432,7 +517,11 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
             }
             let bodyText: string;
             try {
-                bodyText = await request.text();
+                const read = await readRequestBody(request, maxRequestBodySize);
+                if (read.tooLarge) {
+                    return { step: 'body-too-large' };
+                }
+                bodyText = read.text;
             } catch {
                 return { step: 'unreadable-body' };
             }
@@ -455,12 +544,30 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
 
     const outcome = classifyInboundRequest({
         httpMethod,
-        protocolVersionHeader: request.headers.get('mcp-protocol-version') ?? undefined,
-        mcpMethodHeader: request.headers.get('mcp-method') ?? undefined,
-        mcpNameHeader: request.headers.get('mcp-name') ?? undefined,
+        ...standardHeadersOf(request),
         ...(body !== undefined && { body })
     });
     return { step: 'classified', outcome, body, parsedBody, forwardRequest };
+}
+
+// Cancels a request body nobody has read, so a long-lived exchange keeps none of its queued bytes; a failed cancel is ignored.
+function cancelUnreadBody(request: Request): void {
+    try {
+        if (request.body !== null && !request.bodyUsed) request.body.cancel().catch(() => {});
+    } catch {
+        // A body that cannot be cancelled is left as it is.
+    }
+}
+
+/** Options for {@linkcode isLegacyRequest}. */
+export interface IsLegacyRequestOptions {
+    /**
+     * The same `maxRequestBodySize` the handler the predicate routes for was
+     * created with, so the two read the body under one bound (a body over it
+     * classifies `false`; the modern handler answers `413`).
+     * @default 4194304 (4 MiB)
+     */
+    maxRequestBodySize?: number;
 }
 
 /**
@@ -523,7 +630,8 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
  *   answers it with the unsupported-protocol-version error), a malformed
  *   envelope behind a present claim (answered `-32602`), a request whose
  *   `MCP-Protocol-Version` header names a modern revision but that lacks the
- *   envelope (`-32602`), and header/body mismatches (`-32020`). Consumers
+ *   envelope (`-32602`), header/body mismatches (`-32020`), and a POST body
+ *   over the size limit (413). Consumers
  *   routing on the predicate must send `false` traffic to the modern handler,
  *   never to a legacy handler — the modern path owns those error answers.
  * - `server/discover` probes sent by negotiating clients always carry the
@@ -531,13 +639,14 @@ async function classifyEntryRequest(request: Request, providedParsedBody?: unkno
  *   a method named `server/discover` has no claim and classifies legacy,
  *   exactly as the entry itself routes it.
  */
-export async function isLegacyRequest(request: Request, parsedBody?: unknown): Promise<boolean> {
+export async function isLegacyRequest(request: Request, parsedBody?: unknown, options?: IsLegacyRequestOptions): Promise<boolean> {
+    const maxRequestBodySize = resolveMaxRequestBodySize(options?.maxRequestBodySize);
     // Classify a clone so the caller's request body stays readable; with a
     // pre-parsed body (or a body-less method) nothing is read and no clone is
     // needed. The predicate never reads forwardRequest, so the classification
     // step's own forwarding clone is skipped.
     const probe = parsedBody === undefined && request.method.toUpperCase() === 'POST' ? request.clone() : request;
-    const classified = await classifyEntryRequest(probe, parsedBody, false);
+    const classified = await classifyEntryRequest(probe, parsedBody, false, maxRequestBodySize);
     return classified.step === 'no-json-body' || (classified.step === 'classified' && classified.outcome.kind === 'legacy');
 }
 
@@ -591,6 +700,8 @@ export async function isLegacyRequest(request: Request, parsedBody?: unknown): P
  */
 export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHandlerOptions = {}): McpHttpHandler {
     const { legacy, onerror, responseMode } = options;
+    const logger = guardLogger(options.logger);
+    const maxRequestBodySize = resolveMaxRequestBodySize(options.maxRequestBodySize);
 
     // Construction-time guard for JavaScript callers passing a handler as the
     // legacy value: the option only selects a posture ('stateless' | 'reject').
@@ -619,22 +730,27 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
     const listenRouter = createListenRouter({
         bus,
         maxSubscriptions: options.maxSubscriptions ?? DEFAULT_MAX_SUBSCRIPTIONS,
-        keepAliveMs: options.keepAliveMs ?? DEFAULT_LISTEN_KEEPALIVE_MS,
+        keepAliveMs: options.keepAliveMs ?? DEFAULT_SSE_KEEP_ALIVE_MS,
         onerror: reportError
     });
     if (responseMode === 'json') {
-        // eslint-disable-next-line no-console
-        console.warn(
-            "responseMode: 'json' drops mid-call notifications. subscriptions/listen streams are always served over SSE regardless; " +
+        logger.warn?.(
+            "responseMode: 'json' drops mid-call notifications. subscriptions/listen and events/stream are always streamed regardless; " +
                 'other notifications emitted before a result are dropped.'
         );
     }
 
     // The default posture is the stateless fallback; 'reject' is the only way
     // to turn legacy serving off (modern-only strict).
-    const legacyHandler: LegacyHttpHandler | undefined = legacy === 'reject' ? undefined : legacyStatelessFallback(factory, reportError);
+    const legacyHandler: LegacyHttpHandler | undefined =
+        legacy === 'reject' ? undefined : createLegacyStatelessFallback(factory, reportError, options.keepAliveMs, maxRequestBodySize);
 
-    async function serveModern(route: InboundModernRoute, request: Request, authInfo: AuthInfo | undefined): Promise<Response> {
+    async function serveModern(
+        route: InboundModernRoute,
+        request: Request,
+        authInfo: AuthInfo | undefined,
+        forwardRequest: Request
+    ): Promise<Response> {
         const claimedRevision = route.classification.revision;
         if (claimedRevision === undefined || !SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(claimedRevision)) {
             // The claim names a revision this endpoint does not serve (an
@@ -648,10 +764,12 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             return jsonRpcErrorResponse(400, error.code, error.message, error.data, echoableRequestId(route.message));
         }
 
-        // SEP-2243 standard-header presence and `Mcp-Name` cross-check
+        // SEP-2243 standard-header presence (`MCP-Protocol-Version`,
+        // `Mcp-Method`) and `Mcp-Name` cross-check
         // (`standard-header-validation` rung; the `MCP-Protocol-Version` and
         // `Mcp-Method` *mismatch* cells are already answered inside
-        // `classifyInboundRequest` on the edge `era-classification` rung).
+        // `classifyInboundRequest` on the edge `era-classification` rung,
+        // which only cross-checks a protocol-version header that is present).
         // Evaluated after the supported-revision
         // gate so an envelope naming a revision this endpoint does not serve
         // is still answered with `-32022` (the supported list is the more
@@ -659,14 +777,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // before the capability gate, the factory call, and the
         // `Mcp-Param-*` rung so a request that fails several rungs is
         // answered by the standard-header rung first.
-        const stdHeaderRejection = validateStandardRequestHeaders(
-            {
-                httpMethod: request.method,
-                mcpMethodHeader: request.headers.get('mcp-method') ?? undefined,
-                mcpNameHeader: request.headers.get('mcp-name') ?? undefined
-            },
-            route
-        );
+        const stdHeaderRejection = validateStandardRequestHeaders({ httpMethod: request.method, ...standardHeadersOf(request) }, route);
         if (stdHeaderRejection !== undefined) {
             reportError(new Error(`Rejected inbound request (${stdHeaderRejection.cell}): ${stdHeaderRejection.message}`));
             return rejectionResponse(stdHeaderRejection, echoableRequestId(route.message));
@@ -707,6 +818,9 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             requestInfo: request
         });
         const server = product instanceof McpServer ? product.server : product;
+        // The checks below read the instance, so async extension setups must have finished.
+        await extensionsSettled(server);
+        assertNotServing(server);
 
         // Entry-handled `subscriptions/listen`: the router owns ack-first /
         // per-stream filtering / subscription-id stamping / keepalive /
@@ -727,8 +841,10 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         }
 
         // SEP-2243 `Mcp-Param-*` server-side validation (pre-dispatch ladder
-        // rung): for a `tools/call`, look up the named tool's JSON inputSchema
-        // on the just-produced instance and compare every `x-mcp-header`
+        // rung): look up the JSON inputSchema that `params.name` names on the
+        // just-produced instance (for a `tools/call` the named tool's; for
+        // another method the one an extension registered a lookup for, see
+        // `paramHeaderSources.ts`) and compare every `x-mcp-header`
         // declaration against the request's `Mcp-Param-{Name}` headers and the
         // body `arguments`. A mismatch (or a missing header for a present body
         // value, or an invalid Base64 sentinel) emits the same `400` /
@@ -736,13 +852,20 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // applied when the factory returns an `McpServer` (the registry is the
         // schema source); a low-level `Server` factory has no registry, so
         // there is nothing to validate against.
-        if (route.messageKind === 'request' && route.message.method === 'tools/call' && product instanceof McpServer) {
+        if (route.messageKind === 'request' && product instanceof McpServer) {
+            const { method } = route.message;
             const callParams = route.message.params as { name?: string; arguments?: Record<string, unknown> } | undefined;
-            const toolName = typeof callParams?.name === 'string' ? callParams.name : undefined;
-            const inputSchema = toolName === undefined ? undefined : product.toolInputSchemaJson(toolName);
+            const name = typeof callParams?.name === 'string' ? callParams.name : undefined;
+            const inputSchema =
+                name === undefined
+                    ? undefined
+                    : method === 'tools/call'
+                      ? product.toolInputSchemaJson(name)
+                      : paramHeaderSchemaFor(product, method, name);
             if (inputSchema !== undefined) {
                 const scan = scanXMcpHeaderDeclarations(inputSchema);
-                if (scan.valid && scan.declarations.length > 0) {
+                // A schema that is invalid only for a `number`-typed declaration is still checked.
+                if (scan.declarations !== undefined && scan.declarations.length > 0) {
                     const rejection = validateMcpParamHeaders(scan.declarations, callParams?.arguments, request.headers);
                     if (rejection !== undefined) {
                         void product.close().catch(reportError);
@@ -752,6 +875,29 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
                 }
             }
         }
+
+        // Run scope preflight after Mcp-Param headers have been checked against
+        // the body. Active whenever the factory's instance registers a
+        // per-primitive scopeChallenge callback — no handler-level
+        // configuration exists: the challenge's resource_metadata parameter is
+        // derived from the verified AuthInfo (stamped by the bearer-auth gate,
+        // or the token's RFC 8707 resource identifier) and omitted otherwise.
+        if (route.messageKind === 'request' && product instanceof McpServer) {
+            try {
+                const challenge = await findScopeChallenge([route.message], authInfo, context => product.resolveScopeChallenge(context));
+                if (challenge !== undefined) {
+                    void product.close().catch(reportError);
+                    return createScopeChallengeResponse(challenge, scopeChallengeResourceMetadataUrl(authInfo));
+                }
+            } catch (error) {
+                void product.close().catch(reportError);
+                reportError(toError(error));
+                return internalServerErrorResponse(route.message.id);
+            }
+        }
+
+        // Checked again after the awaits above, before anything is written to the instance.
+        assertNotServing(server);
 
         // Era-write at instance binding, then modern-only handler installation —
         // both before the instance is connected to the per-request transport.
@@ -768,17 +914,33 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // Track the instance until its exchange tears down so close() can abort it.
         const previousOnClose = server.onclose;
         inflight.add(server);
-        server.onclose = () => {
+        const onExchangeClose = () => {
             inflight.delete(server);
+            // Restore by identity so a handler installed during the exchange is kept.
+            if (server.onclose === onExchangeClose) {
+                server.onclose = previousOnClose;
+            }
             previousOnClose?.();
         };
+        server.onclose = onExchangeClose;
 
+        // A method the instance marks as streaming (`events/stream`) upgrades to SSE even under 'json'.
+        const streaming = isStreamingMethod(server, route.message.method);
+        const exchangeMode = responseMode === 'json' && streaming ? 'auto' : responseMode;
+        // Its own heartbeat notifications keep a marked stream alive, so it gets no SSE comment keepalive (SEP-3415 §Push).
+        const keepAliveMs = streaming ? 0 : options.keepAliveMs;
+        // A marked stream keeps its Request while open, so the bodies nobody reads (the Request's own beside `parsedBody`, the forward clone) are cancelled.
+        if (streaming) {
+            cancelUnreadBody(request);
+            cancelUnreadBody(forwardRequest);
+        }
         try {
             const response = await invoke(product, route.message, {
                 classification: route.classification,
                 request,
                 ...(authInfo !== undefined && { authInfo }),
-                ...(responseMode !== undefined && { responseMode })
+                ...(exchangeMode !== undefined && { responseMode: exchangeMode }),
+                ...(keepAliveMs !== undefined && { keepAliveMs })
             });
             if (route.messageKind === 'notification') {
                 // Notification exchanges have no terminal response to ride the
@@ -839,10 +1001,13 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
             return jsonRpcErrorResponse(415, -32_000, 'Unsupported Media Type: Content-Type must be application/json');
         }
 
-        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody);
+        const classified = await classifyEntryRequest(request, requestOptions?.parsedBody, true, maxRequestBodySize);
 
         if (classified.step === 'unreadable-body') {
             return jsonRpcErrorResponse(400, -32_700, 'Parse error: the request body could not be read');
+        }
+        if (classified.step === 'body-too-large') {
+            return jsonRpcErrorResponse(413, -32_000, requestBodyTooLargeMessage(maxRequestBodySize));
         }
         if (classified.step === 'no-json-body') {
             // No JSON body to classify: there is no envelope claim, so this is
@@ -863,7 +1028,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
                     return rejectionResponse(outcome, echoableRequestId(body));
                 }
                 case 'modern': {
-                    return await serveModern(outcome, request, authInfo);
+                    return await serveModern(outcome, request, authInfo, forwardRequest);
                 }
                 case 'legacy': {
                     return await serveLegacyRoute(outcome, forwardRequest, authInfo, parsedBody);

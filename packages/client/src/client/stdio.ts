@@ -55,17 +55,23 @@ export const DEFAULT_INHERITED_ENV_VARS =
     process.platform === 'win32'
         ? [
               'APPDATA',
+              'COMSPEC',
               'HOMEDRIVE',
               'HOMEPATH',
               'LOCALAPPDATA',
               'PATH',
+              'PATHEXT',
               'PROCESSOR_ARCHITECTURE',
+              'PROGRAMDATA',
+              'PROGRAMFILES',
+              'PROGRAMFILES(X86)',
+              'PROGRAMW6432',
               'SYSTEMDRIVE',
               'SYSTEMROOT',
               'TEMP',
               'USERNAME',
               'USERPROFILE',
-              'PROGRAMFILES'
+              'WINDIR'
           ]
         : /* list inspired by the default env inheritance of sudo */
           ['HOME', 'LOGNAME', 'PATH', 'SHELL', 'TERM', 'USER'];
@@ -91,6 +97,21 @@ export function getDefaultEnvironment(): Record<string, string> {
     }
 
     return env;
+}
+
+function withDefaultEnvironment(env: Record<string, string>): Record<string, string> {
+    const defaults = getDefaultEnvironment();
+
+    if (process.platform === 'win32') {
+        // Given both `PATH` and `Path`, Node passes only `PATH` to the child, so that key must hold the caller's value.
+        for (const [name, value] of Object.entries(env)) {
+            if (name.toUpperCase() in defaults) {
+                defaults[name.toUpperCase()] = value;
+            }
+        }
+    }
+
+    return { ...defaults, ...env };
 }
 
 /**
@@ -129,10 +150,7 @@ export class StdioClientTransport implements Transport {
         return new Promise((resolve, reject) => {
             this._process = spawn(this._serverParams.command, this._serverParams.args ?? [], {
                 // merge default env with server env because mcp server needs some env vars
-                env: {
-                    ...getDefaultEnvironment(),
-                    ...this._serverParams.env
-                },
+                env: withDefaultEnvironment(this._serverParams.env ?? {}),
                 stdio: ['pipe', 'pipe', this._serverParams.stderr ?? 'inherit'],
                 shell: false,
                 windowsHide: process.platform === 'win32',
@@ -214,6 +232,61 @@ export class StdioClientTransport implements Transport {
                 this.onerror?.(error as Error);
             }
         }
+    }
+
+    /**
+     * Reap a disposable probe sibling (see the version-negotiation sibling
+     * flow): signal-first teardown awaiting process `exit` — never the `close`
+     * event, so a helper process holding the child's stdio pipes can never
+     * block disposal. Not part of the public transport lifecycle.
+     *
+     * @internal
+     */
+    private async _dispose(): Promise<void> {
+        const proc = this._process;
+        this._process = undefined;
+        if (proc && proc.exitCode === null && proc.signalCode === null) {
+            const exited = new Promise<void>(resolve => proc.once('exit', () => resolve()));
+            try {
+                proc.stdin?.end();
+            } catch {
+                // ignore
+            }
+            try {
+                proc.kill('SIGTERM');
+            } catch {
+                // ignore
+            }
+            await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 1000).unref())]);
+            if (proc.exitCode === null && proc.signalCode === null) {
+                try {
+                    proc.kill('SIGKILL');
+                } catch {
+                    // ignore
+                }
+            }
+            await exited;
+        }
+        // The child is gone — release the PARENT-side pipe handles too. A helper
+        // process holding the inherited write ends would otherwise keep them (and
+        // with them the host's event loop: stdout carries a flowing 'data'
+        // listener from start()) alive until the helper exits.
+        try {
+            proc?.stdout?.destroy();
+        } catch {
+            // ignore
+        }
+        try {
+            proc?.stdin?.destroy();
+        } catch {
+            // ignore
+        }
+        try {
+            proc?.stderr?.destroy();
+        } catch {
+            // ignore
+        }
+        this._readBuffer.clear();
     }
 
     async close(): Promise<void> {

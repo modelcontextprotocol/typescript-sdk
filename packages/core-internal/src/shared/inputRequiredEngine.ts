@@ -13,7 +13,7 @@
  * `droppedInputResponseKeys` context fields), and the named extension point.
  */
 import { SdkError, SdkErrorCode } from '../errors/sdkErrors';
-import type { InputRequiredResult, JSONRPCRequest, RequestMeta, Result } from '../types/types';
+import type { InputRequiredResult, JSONRPCRequest, RequestMeta, Result, ResultMetaObject } from '../types/types';
 import type { StandardSchemaV1 } from '../util/standardSchema';
 import type { WireCodec } from '../wire/codec';
 import type {
@@ -39,10 +39,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * handler can re-issue the corresponding input request.
  */
 export function partitionInputResponses(inputResponses: unknown): { accepted: Record<string, unknown>; droppedKeys: string[] } {
-    const accepted: Record<string, unknown> = {};
+    const acceptedEntries: [string, unknown][] = [];
     const droppedKeys: string[] = [];
     if (!isPlainObject(inputResponses)) {
-        return { accepted, droppedKeys };
+        return { accepted: {}, droppedKeys };
     }
     for (const [key, entry] of Object.entries(inputResponses)) {
         // Bare responses never carry `method` or `result` members — both are
@@ -51,9 +51,10 @@ export function partitionInputResponses(inputResponses: unknown): { accepted: Re
             droppedKeys.push(key);
             continue;
         }
-        accepted[key] = entry;
+        acceptedEntries.push([key, entry]);
     }
-    return { accepted, droppedKeys };
+    // fromEntries keeps a `__proto__` key as an own entry; assigning it would set the prototype.
+    return { accepted: Object.fromEntries(acceptedEntries), droppedKeys };
 }
 
 /**
@@ -237,10 +238,15 @@ export function runInputRequiredFlow<T extends StandardSchemaV1>(
  * codec's decoded payload — what an `allowInputRequired: true` caller
  * receives instead of the auto-fulfilled complete result.
  */
-export function manualInputRequiredValue(decoded: { inputRequests: Record<string, unknown>; requestState?: string }): InputRequiredResult {
+export function manualInputRequiredValue(decoded: {
+    inputRequests: Record<string, unknown>;
+    requestState?: string;
+    _meta?: ResultMetaObject;
+}): InputRequiredResult {
     return {
         resultType: 'input_required',
         inputRequests: decoded.inputRequests as InputRequiredResult['inputRequests'],
-        ...(decoded.requestState !== undefined && { requestState: decoded.requestState })
+        ...(decoded.requestState !== undefined && { requestState: decoded.requestState }),
+        ...(decoded._meta !== undefined && { _meta: decoded._meta })
     };
 }

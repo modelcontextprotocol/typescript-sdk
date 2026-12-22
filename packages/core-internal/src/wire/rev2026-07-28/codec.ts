@@ -29,9 +29,10 @@ import type * as z from 'zod/v4';
 
 import { SdkError, SdkErrorCode } from '../../errors/sdkErrors';
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, LOG_LEVEL_META_KEY, PROTOCOL_VERSION_META_KEY } from '../../types/constants';
-import type { CallToolResult, Implementation, Result } from '../../types/types';
+import type { CallToolResult, Implementation, Result, ResultMetaObject } from '../../types/types';
 import type { DecodedResult, EnvelopeIssue, LiftedWireMaterial, OutboundEnvelopeMaterial, ValidateOutcome, WireCodec } from '../codec';
 import { appendTextFallbackForNonObject } from '../textFallback';
+import { validationMessage } from '../validationMessage';
 import { buildSchemas2026 } from './buildSchemas';
 import { fillCacheFields, stampResultType, stampServerInfoMeta } from './encodeContract';
 import { getInputRequestSchema2026, getInputResponseSchema2026 } from './inputRequired';
@@ -51,7 +52,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function triState<T>(schema: z.ZodType<T> | undefined, raw: unknown): ValidateOutcome<T> {
     if (schema === undefined) return { ok: false, reason: 'not-in-era' };
     const parsed = schema.safeParse(raw);
-    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid', message: String(parsed.error) };
+    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid', message: validationMessage(parsed.error) };
 }
 
 const NOT_IN_ERA: ValidateOutcome<never> = { ok: false, reason: 'not-in-era' };
@@ -202,6 +203,9 @@ export const rev2026Codec: WireCodec & {
             const rawInputRequests = raw['inputRequests'];
             const inputRequests = isPlainObject(rawInputRequests) ? rawInputRequests : {};
             const requestState = raw['requestState'];
+            // Carry result-level `_meta` through, parsed as on complete results (malformed drops to absent).
+            const metaParse = raw['_meta'] === undefined ? undefined : buildSchemas2026().ResultMetaSchema.safeParse(raw['_meta']);
+            const meta = metaParse?.success ? (metaParse.data as ResultMetaObject) : undefined;
             if (Object.keys(inputRequests).length === 0 && typeof requestState !== 'string') {
                 // At-least-one rule, client side: with neither inputRequests
                 // nor requestState there is nothing to fulfil and nothing to
@@ -220,7 +224,8 @@ export const rev2026Codec: WireCodec & {
             return {
                 kind: 'input_required',
                 inputRequests,
-                ...(typeof requestState === 'string' && { requestState })
+                ...(typeof requestState === 'string' && { requestState }),
+                ...(meta !== undefined && { _meta: meta })
             };
         }
         if (rawResultType !== 'complete') {
@@ -245,7 +250,9 @@ export const rev2026Codec: WireCodec & {
             if (!parsed.success) {
                 return {
                     kind: 'invalid',
-                    error: new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${method}: ${parsed.error}`, { method })
+                    error: new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${method}: ${validationMessage(parsed.error)}`, {
+                        method
+                    })
                 };
             }
         }
@@ -279,7 +286,7 @@ export const rev2026Codec: WireCodec & {
         }
         const parsed = buildSchemas2026().RequestMetaEnvelopeSchema.safeParse(material.envelope);
         if (!parsed.success) {
-            return `Invalid _meta envelope for protocol revision 2026-07-28: ${parsed.error.issues.map(issue => issue.message).join('; ')}`;
+            return `Invalid _meta envelope for protocol revision 2026-07-28: ${validationMessage(parsed.error.issues.map(issue => issue.message).join('; '))}`;
         }
         return undefined;
     }
