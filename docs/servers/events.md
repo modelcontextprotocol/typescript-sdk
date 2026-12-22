@@ -149,13 +149,11 @@ Setting `webhookTtlMs` or `webhookSender` without the other two throws `TypeErro
 Pass `storage` to keep emitted events, webhook subscriptions, cursors and retries outside the process. Any instance then serves poll, push and webhook for the same event type, even one that lives for a single request.
 
 ```ts source="../../examples/guides/servers/events.examples.ts#storage"
-import type { EventsJob } from '@modelcontextprotocol/server/ext/events';
 import { InMemoryEventsStorage } from '@modelcontextprotocol/server/ext/events';
 
 const durable = new EventsExtension({
     // In production, your own EventsStorage on a database every instance shares.
     storage: new InMemoryEventsStorage(),
-    schedule: (job, delayMs) => jobQueue.send(job, delayMs),
     webhookTtlMs: 30 * 60_000,
     webhookSender: nodeWebhookSender(),
     getPrincipal: principalOf
@@ -168,24 +166,40 @@ const orders = durable.registerEvent('order.paid', {
 });
 
 await orders.emit({ eventId: 'order-42', data: { orderId: '42', customer: 'alice' } });
-
-// Your queue's consumer, and a cron trigger.
-const onJob = (job: EventsJob) => durable.deliver(job);
-const onCron = () => durable.deliver();
 ```
+
+`emit()` saves an event, and `flush()` sends the webhooks that have not gone out yet. A long-lived server flushes on its own timers; call `flush()` once at startup to resume what the last process left, and periodically if an instance can stop without another starting.
+
+### Flush on a serverless host
+
+Nothing runs between requests on a host such as Cloudflare Workers, so call `flush()` after `emit()` and from cron. On Workers the SDK sets no delivery timers, so a Durable Object also flushes after `emit()` and from an alarm.
+
+```ts source="../../examples/guides/servers/events.examples.ts#storage_flush"
+async function onOrderPaid(data: { orderId: string; customer: string }, ctx: ExecutionContext) {
+    await orders.emit({ data });
+    ctx.waitUntil(durable.flush());
+}
+
+// From cron, to retry failed sends.
+const onCron = () => durable.flush();
+```
+
+`flush()` also runs `check` for webhook subscribers, so call it after writing something a `check` reads. Retries, a new subscription's replay, `terminated` POSTs and the cleanup of expired subscriptions can wait until the next flush. Calls may overlap, on any instances. Poll and push need no flush.
+
+### Implement the storage
 
 An `EventsStorage` is five methods over opaque strings: `get`, `swap` (compare-and-set) and `keys` for records, and `append` and `read` for logs. Reads must see earlier writes, so an eventually consistent store will not do. Records hold webhook secrets; encrypt `value` in your implementation to protect them at rest, and keep old keys readable, as a record that cannot be read never expires. A storage error goes to `onerror`; the client is told only that the storage failed. Retention is yours: delete a log's oldest entries when you like, and subscribers that had not read them are told of a gap.
 
-A job only says when to look at the storage, so your queue may run it early or twice. The cron call to `deliver()` picks up lost jobs, runs `check` types and ends expired subscriptions. When a `check` type has something new, call `deliver({ name })` to send it at once.
-
-With no queue, pass `schedule: () => {}` and call `deliver()` yourself. In a long-lived process, leave `schedule` out to use timers, and call `deliver()` at startup to resume what the last process left.
+### Limits with storage
 
 - `storage` replaces `emitBuffer`, `webhookStore`, `webhookRetryQueue` and `replay: false`. The next two sections describe a server without it.
 - Give every instance the same options and event types. One without the webhook options or the type sends nothing new for it and skips its `onUnsubscribe`; without the options its `terminate` does not reach webhooks either.
+- A flush makes about 2 to 6 storage calls per webhook subscription. It starts POSTs for about 15 seconds per subscription and leaves a longer backlog to the next flush.
+- `flush()` also waits, for up to 65 seconds, for work a timer began, so do not await it in a `check`, a hook or a webhook receiver in the same process.
 - `emit()` can reject after it has stored the event. Pass your own `eventId` if you retry it, or subscribers may get the event twice under different ids.
-- A `check` type needs cursors for webhook delivery: if it returns `cursor: null` the subscribe is refused, so set `delivery: { webhook: false }` on it. A job gives up on a `check` after 60 seconds.
+- A `check` type needs cursors for webhook delivery: if it returns `cursor: null` the subscribe is refused, so set `delivery: { webhook: false }` on it. A flush gives up on a `check` after 60 seconds.
 - Webhook delivery is at least once: a POST whose instance died is due again 65 seconds after it started, under the same `webhook-id`, and counts as a failed attempt. Delivery is never suspended, but later events wait while 100 of a subscription's events, or 384 KiB of them, are unsettled.
-- A job for an event type reads, and may write, each of its webhook subscriptions. The job of an `emit()` is split through `schedule` into jobs of 16 subscriptions; `deliver()` and `deliver({ name })` serve them all in one call, at most 64 at once.
+- `flush()` reads, and may write, every webhook subscription, at most 64 at once, so your host's limits on one invocation cap how many it can serve. When the storage or a `check` fails, it rejects after serving the other subscriptions.
 - `maxSubscriptions` and the verification limits count across the storage, so all instances together verify at most ten endpoints a minute per callback host. A terminated subscription counts until its `terminated` POST is done.
 - Push streams read the log every `checkIntervalMs`. They and poll leases still belong to one process, so `terminate` on another does not reach them.
 - `terminate` takes effect at once, so an event emitted just before it may never be sent.
@@ -367,7 +381,7 @@ An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reache
 - `emitOnly: true` and the handle's `emit()` publish events as they happen; poll reads them from a bounded in-memory buffer.
 - One `EventsExtension` serves every server constructed with it in `extensions` by poll and push, and by webhook once configured, on 2026-07-28 only; push streams under every `responseMode`.
 - Webhook delivery needs `webhookTtlMs`, `webhookSender` and `getPrincipal`; `trustedOrigins` is for development only.
-- With `storage`, any instance serves every delivery mode; `schedule` and `deliver()` run webhooks from your queue or cron.
+- With `storage`, any instance serves every delivery mode; on a serverless host, call `flush()` after `emit()` and from cron.
 - A shared `WebhookSubscriptionStore` holds webhook secrets and lets replicas share webhook subscriptions, while push streams and the poll buffer stay on one process.
-- On serverless hosts, wait for `settled()` after `emit()`, fit `webhookRetryDelaysMs` to the time limit, and hand longer retries of types without replay to `webhookRetryQueue` and `redeliver()`.
+- On serverless hosts without `storage`, wait for `settled()` after `emit()`, fit `webhookRetryDelaysMs` to the time limit, and hand longer retries of types without replay to `webhookRetryQueue` and `redeliver()`.
 - `terminate` ends subscriptions with an `EventsError`, such as `forbidden` when access is revoked.

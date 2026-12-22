@@ -1438,13 +1438,13 @@ verifies('typescript:events:storage:any-instance', async ({ transport }: TestArg
     const { client, clientEvents } = eventsClient({ ...FAST, webhook: { url: HOOK_URL } });
     const sender = senderTo(clientEvents.createWebhookHandler(), []);
     const storage = new InMemoryEventsStorage();
-    const instance = () => noteEvents(webhookOptions(sender, { storage, schedule: () => {}, checkIntervalMs: 20, defaultNextPollMs: 20 }));
+    const instance = () => noteEvents(webhookOptions(sender, { storage, checkIntervalMs: 20, defaultNextPollMs: 20 }));
     await using _ = await wire(transport, serving(instance().events), client, EVENTS_WIRE);
 
     for (const delivery of ['poll', 'push', 'webhook'] as const) {
         const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery });
         await instance().note.emit({ data: { text: delivery } });
-        await instance().events.deliver();
+        await instance().events.flush();
         expect(await take(subscription)).toEqual([{ text: delivery }]);
         await subscription.cancel();
     }

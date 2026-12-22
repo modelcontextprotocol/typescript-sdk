@@ -1,4 +1,4 @@
-// The SDK's client against a host that builds a new EventsExtension for every request, emit and job.
+// The SDK's client against a host that builds a new EventsExtension for every request and emit.
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { EventsClientExtension } from '@modelcontextprotocol/client/ext/events';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
@@ -12,11 +12,8 @@ it.each(['poll', 'push', 'webhook'] as const)('delivers by %s through shared sto
     const receive = subscriber.createWebhookHandler();
     const problem = vi.fn();
     const instance = () => {
-        const events: EventsExtension = new EventsExtension({
+        const events = new EventsExtension({
             storage,
-            schedule: (job, delayMs) => {
-                setTimeout(() => instance().events.deliver(job).catch(problem), delayMs).unref();
-            },
             checkIntervalMs: 10,
             defaultNextPollMs: 10,
             webhookTtlMs: 60_000,

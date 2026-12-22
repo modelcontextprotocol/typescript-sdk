@@ -25,3 +25,6 @@ export const process = {
         return notSupported();
     }
 };
+
+// Whether a timer, and the work it starts, goes on after the request that set it ends.
+export const TIMERS_OUTLIVE_REQUESTS: boolean = true;

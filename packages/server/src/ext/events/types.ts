@@ -249,7 +249,7 @@ export interface EmitOnlyEventHandle<P> extends EventHandle {
      * shaped per subscription by `transform`. Route an event meant for one subscriber with `match`, on
      * `ctx.principal`: any caller can pass any arguments.
      *
-     * With `storage` it rejects when the storage or `schedule` does, possibly after storing the event. Calling it
+     * With `storage` it rejects when the storage does, possibly after storing the event. Calling it
      * again is safe only with your own `eventId`: an event whose `eventId`, `data` and `_meta` the log already
      * holds is not added twice.
      */
@@ -416,24 +416,6 @@ export interface EventsStorage {
 }
 
 /**
- * Webhook work for `deliver()`. It is plain JSON with no secret or event in it, and is safe to run early or twice.
- *
- * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
- *
- * @experimental
- */
-export interface EventsJob {
-    /** The event type. A job with only a name covers all of its webhook subscriptions. */
-    readonly name: string;
-    /** Set by the SDK: one subscription. */
-    readonly key?: string;
-    /** Set by the SDK: a share of the type's subscriptions. */
-    readonly keys?: readonly string[];
-    /** Set by the SDK: when the job is due. */
-    readonly at?: number;
-}
-
-/**
  * Options for `new EventsExtension(options)`. Durations are in milliseconds;
  * every number must be positive and finite, and the counts
  * (`maxSubscriptions`, `emitBuffer.maxEvents`) and the durations clients
@@ -451,12 +433,6 @@ export interface EventsOptions {
      * the storage, apart from each process's poll leases and push streams.
      */
     storage?: EventsStorage;
-    /**
-     * With `storage`, replaces the timers of webhook delivery: have `job` passed to `deliver()` after `delayMs`, on
-     * any instance. The SDK awaits the result. Also call `deliver()` without a job periodically, for `check` types,
-     * expiry and lost jobs.
-     */
-    schedule?: (job: EventsJob, delayMs: number) => unknown;
     /** The longest webhook subscription TTL granted. Set it with `webhookSender` (and `getPrincipal`) to turn webhook delivery on. */
     webhookTtlMs?: number;
     /** Sends webhook POSTs; set together with `webhookTtlMs`. */

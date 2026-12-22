@@ -11,7 +11,7 @@ import { EventsError } from '@modelcontextprotocol/core-internal/ext/events';
 
 import { makeContext } from './context';
 import type { SubscriptionSource } from './extension';
-import { LocalJobs } from './localJobs';
+import { FlushTimers } from './flushTimers';
 import type { Attempt, Outbox } from './outbox';
 import { addControl, admit, claim, CLAIM_MS, emptyOutbox, hasRoom, nextDue, settle, watermark } from './outbox';
 import { checkedSelection, DEFAULT_MAX_EVENTS } from './poll';
@@ -21,15 +21,7 @@ import type { RegisteredEvent } from './registry';
 import { parse, sha256, sleep, update } from './storage';
 import type { StoredLog } from './storedLog';
 import { verifyStored, WAIT_MS, WAITS } from './storedVerification';
-import type {
-    CheckContext,
-    EventsJob,
-    EventsOptions,
-    EventsRecord,
-    EventsStorage,
-    WebhookSendOutcome,
-    WebhookSubscriptionRecord
-} from './types';
+import type { CheckContext, EventsRecord, EventsStorage, WebhookSendOutcome, WebhookSubscriptionRecord } from './types';
 import type { ValidSubscription } from './validation';
 import { notOffered } from './validation';
 import { QUEUE_FULL_RETRY_MS, secretsOf, signedHeaders, STRANDED_AFTER_MS, untilAborted, verificationLimit } from './webhookEngine';
@@ -42,7 +34,7 @@ const CONCURRENCY = 16;
 const MAX_CONCURRENCY = 64;
 // Work slower than this stops holding up the subscriptions, or the POSTs, behind it.
 const SLOW_MS = 2000;
-// This long after its first read of a subscription, a run leaves the rest to its next job.
+// This long after its first read of a subscription, a run leaves the rest to the next run.
 const RUN_BUDGET_MS = 15_000;
 // How many records a subscribe over the quota reads, to drop the expired ones.
 const REAP_SAMPLE = 32;
@@ -56,8 +48,6 @@ interface Subscription extends WebhookSubscriptionRecord {
     // No event from before this time is delivered (`maxAgeMs`).
     readonly floor?: number;
     outbox: Outbox;
-    // The time of the job already scheduled.
-    wakeAt?: number;
     // The hashed cursor of the last subscribe, when it was told of a gap; the next one carries it again if that answer was lost.
     gapCursor?: string;
     // Until onUnsubscribe has run, or this time, the id cannot be subscribed again.
@@ -73,7 +63,6 @@ interface Sending {
 export interface StoredWebhookDeps extends Omit<WebhookDeps, 'buffer' | 'store' | 'retryQueue'> {
     readonly storage: EventsStorage;
     readonly log: StoredLog;
-    readonly schedule: EventsOptions['schedule'];
 }
 
 function prefixOf(name: string): string {
@@ -149,23 +138,18 @@ function contextOf({ name, id, principal, floor }: Subscription, signal = new Ab
     });
 }
 
-// Webhook delivery with `storage`: each subscription is one record changed by compare-and-set, and a job only says when to look at it.
+// Webhook delivery with `storage`: each subscription is one record changed by compare-and-set, so any instance may flush it.
 export class StoredWebhooks implements SubscriptionSource {
     readonly #deps: StoredWebhookDeps;
-    readonly #local: LocalJobs;
+    readonly #timers: FlushTimers;
 
     constructor(deps: StoredWebhookDeps) {
         this.#deps = deps;
-        this.#local = new LocalJobs(job =>
-            this.deliver(job).catch((error: unknown) => {
-                deps.report(error);
-                this.#local.add(job, Date.now() + deps.checkIntervalMs, false);
-            })
-        );
+        this.#timers = new FlushTimers(target => this.#flush(target).catch(deps.report));
     }
 
     async subscribe(params: SubscribeEventsRequestParams, ctx: ServerContext): Promise<SubscribeEventsResult> {
-        const { storage, validator, trustedOrigins, webhookTtlMs, report } = this.#deps;
+        const { storage, validator, trustedOrigins, webhookTtlMs } = this.#deps;
         const floor = floorOf(params.cursor, params.maxAgeMs);
         const { url, secret } = params.delivery;
         const valid = await validator.validate('webhook', params, ctx, () => assertDelivery(url, secret, trustedOrigins));
@@ -207,7 +191,7 @@ export class StoredWebhooks implements SubscriptionSource {
                 await sleep(Math.random() * 2 * WAIT_MS);
                 continue;
             }
-            await this.wake({ name, key }).catch(report);
+            this.#timers.add(key, Date.now(), true);
             return result;
         }
         throw verificationLimit(QUEUE_FULL_RETRY_MS);
@@ -227,36 +211,38 @@ export class StoredWebhooks implements SubscriptionSource {
         await each(
             keys.filter(key => subscriptionId === undefined || key.endsWith(`/${subscriptionId}`)),
             async key => {
-                if (await this.#end(key, error, entry)) await this.wake({ name, key }).catch(this.#deps.report);
+                if (await this.#end(key, error, entry)) this.#timers.add(key, Date.now(), true);
             }
         );
     }
 
-    async wake(job: EventsJob): Promise<void> {
-        const { schedule } = this.#deps;
-        if (schedule === undefined) this.#local.add(job, Date.now(), true);
-        else await schedule({ ...job, at: Date.now() }, 0);
+    wake(name: string): void {
+        this.#timers.add(prefixOf(name), Date.now(), true);
     }
 
-    async deliver(job?: EventsJob): Promise<void> {
-        const prefix = job === undefined ? PREFIX : prefixOf(job.name);
-        const { storage, schedule } = this.#deps;
-        const keys = job?.key === undefined ? [...(job?.keys ?? (await storage.keys(prefix)))] : [job.key];
-        if (!keys.every(key => key.startsWith(prefix))) throw new TypeError('pass deliver() a job as schedule was given it');
-        // `at` shows the job came back through `schedule`, so a queue is there to spread the work over invocations.
-        if (schedule !== undefined && job?.at !== undefined && keys.length > CONCURRENCY) {
-            while (keys.length > 0) await this.wake({ name: job.name, keys: keys.splice(0, CONCURRENCY) });
-            return;
-        }
-        await each(keys, key => this.#run(key, job?.key === undefined ? undefined : job.at));
+    flush(): Promise<void> {
+        return this.#timers.takeOver(() => this.#flush(PREFIX));
     }
 
     settled(signal?: AbortSignal): Promise<void> {
-        return this.#local.settled(signal);
+        return this.#timers.settled(signal);
     }
 
     clear(): void {
-        this.#local.clear();
+        this.#timers.clear();
+    }
+
+    // `target` is a subscription's key or a prefix of keys; what fails is tried again on a timer.
+    async #flush(target: string): Promise<void> {
+        const { storage, checkIntervalMs } = this.#deps;
+        const retry = (failed: string, error: unknown): never => {
+            this.#timers.add(failed, Date.now() + checkIntervalMs, false);
+            throw error;
+        };
+        const keys = target.endsWith('/') ? await storage.keys(target).catch((error: unknown) => retry(target, error)) : [target];
+        // A fan-out is retried by event type, so it stays within the concurrency limit.
+        const scopeOf = (key: string): string => (key === target ? key : key.slice(0, key.indexOf('/', PREFIX.length) + 1));
+        await each(keys, key => this.#run(key).catch((error: unknown) => retry(scopeOf(key), error)));
     }
 
     // Resolves `undefined` when concurrent creates took the last quota places, for the caller to try again.
@@ -384,8 +370,8 @@ export class StoredWebhooks implements SubscriptionSource {
         });
     }
 
-    // Reads, claims, POSTs and settles until nothing of the subscription is due, then schedules its next job.
-    async #run(key: string, jobAt?: number): Promise<void> {
+    // Reads, claims, POSTs and settles until nothing of the subscription is due, then sets its timer.
+    async #run(key: string): Promise<void> {
         const { registry, retryDelaysMs } = this.#deps;
         const sending = new Set<Sending>();
         let deadline: number | undefined;
@@ -398,7 +384,7 @@ export class StoredWebhooks implements SubscriptionSource {
             const seen = await this.#load(key);
             const sub = parse<Subscription>(seen);
             if (sub === undefined || sub.phase === 'starting') {
-                this.#local.idle(key);
+                this.#timers.idle(key);
                 return;
             }
             // Another deployment may serve a type this one has not registered.
@@ -442,11 +428,10 @@ export class StoredWebhooks implements SubscriptionSource {
             if (attempts.length === 0) {
                 const more = reads && (unread || (current.outbox.more === true && hasRoom(current.outbox)));
                 if (more && inTime) continue;
-                await this.#scheduleNext(key, current, more ? 0 : nextDue(current.outbox), jobAt);
+                this.#setTimer(key, current, more ? 0 : nextDue(current.outbox));
                 if (sending.size === 0) break;
-                // The job just scheduled reads on; this run only waits for its POSTs.
+                // The timer just set reads on; this run only waits for its POSTs.
                 unread = false;
-                jobAt = undefined;
             }
             sent = true;
             await this.#send(key, current, attempts, sending);
@@ -529,22 +514,12 @@ export class StoredWebhooks implements SubscriptionSource {
         }
     }
 
-    async #scheduleNext(key: string, sub: Subscription, dueAt: number, jobAt: number | undefined): Promise<void> {
-        const { schedule, registry, checkIntervalMs } = this.#deps;
-        const { name, wakeAt } = sub;
-        const now = Date.now();
-        const at = Math.max(now, dueAt);
-        if (schedule === undefined) {
-            // Another instance's POSTs in flight end without a word to this one, so it looks again sooner.
-            const looks = registry.get(name)?.kind === 'check' || sub.outbox.messages.some(message => message.claimed);
-            if (at === Infinity) this.#local.idle(key);
-            this.#local.add({ name, key }, Math.min(at, sub.expiresAt, looks ? now + checkIntervalMs : at), at !== Infinity);
-            return;
-        }
-        // A job that is on its way covers this, unless it is the one running now, early.
-        if (at === Infinity || (wakeAt !== undefined && wakeAt !== jobAt && wakeAt > now && wakeAt <= at)) return;
-        await schedule({ name, key, at }, at - now);
-        await this.#change(key, sub, current => (current.wakeAt = at));
+    #setTimer(key: string, sub: Subscription, at: number): void {
+        const { registry, checkIntervalMs } = this.#deps;
+        // Another instance's POSTs in flight end without a word to this one, so it looks again sooner.
+        const looks = registry.get(sub.name)?.kind === 'check' || sub.outbox.messages.some(message => message.claimed);
+        if (at === Infinity) this.#timers.idle(key);
+        this.#timers.add(key, Math.min(at, sub.expiresAt, looks ? Date.now() + checkIntervalMs : at), at !== Infinity);
     }
 
     // Changes the record while it is still `sub` in the same phase; otherwise resolves `undefined`.
@@ -583,7 +558,7 @@ export class StoredWebhooks implements SubscriptionSource {
             if (current === undefined || !when(current)) return [current, undefined];
             return [current.phase !== 'live' && isExpired(current) ? undefined : stopping(current), current];
         });
-        this.#local.idle(key);
+        this.#timers.idle(key);
         if (removed?.phase === 'live') await this.#unsubscribed(key, removed);
         return removed;
     }

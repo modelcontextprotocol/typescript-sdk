@@ -409,17 +409,12 @@ await redeliverWebhook({
 });
 claim(queued.length === 0, 'nothing failed, so nothing may reach the queue');
 
-const jobs: EventsJob[] = [];
-const jobQueue = { send: async (job: EventsJob, _delayMs: number) => void jobs.push(job) };
-
 //#region storage
-import type { EventsJob } from '@modelcontextprotocol/server/ext/events';
 import { InMemoryEventsStorage } from '@modelcontextprotocol/server/ext/events';
 
 const durable = new EventsExtension({
     // In production, your own EventsStorage on a database every instance shares.
     storage: new InMemoryEventsStorage(),
-    schedule: (job, delayMs) => jobQueue.send(job, delayMs),
     webhookTtlMs: 30 * 60_000,
     webhookSender: nodeWebhookSender(),
     getPrincipal: principalOf
@@ -432,15 +427,23 @@ const orders = durable.registerEvent('order.paid', {
 });
 
 await orders.emit({ eventId: 'order-42', data: { orderId: '42', customer: 'alice' } });
-
-// Your queue's consumer, and a cron trigger.
-const onJob = (job: EventsJob) => durable.deliver(job);
-const onCron = () => durable.deliver();
 //#endregion storage
 
-claim(jobs.length === 1, 'an emit schedules one job');
-await onJob(jobs[0]!);
-await onCron();
+type ExecutionContext = { waitUntil(work: Promise<unknown>): void };
+
+//#region storage_flush
+async function onOrderPaid(data: { orderId: string; customer: string }, ctx: ExecutionContext) {
+    await orders.emit({ data });
+    ctx.waitUntil(durable.flush());
+}
+
+// From cron, to retry failed sends.
+const onCron = () => durable.flush();
+//#endregion storage_flush
+
+const background: Promise<unknown>[] = [];
+await onOrderPaid({ orderId: '43', customer: 'alice' }, { waitUntil: work => void background.push(work) });
+await Promise.all([...background, onCron()]);
 
 for (const extension of [webhookEvents, replicated, serverless])
     new McpServer({ name: 'docs-check', version: '1.0.0' }, { extensions: [extension] });

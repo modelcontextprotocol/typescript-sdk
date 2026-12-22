@@ -40,7 +40,6 @@ import type {
     EmitOnlyEventHandle,
     EventHandle,
     EventInput,
-    EventsJob,
     EventsOptions,
     WebhookRedelivery
 } from './types';
@@ -175,11 +174,7 @@ function assertWebhookOptions(options: EventsOptions): void {
 }
 
 function assertStorageOptions(options: EventsOptions): void {
-    if (options.storage === undefined) {
-        if (options.schedule !== undefined) throw new TypeError('schedule needs storage');
-        return;
-    }
-    if (options.schedule !== undefined && options.webhookTtlMs === undefined) throw new TypeError('schedule needs webhook delivery');
+    if (options.storage === undefined) return;
     for (const name of ['emitBuffer', 'webhookStore', 'webhookRetryQueue'] as const) {
         if (options[name] !== undefined) throw new TypeError(`storage replaces ${name}: set only one of them`);
     }
@@ -262,7 +257,6 @@ export class EventsExtension implements ServerExtension {
             principalSubscriptionCount: principal =>
                 this.#poll.countOf(principal) + this.#push.countOf(principal) + (this.#webhooks?.countOf(principal) ?? 0)
         });
-        const { schedule } = options;
         const storage = options.storage === undefined ? undefined : masked(options.storage, error => this.#report(error));
         this.#log = storage === undefined ? undefined : new StoredLog(storage, error => this.#report(error));
         this.#poll = new PollSource({
@@ -297,7 +291,7 @@ export class EventsExtension implements ServerExtension {
                 const store = options.webhookStore ?? new InMemoryWebhookSubscriptionStore();
                 this.#webhooks = new WebhookSubscriptions({ ...deps, buffer: this.#buffer, store, retryQueue: options.webhookRetryQueue });
             } else {
-                this.#stored = new StoredWebhooks({ ...deps, storage, schedule, log: this.#log! });
+                this.#stored = new StoredWebhooks({ ...deps, storage, log: this.#log! });
             }
         }
         const webhooks = this.#webhooks;
@@ -468,7 +462,7 @@ export class EventsExtension implements ServerExtension {
      * For hosts that freeze or end the process once a request is answered: `await` it after `emit()`, or pass it to
      * `waitUntil` with a `signal` that ends it within the host's time limit.
      *
-     * With `storage` it waits for the deliveries and retries on this process's timers, and with `schedule` there are none.
+     * With `storage` it waits for this process's deliveries, retries and flushes, starting those that are due.
      *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
      *
@@ -481,21 +475,24 @@ export class EventsExtension implements ServerExtension {
     }
 
     /**
-     * With `storage`, sends the webhooks that are due and ends expired subscriptions. Pass a job that `schedule` was
-     * given, `{ name }` when a `check` type has something new, or nothing to cover every subscription. Calls may
+     * With `storage`, sends the webhooks that are due, for every subscription, and ends expired subscriptions. A
+     * long-lived process does this on timers and only needs one call at startup; on a serverless host, call it after
+     * `emit()` and from cron. On Cloudflare Workers, Durable Objects included, no timer does it for you. Calls may
      * overlap, on any instances.
      *
-     * A failed POST is retried by a later job. When the storage, `schedule` or a `check` fails, it rejects once the
-     * other subscriptions are served, so run the job again. It rejects with `TypeError` without `storage` and webhook delivery.
+     * It starts POSTs for about 15 seconds per subscription and leaves a longer backlog to the next flush. It also waits
+     * for work a timer began, so do not await it in a `check`, a hook or a webhook receiver in this process.
+     *
+     * A failed POST is retried by a later flush. When the storage or a `check` fails, it rejects once the other
+     * subscriptions are served. It rejects with `TypeError` without `storage` and webhook delivery.
      *
      * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
      *
      * @experimental
      */
-    async deliver(job?: EventsJob): Promise<void> {
-        if (this.#stored === undefined) throw new TypeError('deliver() needs storage and webhook delivery');
-        if (job !== undefined && typeof job?.name !== 'string') throw new TypeError('a job has the name of an event type');
-        await this.#stored.deliver(job);
+    async flush(): Promise<void> {
+        if (this.#stored === undefined) throw new TypeError('flush() needs storage and webhook delivery');
+        await this.#stored.flush();
     }
 
     /**
@@ -523,7 +520,7 @@ export class EventsExtension implements ServerExtension {
      * @experimental
      */
     async redeliver(redelivery: WebhookRedelivery): Promise<void> {
-        if (this.#stored !== undefined) throw new TypeError('with storage, deliver() replaces redeliver()');
+        if (this.#stored !== undefined) throw new TypeError('with storage, flush() replaces redeliver()');
         if (this.#webhooks === undefined) throw new TypeError('webhook delivery is not configured');
         assertRedelivery(redelivery);
         await this.#webhooks.redeliver(redelivery);
@@ -581,7 +578,7 @@ export class EventsExtension implements ServerExtension {
         if (occurrence === undefined) return;
         if (this.#log !== undefined) {
             await this.#log.append(entry, occurrence);
-            if (entry.definition.delivery?.webhook !== false) await this.#stored?.wake({ name: entry.name });
+            if (entry.definition.delivery?.webhook !== false) this.#stored?.wake(entry.name);
             return;
         }
         const buffered: BufferedEvent = { occurrence };

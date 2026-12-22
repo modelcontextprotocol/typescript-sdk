@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod/v4';
 
-import type { EventOccurrence, EventsJob, EventsOptions } from '../../../src/ext/events/index';
+import type { EventOccurrence, EventsOptions } from '../../../src/ext/events/index';
 import { EventsError, EventsExtension, InMemoryEventsStorage, InMemoryWebhookSubscriptionStore } from '../../../src/ext/events/index';
+import * as shims from '../../../src/shimsNode';
 import { errorOf, readFrames, resultOf, serve } from './harness';
 
 const SECRET = `whsec_${btoa('a'.repeat(32))}`;
@@ -20,10 +21,9 @@ interface Post {
     status?: number;
 }
 
-// A host that starts a new instance for every call, so only the storage and the queue carry anything over.
+// A host that starts a new instance for every call, so only the storage carries anything over.
 class Host {
     storage = new InMemoryEventsStorage();
-    jobs: Array<{ job: EventsJob; at: number }> = [];
     posts: Post[] = [];
     rows: Array<{ eventId: string; data: z.infer<typeof payloadSchema> }> = [];
     challenges = 0;
@@ -43,7 +43,6 @@ class Host {
     instance() {
         const events = new EventsExtension({
             storage: this.storage,
-            schedule: (job, delayMs) => this.jobs.push({ job: structuredClone(job), at: Date.now() + delayMs }),
             webhookTtlMs: 3_600_000,
             webhookRetryDelaysMs: [1000, 2000],
             getPrincipal: ctx => ctx.http?.authInfo?.clientId ?? null,
@@ -85,7 +84,6 @@ class Host {
         });
         const emit = async (row: Host['rows'][number]) => {
             this.rows.push(row);
-            this.jobs.push({ job: { name: 'mail' }, at: 0 });
         };
         return { events, handle, emit };
     }
@@ -116,17 +114,15 @@ class Host {
         for (const eventId of ids) await this.instance().emit({ eventId, data: { to: 'alice', text } });
     }
 
-    deliver(job?: EventsJob) {
-        return this.instance().events.deliver(job);
+    flush() {
+        return this.instance().events.flush();
     }
 
-    // Runs the queue until it is empty, the jobs due together at once.
+    // Ten minutes of cron, two flushes at once.
     async drain() {
-        while (this.jobs.length > 0) {
-            vi.setSystemTime(Math.max(Date.now(), Math.min(...this.jobs.map(({ at }) => at))));
-            const due = this.jobs.filter(({ at }) => at <= Date.now());
-            this.jobs = this.jobs.filter(job => !due.includes(job));
-            await Promise.all(due.map(({ job }) => this.deliver(job)));
+        for (let round = 0; round < 20; round++) {
+            advance(30_000);
+            await Promise.all([this.flush(), this.flush()]);
         }
     }
 
@@ -135,8 +131,12 @@ class Host {
     }
 }
 
-beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }));
-afterEach(() => void vi.useRealTimers());
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // As on Cloudflare Workers, where no timer sends.
+    vi.spyOn(shims, 'TIMERS_OUTLIVE_REQUESTS', 'get').mockReturnValue(false);
+});
+afterEach(() => void vi.useRealTimers().restoreAllMocks());
 
 describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
     let host: Host;
@@ -152,13 +152,13 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
         expect(host.posts).toMatchObject([{ url: 'https://hooks.example/alice', eventId: 'e1', cursor: polled.cursor }]);
     });
 
-    it('sends each event once however jobs overlap', async () => {
+    it('sends each event once however flushes overlap', async () => {
         await host.subscribe();
         host.answer = () => pause(2).then(() => 200);
         const runs = [];
         for (const id of range(150)) {
             await host.produce([id]);
-            runs.push(host.deliver({ name: 'mail' }));
+            runs.push(host.flush());
         }
         await Promise.all(runs);
         expect(host.sent).toEqual(range(150).sort());
@@ -167,7 +167,6 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
     it('replays several pages from the cursor of a new subscription, but not of a refresh', async () => {
         const { cursor } = await host.poll(null);
         await host.produce(range(230));
-        host.jobs = [];
         for (let round = 0; round < 2; round++) {
             await host.subscribe({ cursor });
             await host.drain();
@@ -175,10 +174,10 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
         expect(host.sent).toEqual(range(230).sort());
     });
 
-    it('recovers a lost job in a sweep', async () => {
+    it('flushes what another instance left unsent', async () => {
         await host.subscribe();
         await host.produce(['e1']);
-        await host.deliver();
+        await host.flush();
         expect(host.sent).toEqual(['e1']);
     });
 
@@ -186,7 +185,7 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
         const { cursor } = await host.subscribe();
         host.answer = post => (post.eventId === 'e1' ? 500 : 200);
         await host.produce(['e1', 'e2']);
-        await host.deliver();
+        await host.flush();
         expect(host.posts.find(post => post.eventId === 'e2')).toMatchObject({ cursor });
         expect(await host.subscribe()).toMatchObject({ cursor });
         await host.drain();
@@ -222,7 +221,7 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
         let late!: (status: number) => void;
         host.answer = () => new Promise(resolve => (late = resolve));
         await host.produce(['e1']);
-        const stalled = host.deliver();
+        const stalled = host.flush();
         await vi.waitFor(() => expect(host.sent).toEqual(['e1']));
         host.answer = () => 200;
         await host.drain();
@@ -233,15 +232,15 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
         expect(host.posts[1]!.headers['webhook-id']).toBe(host.posts[0]!.headers['webhook-id']);
     });
 
-    it('schedules one retry job however often it is woken, and again if that job runs early', async () => {
+    it('retries in the first flush after the wait, however many come before it', async () => {
         await host.subscribe();
         host.answer = () => 500;
         await host.produce(['e1']);
-        host.jobs = [];
-        for (let round = 0; round < 3; round++) await host.deliver();
-        await host.deliver(host.jobs.pop()!.job);
-        expect(host.jobs).toHaveLength(1);
+        for (let round = 0; round < 3; round++) await host.flush();
         expect(host.sent).toEqual(['e1']);
+        advance(1000);
+        await host.flush();
+        expect(host.sent).toEqual(['e1', 'e1']);
     });
 
     it('keeps records under 1 MiB with large events, and reports one too large to send', async () => {
@@ -249,7 +248,7 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
         const swap = vi.spyOn(host.storage, 'swap');
         await host.produce(range(9), 'x'.repeat(250_000));
         await host.produce(['huge'], 'x'.repeat(300_000));
-        await host.deliver();
+        await host.flush();
         expect(host.sent).toEqual([...range(9), 'gap']);
         expect(Math.max(...swap.mock.calls.map(call => call[2]?.value.length ?? 0))).toBeLessThan(2 ** 20);
     });
@@ -277,7 +276,7 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
         };
         for (const id of range(60)) {
             await host.produce([id]);
-            await Promise.allSettled([host.deliver(), host.deliver(), host.deliver()]);
+            await Promise.allSettled([host.flush(), host.flush(), host.flush()]);
             advance(10_000);
         }
         flaky.mockRestore();
@@ -286,9 +285,9 @@ describe.each(['emitOnly', 'check'] as const)('storage, %s type', kind => {
         expect(skipped).toEqual([]);
     });
 
-    it('delivers once on in-process timers without schedule, with two instances running', async () => {
-        vi.useRealTimers();
-        host = new Host(kind, { schedule: undefined, checkIntervalMs: 5, webhookRetryDelaysMs: [10] });
+    it('delivers once on in-process timers, with two instances running', async () => {
+        vi.useRealTimers().restoreAllMocks();
+        host = new Host(kind, { checkIntervalMs: 5, webhookRetryDelaysMs: [10] });
         await host.subscribe();
         await host.subscribe();
         host.answer = () => (host.posts.length === 1 ? 500 : 200);
@@ -307,7 +306,8 @@ describe('storage', () => {
     it('has delivered an emit, retries included, once settled() resolves', async () => {
         vi.useRealTimers();
         await host.subscribe();
-        Object.assign(host.options, { schedule: undefined, webhookRetryDelaysMs: [20] });
+        vi.restoreAllMocks();
+        Object.assign(host.options, { webhookRetryDelaysMs: [20] });
         host.answer = () => (host.posts.length === 1 ? 500 : 200);
         const { events, emit } = host.instance();
         await emit({ eventId: 'e1', data: { to: 'alice', text: '' } });
@@ -315,13 +315,13 @@ describe('storage', () => {
         expect(host.posts.map(post => post.status)).toEqual([500, 200]);
     });
 
-    it('stores an emit retried after schedule failed once', async () => {
+    it('stores an emit once when it is retried after the answer of the storage was lost', async () => {
         const { cursor } = await host.poll(null);
-        host.options.schedule = vi.fn().mockRejectedValueOnce(new Error('queue down'));
-        await expect(host.produce(['e1'])).rejects.toThrow('queue down');
+        const append = host.storage.append.bind(host.storage);
+        vi.spyOn(host.storage, 'append').mockImplementationOnce((...args) => append(...args).then(() => Promise.reject(new Error('lost'))));
+        await expect(host.produce(['e1'])).rejects.toThrow('Events storage failed');
         await host.produce(['e1']);
         expect(await host.poll(cursor)).toMatchObject({ ids: ['e1'] });
-        expect(host.options.schedule).toHaveBeenCalledTimes(2);
     });
 
     it('pages polls, and reports old, trimmed and wiped events as a gap', async () => {
@@ -349,13 +349,10 @@ describe('storage', () => {
         expect(host.sent).toEqual(['e1']);
     });
 
-    it('spreads the fan-out of an emit over jobs', async () => {
+    it('reaches every subscription in one flush', async () => {
         for (const tag of range(40)) await host.subscribe({ arguments: { tag } });
-        await host.drain();
         await host.produce(['e1']);
-        await host.deliver(host.jobs.pop()!.job);
-        expect(host.jobs).toHaveLength(3);
-        await host.drain();
+        await host.flush();
         expect(host.posts).toHaveLength(40);
     });
 
@@ -406,7 +403,7 @@ describe('storage', () => {
         await host.subscribe();
         advance(3_600_000);
         await host.produce(['e1']);
-        await Promise.all([host.deliver(), host.deliver()]);
+        await Promise.all([host.flush(), host.flush()]);
         expect(host.sent).toEqual([]);
         expect(host.onUnsubscribe).toHaveBeenCalledOnce();
     });
@@ -444,7 +441,7 @@ describe('storage', () => {
             if (who === 'carol') throw new EventsError('forbidden', 'revoked');
         });
         await host.produce(['e1']);
-        await expect(host.deliver()).rejects.toThrow('upstream down');
+        await expect(host.flush()).rejects.toThrow('upstream down');
         expect(host.sent).toEqual(['e1', 'terminated']);
     });
 
@@ -453,16 +450,16 @@ describe('storage', () => {
         await host.subscribe();
         host.onCheck.mockImplementation(() => void advance(16_000));
         await host.produce(['e1']);
-        await host.deliver();
+        await host.flush();
         expect(host.sent).toEqual(['e1']);
     });
 
-    it('keeps the checks of overlapping jobs linear', async () => {
+    it('keeps the checks of overlapping flushes linear', async () => {
         host = new Host('check');
         await host.subscribe();
         let cursor = 0;
         host.onCheck.mockImplementation(() => pause(1).then(() => ({ cursor: String(++cursor) })));
-        await Promise.all(range(30).map(() => host.deliver({ name: 'mail' })));
+        await Promise.all(range(30).map(() => host.flush()));
         expect(cursor).toBeLessThanOrEqual(60);
     });
 
@@ -474,11 +471,11 @@ describe('storage', () => {
         host.onCheck.mockImplementation((who, signal) => (who === 'bob' ? new Promise(() => signals.push(signal)) : undefined));
         await host.produce(['e1']);
         vi.useRealTimers().useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-        const sweep = host.deliver().catch(String);
+        const flush = host.flush().catch(String);
         await vi.advanceTimersByTimeAsync(10_000);
         await vi.waitFor(() => expect(host.sent).toEqual(['e1']));
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(await sweep).toContain('gave up on reading');
+        expect(await flush).toContain('gave up on reading');
         expect(signals.filter(signal => signal.aborted)).toHaveLength(40);
     });
 
@@ -487,10 +484,10 @@ describe('storage', () => {
         let answer!: (status: number) => void;
         host.answer = post => (post.eventId === 'e1' ? new Promise(resolve => (answer = resolve)) : 200);
         await host.produce(range(30));
-        const sweep = host.deliver();
+        const flush = host.flush();
         await vi.waitFor(() => expect(host.posts).toHaveLength(30), 8000);
         answer(200);
-        await sweep;
+        await flush;
         await host.drain();
         expect(host.sent).toEqual(range(30).sort());
     }, 10_000);
@@ -507,7 +504,7 @@ describe('storage', () => {
         await host.subscribe();
         host.answer = () => 500;
         await host.produce(range(100));
-        await host.deliver();
+        await host.flush();
         host.posts = [];
         host.answer = () => 200;
         host.onCheck.mockRejectedValue(new EventsError('forbidden', 'revoked'));
@@ -600,7 +597,7 @@ describe('storage', () => {
         expect(resultOf(await host.rpc('poll', { cursor }))).toMatchObject({ events: [{ data: { text: 'hello' } }], truncated: false });
     });
 
-    it('bounds the slow checks a sweep runs at once, and still reaches every subscription', async () => {
+    it('bounds the slow checks a flush runs at once, and still reaches every subscription', async () => {
         host = new Host('check');
         await host.subscribe();
         for (const n of range(100)) await host.subscribe({ arguments: { n } }, 'bob');
@@ -608,7 +605,7 @@ describe('storage', () => {
         host.onCheck.mockImplementation(who => (who === 'bob' ? new Promise(() => (hung += 1)) : undefined));
         await host.produce(['e1']);
         vi.useRealTimers().useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-        const sweep = host.deliver().catch(String);
+        const flush = host.flush().catch(String);
         await vi.waitFor(() => expect(hung).toBeGreaterThan(0));
         await vi.advanceTimersByTimeAsync(30_000);
         await vi.waitFor(() => expect(hung).toBeGreaterThanOrEqual(64));
@@ -618,7 +615,7 @@ describe('storage', () => {
             expect(host.sent).toEqual(['e1']);
         }, 4000);
         await vi.advanceTimersByTimeAsync(180_000);
-        await sweep;
+        await flush;
         expect(hung).toBe(100);
     });
 
@@ -628,7 +625,7 @@ describe('storage', () => {
         await host.produce(['lost', 'kept']);
         const read = host.storage.read.bind(host.storage);
         host.storage.read = (log, after, limit) => read(log, Math.max(after, 151), limit);
-        await host.deliver();
+        await host.flush();
         expect(host.sent).toEqual(['gap', 'kept']);
     });
 
@@ -637,7 +634,7 @@ describe('storage', () => {
         await host.subscribe();
         host.onCheck.mockImplementation(() => void advance(16_000));
         await host.produce(range(50));
-        await host.deliver();
+        await host.flush();
         expect(host.posts).toHaveLength(50);
     });
 
@@ -657,7 +654,7 @@ describe('storage', () => {
         await host.subscribe();
         host.deployed = deployed;
         await host.produce(['e1']);
-        await host.deliver();
+        await host.flush();
         expect(host.sent).toEqual([]);
     });
 
@@ -707,7 +704,7 @@ describe('storage', () => {
         host.onCheck.mockImplementation(() =>
             host.sent.includes('e6') ? undefined : { truncated: true, events: host.rows.filter(row => row.eventId !== dropped) }
         );
-        await host.deliver();
+        await host.flush();
         expect(host.sent).toContain('e6');
         expect(host.sent.filter(sent => sent === 'gap')).toHaveLength(gaps);
     });
@@ -730,18 +727,79 @@ describe('storage', () => {
         Object.assign(host.rows[0]!, { timestamp: new Date(Date.now() - 5000).toISOString() });
         host.onSubscribe.mockImplementation(() => void advance(10_000));
         expect(await host.subscribe({ cursor: '0', maxAgeMs: 10_000 })).toMatchObject({ truncated: false });
-        await host.deliver();
+        await host.flush();
         expect(host.sent).toEqual(['e1']);
     });
 
     it('refuses options that storage replaces or needs', async () => {
         const { storage } = host;
-        expect(() => new EventsExtension({ storage, schedule: () => {} })).toThrow(TypeError);
-        expect(() => new EventsExtension({ schedule: () => {} })).toThrow(TypeError);
         expect(() => new EventsExtension({ storage, webhookStore: new InMemoryWebhookSubscriptionStore() })).toThrow(TypeError);
         expect(() => new EventsExtension({ storage }).registerEvent('x', { payloadSchema, emitOnly: true, replay: false })).toThrow(
             TypeError
         );
-        await expect(new EventsExtension().deliver()).rejects.toThrow(TypeError);
+        await expect(new EventsExtension().flush()).rejects.toThrow(TypeError);
+        await expect(new EventsExtension({ storage }).flush()).rejects.toThrow(TypeError);
+    });
+});
+
+describe('flush() beside the timers of its process', () => {
+    const row = { eventId: 'e1', data: { to: 'alice', text: '' } };
+    let host: Host;
+    // A process that starts after the one that served the subscribe has gone.
+    const restart = async (kind: Host['kind']) => {
+        host = new Host(kind, { checkIntervalMs: 20, webhookRetryDelaysMs: [20] });
+        await host.subscribe();
+        vi.useRealTimers().restoreAllMocks();
+        return host.instance();
+    };
+    const statuses = () => host.posts.map(post => post.status);
+    afterEach(() => host.rpc('unsubscribe'));
+
+    it('does the work of the timer an emit set, once', async () => {
+        const { events, emit } = await restart('emitOnly');
+        const keys = vi.spyOn(host.storage, 'keys');
+        await emit(row);
+        await events.flush();
+        expect(statuses()).toEqual([200]);
+        await pause(50);
+        expect(keys).toHaveBeenCalledOnce();
+    });
+
+    it.each(['emitOnly', 'check'] as const)('waits for a POST that the timer of a %s type began', async kind => {
+        const { events, emit } = await restart(kind);
+        await events.flush();
+        let answer!: (status: number) => void;
+        host.answer = () => new Promise(resolve => (answer = resolve));
+        await emit(row);
+        await vi.waitFor(() => expect(host.sent).toEqual(['e1']), 4000);
+        setTimeout(() => answer(200), 100);
+        await events.flush();
+        expect(statuses()).toEqual([200]);
+    });
+
+    it.each(['keys', 'get'] as const)('tries again on a timer when storage.%s() fails', async method => {
+        const { events, emit } = await restart('emitOnly');
+        await emit(row);
+        vi.spyOn(host.storage, method).mockRejectedValueOnce(new Error('down'));
+        await expect(events.flush()).rejects.toThrow('Events storage failed');
+        await vi.waitFor(() => expect(statuses()).toEqual([200]), 4000);
+    });
+
+    it('holds settled() until a running flush is done', async () => {
+        const { events, emit } = await restart('emitOnly');
+        host.answer = () => pause(50).then(() => 200);
+        await emit(row);
+        const flushing = events.flush();
+        await events.settled();
+        expect(statuses()).toEqual([200]);
+        await flushing;
+    });
+
+    it('resumes checks and retries after one flush at startup', async () => {
+        const { events, emit } = await restart('check');
+        await events.flush();
+        host.answer = () => (host.posts.length === 1 ? 500 : 200);
+        await emit(row);
+        await vi.waitFor(() => expect(statuses()).toEqual([500, 200]), 4000);
     });
 });

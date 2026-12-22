@@ -15,7 +15,6 @@ export type {
     EventHandle,
     EventInput,
     EventResult,
-    EventsJob,
     EventsLogPage,
     EventsOptions,
     EventsRecord,
