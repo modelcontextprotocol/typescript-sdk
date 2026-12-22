@@ -17,11 +17,11 @@ afterEach(async () => {
     while (cleanups.length > 0) await cleanups.pop()!();
 });
 
-/** A client and server over in-memory transports, with no telemetry configuration at all. */
+/** A client and server over in-memory transports, with only `openTelemetry: true` set. */
 async function connect(buildServer: (server: McpServer) => void, clientOptions: ClientOptions = {}) {
-    const server = new McpServer({ name: 'weather', version: '1.0.0' });
+    const server = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
     buildServer(server);
-    const client = new Client({ name: 'agent', version: '1.0.0' }, clientOptions);
+    const client = new Client({ name: 'agent', version: '1.0.0' }, { ...clientOptions, openTelemetry: true });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
     cleanups.push(() => client.close());
@@ -321,7 +321,7 @@ describe('OpenTelemetry metrics', () => {
 describe('OpenTelemetry over Streamable HTTP', () => {
     it('serves a modern-era call through createMcpHandler: HTTP attributes, and a link to the ambient HTTP span', async () => {
         const handler = createMcpHandler(() => {
-            const server = new McpServer({ name: 'weather', version: '1.0.0' });
+            const server = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
             registerGreet(server);
             return server;
         });
@@ -331,7 +331,7 @@ describe('OpenTelemetry over Streamable HTTP', () => {
             sdk.tracer.startActiveSpan('POST', { kind: SpanKind.SERVER }, span =>
                 handler.fetch(new Request(url, init)).finally(() => span.end())
             );
-        const client = new Client({ name: 'agent', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
+        const client = new Client({ name: 'agent', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' }, openTelemetry: true });
         await client.connect(new StreamableHTTPClientTransport(new URL('http://mcp.test/mcp'), { fetch: fetchWithHttpSpan }));
         cleanups.push(() => client.close());
 

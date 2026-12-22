@@ -28,18 +28,21 @@ async function callTool(clientOptions: ClientOptions, serverOptions: McpServerOp
     return meta;
 }
 
-describe('openTelemetry: false', () => {
-    it('records nothing and leaves _meta untouched, even with an SDK registered', async () => {
-        const meta = await callTool({ openTelemetry: false }, { openTelemetry: false });
+describe('openTelemetry option', () => {
+    it.each([{}, { openTelemetry: false }])(
+        'records nothing and leaves _meta untouched with %j, even with an SDK registered',
+        async options => {
+            const meta = await callTool(options, options);
 
-        expect(meta).toBeUndefined();
-        expect(sdk.spans()).toHaveLength(0);
-        await expect(sdk.histogram('mcp.client.operation.duration')).rejects.toThrow('no mcp.client.operation.duration metric');
-        await expect(sdk.histogram('mcp.server.operation.duration')).rejects.toThrow('no mcp.server.operation.duration metric');
-    });
+            expect(meta).toBeUndefined();
+            expect(sdk.spans()).toHaveLength(0);
+            await expect(sdk.histogram('mcp.client.operation.duration')).rejects.toThrow('no mcp.client.operation.duration metric');
+            await expect(sdk.histogram('mcp.server.operation.duration')).rejects.toThrow('no mcp.server.operation.duration metric');
+        }
+    );
 
-    it('turns off only the instance it is passed to', async () => {
-        const meta = await callTool({}, { openTelemetry: false });
+    it('turns on only the instance it is passed to', async () => {
+        const meta = await callTool({ openTelemetry: true }, {});
 
         const clientSpan = sdk.span('tools/call get-weather', SpanKind.CLIENT);
         const { traceId, spanId } = clientSpan.spanContext();
