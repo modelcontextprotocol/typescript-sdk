@@ -274,7 +274,7 @@ const openedText = Array.isArray(opened.content) && opened.content[0]?.type === 
 if (opened.isError || openedText !== 'Consent link opened for google — finish in your browser and try again.') {
     throw new Error(`elicitation.md claim failed: initial URL accept returned ${JSON.stringify(opened.content)}`);
 }
-for (const parkedId of [...pendingFlows.keys()]) {
+for (const parkedId of pendingFlows.keys()) {
     await completeFlow(parkedId);
     if (!completedIds.has(parkedId)) {
         throw new Error(`elicitation.md claim failed: completion notification for ${parkedId} did not reach client`);
