@@ -366,18 +366,18 @@ async function strongEtagOf(body: string): Promise<string> {
 }
 
 /**
- * RFC 9110 If-None-Match evaluation for a strong validator: `*` matches any
- * representation; list members compare by exact validator; a weak `W/` entry
- * never strong-matches.
+ * RFC 9110 §13.1.2 If-None-Match evaluation: `*` matches any representation;
+ * otherwise any listed entity tag matches by weak comparison (`W/` ignored).
  */
 function ifNoneMatchSatisfied(header: string | null, etag: string): boolean {
     if (header === null) {
         return false;
     }
-    return header.split(',').some(candidate => {
-        const trimmed = candidate.trim();
-        return trimmed === '*' || trimmed === etag;
-    });
+    if (header.trim() === '*') {
+        return true;
+    }
+    const opaque = etag.replace(/^W\//, '');
+    return Array.from(header.matchAll(/(?:W\/)?("[^"]*")/g), match => match[1]).includes(opaque);
 }
 
 function stripTrailingSlash(path: string): string {

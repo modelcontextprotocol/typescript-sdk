@@ -173,7 +173,7 @@ describe('serverCardResponse', () => {
     it('answers a matching If-None-Match with 304, keeping ETag, CORS, and Cache-Control', async () => {
         const first = await serverCardResponse(new Request('https://weather.example.com/mcp/server-card'), { card, mcpUrl });
         const etag = first!.headers.get('ETag')!;
-        for (const headerValue of [etag, `"other", ${etag}`, '*']) {
+        for (const headerValue of [etag, `W/${etag}`, `"other", ${etag}`, `"other",W/${etag}`, '*']) {
             const response = await serverCardResponse(
                 new Request('https://weather.example.com/mcp/server-card', { headers: { 'If-None-Match': headerValue } }),
                 { card, mcpUrl }
@@ -189,7 +189,7 @@ describe('serverCardResponse', () => {
 
     it('serves 200 for a non-matching If-None-Match and ignores conditionals with etag: false', async () => {
         const miss = await serverCardResponse(
-            new Request('https://weather.example.com/mcp/server-card', { headers: { 'If-None-Match': '"nope"' } }),
+            new Request('https://weather.example.com/mcp/server-card', { headers: { 'If-None-Match': '"nope", W/"nope"' } }),
             { card, mcpUrl }
         );
         expect(miss!.status).toBe(200);
