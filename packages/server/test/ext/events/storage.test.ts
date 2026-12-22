@@ -839,6 +839,20 @@ describe('flush() beside the timers of its process', () => {
         await events.settled();
     });
 
+    it('sends and retries only in flush() with autoFlush off', async () => {
+        await restart('emitOnly');
+        host.options.autoFlush = false;
+        const { events, emit } = host.instance();
+        host.answer = () => (host.posts.length === 1 ? 500 : 200);
+        await emit(row);
+        for (const before of [[], [500]]) {
+            await pause(100);
+            expect(statuses()).toEqual(before);
+            await events.flush();
+        }
+        expect(statuses()).toEqual([500, 200]);
+    });
+
     it('resumes checks and retries after one flush at startup', async () => {
         const { events, emit } = await restart('check');
         await events.flush();

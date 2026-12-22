@@ -433,6 +433,11 @@ export interface EventsOptions {
      * the storage, apart from each process's poll leases and push streams.
      */
     storage?: EventsStorage;
+    /**
+     * With `storage`, whether this process sends webhooks on its own timers. Set `false` on a host that freezes
+     * between requests, such as AWS Lambda, and call `flush()` yourself. Default `true`, except on Cloudflare Workers.
+     */
+    autoFlush?: boolean;
     /** The longest webhook subscription TTL granted. Set it with `webhookSender` (and `getPrincipal`) to turn webhook delivery on. */
     webhookTtlMs?: number;
     /** Sends webhook POSTs; set together with `webhookTtlMs`. */

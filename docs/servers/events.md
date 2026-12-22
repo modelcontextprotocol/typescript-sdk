@@ -172,7 +172,7 @@ await orders.emit({ eventId: 'order-42', data: { orderId: '42', customer: 'alice
 
 ### Flush on a serverless host
 
-Nothing runs between requests on a host such as Cloudflare Workers, so call `flush()` after `emit()` and from cron. On Workers the SDK sets no delivery timers, so a Durable Object also flushes after `emit()` and from an alarm.
+Nothing runs between requests on a host such as Cloudflare Workers, so call `flush()` after `emit()` and from cron. On a Node.js host that freezes, such as AWS Lambda, await it and set `autoFlush: false`, or a POST that a timer starts can be frozen part-way and use up its retries. That is the default on Workers, so a Durable Object also flushes after `emit()` and from an alarm.
 
 ```ts source="../../examples/guides/servers/events.examples.ts#storage_flush"
 async function onOrderPaid(data: { orderId: string; customer: string }, ctx: ExecutionContext) {
@@ -205,7 +205,6 @@ An `EventsStorage` is five methods over opaque strings: `get`, `swap` (compare-a
 - `maxSubscriptions` and the verification limits count across the storage, so all instances together verify at most ten endpoints a minute per callback host. A terminated subscription counts until its `terminated` POST is done.
 - A long-lived server queues each subscription once, however many emits wake it. Its timers make at most 256 runs at once per event type and two per subscription, so slow storage, or many slow receivers, delays that type's webhooks. A run stops counting after 130 seconds, so give storage calls a timeout. On a serverless host each request makes its own pass over the subscriptions.
 - Challenges to one callback host may run at the same time, and a failed one is not remembered: subscribing again sends another, until the failure limit answers `resourceExhausted`. Abandoned events go to `onerror` as they are dropped, not once a minute.
-- On a Node.js host that freezes between requests, such as AWS Lambda, the timers stay on. A POST that one starts can be frozen part-way, which counts as a failed attempt, so an event can be sent twice or abandoned with a gap.
 - Push streams read the log every `checkIntervalMs`. They and poll leases still belong to one process, so `terminate` on another does not reach them.
 - `terminate` takes effect at once, so an event emitted just before it may never be sent.
 - Any subscriber, even a new one, can replay every retained event that the type's current `match` accepts, including events from before a `remove()` or a deploy. Events replay as they were emitted, whatever the current `payloadSchema`, so use a new event name, or delete the log's entries, when you remove a field or widen the audience.

@@ -1,5 +1,3 @@
-import { TIMERS_OUTLIVE_REQUESTS } from '@modelcontextprotocol/server/_shims';
-
 import { CLAIM_MS } from './outbox';
 import { sleep } from './storage';
 
@@ -38,13 +36,15 @@ function unrefTimer(fire: () => void, delayMs: number): ReturnType<typeof setTim
 // Flushes stored webhook subscriptions on this process's timers.
 export class FlushTimers {
     readonly #run: Run;
+    readonly #auto: boolean;
     // The due ids of #waiting in turn, each once however many emits woke it.
     readonly #queue = new Set<string>();
     #next: { delayMs: number; timer: ReturnType<typeof setTimeout> } | undefined;
     readonly #waiting = new Map<string, Waiting>();
     readonly #running = new Set<{ id?: string; startedAt: number; awaited: boolean; manual?: true }>();
 
-    constructor(run: Run) {
+    constructor(run: Run, auto: boolean) {
+        this.#auto = auto;
         this.#run = run;
     }
 
@@ -53,7 +53,7 @@ export class FlushTimers {
         const held = this.#waiting.get(id);
         const earliest = Math.min(at, held?.at ?? at);
         // A timer's POST would be cut off with its request, so only flush() and settled() send there.
-        if (!TIMERS_OUTLIVE_REQUESTS) {
+        if (!this.#auto) {
             if (awaited) this.#waiting.set(id, { at: earliest, awaited });
             return;
         }
@@ -83,7 +83,7 @@ export class FlushTimers {
             await flush();
         } finally {
             this.#running.delete(running);
-            const begun = TIMERS_OUTLIVE_REQUESTS ? [...this.#running].filter(run => !run.manual) : [];
+            const begun = this.#auto ? [...this.#running].filter(run => !run.manual) : [];
             while (begun.some(run => this.#running.has(run) && Date.now() - run.startedAt < CLAIM_MS)) await sleep(SETTLED_POLL_MS);
         }
     }
@@ -110,7 +110,7 @@ export class FlushTimers {
 
     #due(id: string): void {
         // A run that may be cut off with its request must not hold up another's.
-        if (!TIMERS_OUTLIVE_REQUESTS) return this.#start(id);
+        if (!this.#auto) return this.#start(id);
         this.#queue.add(id);
         this.#drainIn(0);
     }

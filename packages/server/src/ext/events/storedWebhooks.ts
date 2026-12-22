@@ -63,6 +63,7 @@ interface Sending {
 export interface StoredWebhookDeps extends Omit<WebhookDeps, 'buffer' | 'store' | 'retryQueue'> {
     readonly storage: EventsStorage;
     readonly log: StoredLog;
+    readonly autoFlush: boolean;
 }
 
 function prefixOf(name: string): string {
@@ -145,7 +146,7 @@ export class StoredWebhooks implements SubscriptionSource {
 
     constructor(deps: StoredWebhookDeps) {
         this.#deps = deps;
-        this.#timers = new FlushTimers((target, queue) => this.#flush(target, queue).catch(deps.report));
+        this.#timers = new FlushTimers((target, queue) => this.#flush(target, queue).catch(deps.report), deps.autoFlush);
     }
 
     async subscribe(params: SubscribeEventsRequestParams, ctx: ServerContext): Promise<SubscribeEventsResult> {

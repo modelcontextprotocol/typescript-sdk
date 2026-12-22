@@ -15,6 +15,7 @@ import {
 import type { ServerContext, StandardSchemaWithJSON } from '@modelcontextprotocol/core-internal';
 import { scanXMcpHeaderDeclarations } from '@modelcontextprotocol/core-internal';
 import { EventsError } from '@modelcontextprotocol/core-internal/ext/events';
+import { TIMERS_OUTLIVE_REQUESTS } from '@modelcontextprotocol/server/_shims';
 
 import type { ServerExtension, ServerExtensionContext } from '../../server/extension';
 import { markModernOnlyExtension } from '../../server/modernOnlyExtensions';
@@ -174,6 +175,7 @@ function assertWebhookOptions(options: EventsOptions): void {
 }
 
 function assertStorageOptions(options: EventsOptions): void {
+    if (options.storage === undefined && options.autoFlush !== undefined) throw new TypeError('autoFlush needs storage');
     if (options.storage === undefined) return;
     for (const name of ['emitBuffer', 'webhookStore', 'webhookRetryQueue'] as const) {
         if (options[name] !== undefined) throw new TypeError(`storage replaces ${name}: set only one of them`);
@@ -291,7 +293,8 @@ export class EventsExtension implements ServerExtension {
                 const store = options.webhookStore ?? new InMemoryWebhookSubscriptionStore();
                 this.#webhooks = new WebhookSubscriptions({ ...deps, buffer: this.#buffer, store, retryQueue: options.webhookRetryQueue });
             } else {
-                this.#stored = new StoredWebhooks({ ...deps, storage, log: this.#log! });
+                const autoFlush = options.autoFlush ?? TIMERS_OUTLIVE_REQUESTS;
+                this.#stored = new StoredWebhooks({ ...deps, storage, autoFlush, log: this.#log! });
             }
         }
         const webhooks = this.#webhooks;
@@ -477,7 +480,7 @@ export class EventsExtension implements ServerExtension {
     /**
      * With `storage`, sends the webhooks that are due, for every subscription, and ends expired subscriptions. A
      * long-lived process does this on timers and only needs one call at startup; on a serverless host, call it after
-     * `emit()` and from cron. On Cloudflare Workers, Durable Objects included, no timer does it for you. Calls may
+     * `emit()` and from cron. With `autoFlush` off, the default on Cloudflare Workers, no timer does it for you. Calls may
      * overlap, on any instances.
      *
      * Each call runs `check` for every webhook subscriber, whatever `checkIntervalMs` is. After a frequent `emit()`,
