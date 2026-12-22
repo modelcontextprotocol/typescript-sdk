@@ -1,4 +1,4 @@
-import { checkResourceAllowed, resourceUrlFromServerUrl, withoutIssuer } from '../../src/shared/authUtils';
+import { checkResourceAllowed, resourceUrlFromServerUrl, withoutIssuer, withoutNullFields } from '../../src/shared/authUtils';
 
 describe('auth-utils', () => {
     describe('resourceUrlFromServerUrl', () => {
@@ -106,6 +106,27 @@ describe('auth-utils', () => {
             expect(withoutIssuer('issuer')).toBe('issuer');
             expect(withoutIssuer(null)).toBeNull();
             expect(withoutIssuer(undefined)).toBeUndefined();
+        });
+    });
+
+    describe('withoutNullFields', () => {
+        it('should drop top-level members that are null and keep everything else', () => {
+            const body = { access_token: 'at', refresh_token: null, scope: null, expires_in: 0, contacts: [], client_name: '' };
+            expect(withoutNullFields(body)).toEqual({ access_token: 'at', expires_in: 0, contacts: [], client_name: '' });
+            expect(body.refresh_token).toBeNull();
+        });
+
+        it('should leave nested nulls alone', () => {
+            const body = { jwks: { keys: [null] }, extra: { value: null } };
+            expect(withoutNullFields(body)).toEqual(body);
+        });
+
+        it('should return anything that is not a plain object unchanged', () => {
+            const list = [null, 'a'];
+            expect(withoutNullFields(list)).toBe(list);
+            expect(withoutNullFields('x')).toBe('x');
+            expect(withoutNullFields(null)).toBeNull();
+            expect(withoutNullFields(undefined)).toBeUndefined();
         });
     });
 });

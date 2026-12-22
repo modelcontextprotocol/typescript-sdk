@@ -244,6 +244,17 @@ describe('OAuth Authorization', () => {
             authorization_servers: ['https://auth.example.com']
         };
 
+        it('treats null optional fields as absent', async () => {
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({ ...validMetadata, jwks_uri: null, scopes_supported: null, resource_name: null })
+            });
+
+            const metadata = await discoverOAuthProtectedResourceMetadata('https://resource.example.com');
+            expect(metadata).toEqual(validMetadata);
+        });
+
         it('returns metadata when discovery succeeds', async () => {
             mockFetch.mockResolvedValueOnce({
                 ok: true,
@@ -983,6 +994,22 @@ describe('OAuth Authorization', () => {
             response_types_supported: ['code'],
             code_challenge_methods_supported: ['S256']
         };
+
+        it('treats null optional fields as absent', async () => {
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    ...validOAuthMetadata,
+                    scopes_supported: null,
+                    revocation_endpoint: null,
+                    client_id_metadata_document_supported: null
+                })
+            });
+
+            const metadata = await discoverAuthorizationServerMetadata('https://auth.example.com');
+            expect(metadata).toEqual(validOAuthMetadata);
+        });
 
         it('tries URLs in order and returns first successful metadata', async () => {
             const tenantOidcMetadata = { ...validOpenIdMetadata, issuer: 'https://auth.example.com/tenant1' };
@@ -1956,6 +1983,23 @@ describe('OAuth Authorization', () => {
             client_name: 'Test Client'
         };
 
+        it('treats null optional fields in the token response as absent', async () => {
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({ access_token: 'access123', token_type: 'Bearer', expires_in: null, refresh_token: null, scope: null })
+            });
+
+            const tokens = await exchangeAuthorization('https://auth.example.com', {
+                clientInformation: validClientInfo,
+                authorizationCode: 'code123',
+                codeVerifier: 'verifier123',
+                redirectUri: 'http://localhost:3000/callback'
+            });
+
+            expect(tokens).toEqual({ access_token: 'access123', token_type: 'Bearer' });
+        });
+
         it('exchanges code for tokens', async () => {
             mockFetch.mockResolvedValueOnce({
                 ok: true,
@@ -2393,6 +2437,35 @@ describe('OAuth Authorization', () => {
             const call = mockFetch.mock.calls.at(-1);
             return JSON.parse(call![1].body as string) as Record<string, unknown>;
         }
+
+        it('treats null optional fields in the registration response as absent', async () => {
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    client_id: 'client123',
+                    client_secret: null,
+                    client_secret_expires_at: null,
+                    redirect_uris: ['http://localhost:3000/callback'],
+                    client_name: 'Test Client',
+                    contacts: null,
+                    logo_uri: null,
+                    tos_uri: null,
+                    policy_uri: null,
+                    jwks_uri: null
+                })
+            });
+
+            const clientInfo = await registerClient('https://auth.example.com', {
+                clientMetadata: validClientMetadata
+            });
+
+            expect(clientInfo).toEqual({
+                client_id: 'client123',
+                redirect_uris: ['http://localhost:3000/callback'],
+                client_name: 'Test Client'
+            });
+        });
 
         it('registers client and returns client information', async () => {
             mockFetch.mockResolvedValueOnce({

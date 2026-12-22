@@ -22,6 +22,12 @@ export function withoutIssuer(body: unknown): unknown {
     return copy;
 }
 
+/** Returns a response body without its top-level `null` members, so a server that writes an unset optional field as `null` still validates. */
+export function withoutNullFields(body: unknown): unknown {
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) return body;
+    return Object.fromEntries(Object.entries(body).filter(([, value]) => value !== null));
+}
+
 /**
  * Checks if a requested resource URL matches a configured resource URL.
  * A requested resource matches if it has the same scheme, domain, port,
