@@ -2642,7 +2642,7 @@ export class Client extends Protocol<ClientContext> {
             try {
                 options.onChanged(error, items);
             } catch (callbackError) {
-                this.onerror?.(new Error(`Uncaught error in ${listType} listChanged callback: ${callbackError}`));
+                this.onerror?.(new Error(`Uncaught error in ${listType} listChanged callback: ${callbackError}`, { cause: callbackError }));
             }
         };
 

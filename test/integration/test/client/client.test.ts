@@ -1784,6 +1784,7 @@ test('should handle partial listChanged capability support', async () => {
 test('should report a throwing listChanged callback on onerror without calling it again', async () => {
     const notifications: [Error | null, Tool[] | null][] = [];
     const errors: Error[] = [];
+    const thrown = new Error('callback failed');
 
     const server = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });
 
@@ -1799,7 +1800,7 @@ test('should report a throwing listChanged callback on onerror without calling i
                     debounceMs: 0,
                     onChanged: (err, tools) => {
                         notifications.push([err, tools]);
-                        throw new Error('callback failed');
+                        throw thrown;
                     }
                 }
             }
@@ -1819,6 +1820,7 @@ test('should report a throwing listChanged callback on onerror without calling i
     expect(notifications[0]![0]).toBeNull();
     expect(notifications[0]![1]).toHaveLength(1);
     expect(errors.map(error => error.message)).toEqual(['Uncaught error in tools listChanged callback: Error: callback failed']);
+    expect(errors[0]!.cause).toBe(thrown);
 });
 
 /***
