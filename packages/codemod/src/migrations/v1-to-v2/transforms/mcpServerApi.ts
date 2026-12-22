@@ -161,6 +161,20 @@ function isZodObjectCall(node: Node): boolean {
 
 const WRAP_NOTE = 'wrapped with z.object().';
 
+/** v1 `.tool()` also takes annotations where the schema goes; a literal value rules out a raw shape. */
+function isAnnotationsLiteral(node: Node): boolean {
+    if (!Node.isObjectLiteralExpression(node)) return false;
+    const properties = node.getProperties();
+    return (
+        properties.length > 0 &&
+        properties.every(prop => {
+            if (!Node.isPropertyAssignment(prop)) return false;
+            const value = prop.getInitializer();
+            return value !== undefined && (Node.isStringLiteral(value) || Node.isTrueLiteral(value) || Node.isFalseLiteral(value));
+        })
+    );
+}
+
 function wrapWithZObject(schemaText: string): string {
     return `z.object(${schemaText})`;
 }
@@ -281,6 +295,10 @@ function migrateToolCall(call: CallExpression, sourceFile: SourceFile, diagnosti
                 // server.tool(name, description, callback)
                 description = arg1.getText();
                 callbackText = args[2]!.getText();
+            } else if (isAnnotationsLiteral(arg1)) {
+                // server.tool(name, annotations, callback)
+                annotations = arg1.getText();
+                callbackText = args[2]!.getText();
             } else {
                 // server.tool(name, schema, callback)
                 emitWrapDiagnostic(arg1, sourceFile, call, diagnostics);
@@ -292,7 +310,11 @@ function migrateToolCall(call: CallExpression, sourceFile: SourceFile, diagnosti
         }
         case 4: {
             const arg1 = args[1]!;
-            if (isStringArg(arg1)) {
+            if (isStringArg(arg1) && isAnnotationsLiteral(args[2]!)) {
+                // server.tool(name, description, annotations, callback)
+                description = arg1.getText();
+                annotations = args[2]!.getText();
+            } else if (isStringArg(arg1)) {
                 // server.tool(name, description, schema, callback)
                 description = arg1.getText();
                 emitWrapDiagnostic(args[2]!, sourceFile, call, diagnostics);

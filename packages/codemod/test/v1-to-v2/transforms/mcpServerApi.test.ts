@@ -37,6 +37,16 @@ describe('mcp-server-api transform', () => {
         expect(result).toContain('inputSchema: z.object({ name: z.string() })');
     });
 
+    it.each([
+        ['.tool(name, annotations, callback)', '', ''],
+        ['.tool(name, description, annotations, callback)', `'Greet user', `, `description: 'Greet user', `]
+    ])('keeps %s as annotations', (_form, description, config) => {
+        const annotations = `{ title: 'Greet', readOnlyHint: true, openWorldHint: false }`;
+        const result = applyTransform(`server.tool('greet', ${description}${annotations}, async () => ({ content: [] }));\n`);
+        expect(result).toContain(`server.registerTool('greet', { ${config}annotations: ${annotations} }, async`);
+        expect(result).not.toContain('z.object');
+    });
+
     it('converts .tool(name, description, schema, callback)', () => {
         const input = [
             `server.tool('greet', 'Greet user', { name: z.string() }, async ({ name }) => {`,
