@@ -1,5 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/server';
-import type { MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
 
 import type { McpMiddlewareOptions } from '../src/mcp';
@@ -42,6 +42,29 @@ describe('mcp()', () => {
     ])('serves a body that earlier middleware read with %s', async (_name, read) => {
         const response = await post(new Hono().all('/mcp', read, mcp(factory)));
         expect(await response.text()).toContain('"result":{}');
+    });
+
+    test.each([false, true])('ignores an unrelated parsedBody variable (body already read: %s)', async read => {
+        const app = new Hono();
+        app.use(async (c: Context, next) => {
+            if (read) await c.req.json();
+            c.set('parsedBody', { unrelated: true });
+            await next();
+        });
+        const response = await post(app.all('/mcp', mcp(factory)));
+        expect(await response.text()).toContain('"result":{}');
+    });
+
+    test.each([
+        ['http://localhost/mcp', 200],
+        ['http://evil.test/mcp', 403]
+    ])('with no Host header, %s answers %i', async (url, status) => {
+        const response = await new Hono().all('/mcp', mcp(factory)).request(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
+        });
+        expect(response.status).toBe(status);
     });
 
     test('keeps headers set by earlier middleware', async () => {

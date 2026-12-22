@@ -82,7 +82,7 @@ data: {"result":{"tools":[{"name":"add-note","description":"Append a note","inpu
 
 ## Add MCP to an existing app
 
-On an app you already have, use `mcp(factory)` in place of `createMcpHonoApp`. It is `createMcpHandler` and the same `Host` and `Origin` validation as one middleware, so your other routes are untouched. It accepts only localhost by default: pass `allowedHosts` when you deploy. Browser clients also need their hostname in `allowedOrigins`, and Hono's `cors()`.
+On an app you already have, use `mcp(factory)` in place of `createMcpHonoApp`. It is `createMcpHandler` plus `Host` and `Origin` validation in one middleware, so your other routes are untouched. It accepts only localhost by default: pass `allowedHosts` when you deploy. Browser clients also need their hostname in `allowedOrigins`, and Hono's `cors()`.
 
 ```ts source="../../examples/guides/serving/hono.examples.ts#mcp_mount"
 import { mcp } from '@modelcontextprotocol/hono';

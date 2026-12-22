@@ -5,6 +5,7 @@
  * @hono/node-server on an ephemeral 127.0.0.1 port, WebStandardStreamableHTTPServerTransport
  * instances are mounted on the /mcp routes (the documented Hono hosting pattern), and a
  * StreamableHTTPClientTransport (or raw HTTP for hostile-Host probes) drives it from outside.
+ * They also cover mcp(), mounted on a plain Hono app and served the same way.
  * The hosting adapter is the subject, so the matrix transport arg is ignored and every
  * listener, transport, and server is closed in finally.
  */
