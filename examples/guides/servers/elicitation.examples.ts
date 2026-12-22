@@ -111,6 +111,8 @@ registerExportReport(server);
 
 // "Send the end user to a URL" — url mode hands the browser flow to the client.
 //#region registerTool_elicitUrl
+const linkedAccounts = new Set<string>();
+
 server.registerTool(
     'link-account',
     {
@@ -118,6 +120,9 @@ server.registerTool(
         inputSchema: z.object({ provider: z.string() })
     },
     async ({ provider }, ctx) => {
+        if (linkedAccounts.has(provider)) {
+            return { content: [{ type: 'text', text: `Linked ${provider}.` }] };
+        }
         const result = await ctx.mcpReq.elicitInput({
             mode: 'url',
             message: `Sign in to ${provider} to link your account`,
@@ -127,15 +132,23 @@ server.registerTool(
         if (result.action !== 'accept') {
             return { content: [{ type: 'text', text: `Sign-in ${result.action}.` }] };
         }
+        // In URL mode, 'accept' only means the user agreed to open the URL —
+        // check the server's own out-of-band record before claiming completion.
+        if (!linkedAccounts.has(provider)) {
+            return {
+                content: [{ type: 'text', text: `Opened ${provider} sign-in — not finished yet.` }]
+            };
+        }
         return { content: [{ type: 'text', text: `Linked ${provider}.` }] };
     }
 );
 //#endregion registerTool_elicitUrl
 
-// "Signal that the URL flow finished" — the server tells the client when the
-// out-of-band flow completes, so the client can answer the pending request.
+// "Signal that the URL flow finished" — the server notifies the client when the
+// out-of-band callback completes and records completion server-side.
 //#region createElicitationCompletionNotifier_connectCalendar
-const pendingFlows = new Map<string, () => Promise<void>>();
+const pendingFlows = new Map<string, { provider: string; notify: () => Promise<void> }>();
+const connectedCalendars = new Set<string>();
 
 server.registerTool(
     'connect-calendar',
@@ -144,37 +157,44 @@ server.registerTool(
         inputSchema: z.object({ provider: z.string() })
     },
     async ({ provider }, ctx) => {
-        const elicitationId = crypto.randomUUID();
-        pendingFlows.set(
-            elicitationId,
-            server.server.createElicitationCompletionNotifier(elicitationId, { relatedRequestId: ctx.mcpReq.id })
-        );
-        try {
-            const result = await ctx.mcpReq.elicitInput(
-                {
-                    mode: 'url',
-                    message: `Grant ${provider} calendar access`,
-                    url: `https://calendar.example.com/consent/${encodeURIComponent(provider)}?state=${elicitationId}`,
-                    elicitationId
-                },
-                // a person is on the other end (the default timeout is 60 s); the signal
-                // cancels the parked elicitation if the tool call itself is cancelled
-                { timeout: 10 * 60_000, signal: ctx.mcpReq.signal }
-            );
-            if (result.action !== 'accept') {
-                return { content: [{ type: 'text', text: `Consent ${result.action}.` }] };
-            }
+        if (connectedCalendars.has(provider)) {
             return { content: [{ type: 'text', text: `Connected ${provider}.` }] };
-        } finally {
-            pendingFlows.delete(elicitationId);
         }
+        const elicitationId = crypto.randomUUID();
+        pendingFlows.set(elicitationId, {
+            provider,
+            notify: server.server.createElicitationCompletionNotifier(elicitationId)
+        });
+        const result = await ctx.mcpReq.elicitInput(
+            {
+                mode: 'url',
+                message: `Grant ${provider} calendar access`,
+                url: `https://calendar.example.com/consent/${encodeURIComponent(provider)}?state=${elicitationId}`,
+                elicitationId
+            },
+            { signal: ctx.mcpReq.signal }
+        );
+        if (result.action !== 'accept') {
+            pendingFlows.delete(elicitationId);
+            return { content: [{ type: 'text', text: `Consent ${result.action}.` }] };
+        }
+        if (!connectedCalendars.has(provider)) {
+            return {
+                content: [{ type: 'text', text: `Consent link opened for ${provider} — finish in your browser and try again.` }]
+            };
+        }
+        return { content: [{ type: 'text', text: `Connected ${provider}.` }] };
     }
 );
 
 // The hosted flow redirects back to your server with the id in `state`; that
-// endpoint sends the notification.
+// callback endpoint records completion and sends the notification.
 async function completeFlow(elicitationId: string): Promise<void> {
-    await pendingFlows.get(elicitationId)?.();
+    const flow = pendingFlows.get(elicitationId);
+    if (!flow) return;
+    connectedCalendars.add(flow.provider);
+    pendingFlows.delete(elicitationId);
+    await flow.notify();
 }
 //#endregion createElicitationCompletionNotifier_connectCalendar
 
@@ -193,7 +213,8 @@ const client = new Client({ name: 'feedback-host', version: '1.0.0' }, { capabil
 
 client.setRequestHandler('elicitation/create', async request => {
     if (request.params.mode === 'url') {
-        // Open request.params.url in the user's browser; answer when they finish.
+        // Show request.params.url to the user and open it if they consent.
+        // 'accept' only means they agreed to open the link — not that they finished there.
         return { action: 'accept' };
     }
     // Render request.params.requestedSchema as a form; return what the user typed.
@@ -221,54 +242,45 @@ client.setRequestHandler('elicitation/create', async () => ({ action: 'decline' 
 const declined = await client.callTool({ name: 'delete-dataset', arguments: { name: 'staging-snapshots' } });
 console.log(declined.content);
 
-// "Signal that the URL flow finished" — the client holds its answer until the
-// completion notification names the elicitationId it is waiting on.
+// "Signal that the URL flow finished" — the client returns 'accept' as soon as
+// the user agrees to open the link, and listens separately for the out-of-band
+// completion notification.
 //#region setNotificationHandler_elicitationComplete
-const finished = new Map<string, () => void>();
+const completedIds = new Set<string>();
 
 client.setNotificationHandler('notifications/elicitation/complete', notification => {
     console.log('URL flow finished:', notification.params.elicitationId);
-    finished.get(notification.params.elicitationId)?.();
-    finished.delete(notification.params.elicitationId);
+    completedIds.add(notification.params.elicitationId);
 });
 
-client.setRequestHandler('elicitation/create', async (request, ctx) => {
+client.setRequestHandler('elicitation/create', async request => {
     if (request.params.mode === 'url') {
-        // Open request.params.url in the user's browser; answer once the server signals completion.
-        const { elicitationId } = request.params;
-        const done = await new Promise<'complete' | 'cancelled'>(resolve => {
-            finished.set(elicitationId, () => resolve('complete'));
-            ctx.mcpReq.signal.addEventListener('abort', () => {
-                finished.delete(elicitationId);
-                resolve('cancelled');
-            });
-        });
-        return { action: done === 'complete' ? 'accept' : 'cancel' };
+        // Show request.params.url to the user and open it if they consent;
+        // do not hold this response waiting for notifications/elicitation/complete.
+        return { action: 'accept' };
     }
     return { action: 'accept', content: { rating: 5, comment: 'Smooth setup' } };
 });
 //#endregion setNotificationHandler_elicitationComplete
 
-// The harness plays the browser: once the server has parked the flow, the end
-// user "finishes" at the URL and the callback endpoint fires the notification.
-// The client only answers when the notification names the id its request
-// carried, so the accept below proves the ids matched.
+// The client answers accept immediately (not finished yet). Once the hosted
+// flow's callback fires `completeFlow`, the server records completion and sends
+// `notifications/elicitation/complete`, and a follow-up tool call succeeds.
 //#region callTool_connectCalendar_timeout
-const connecting = client.callTool({ name: 'connect-calendar', arguments: { provider: 'google' } }, { timeout: 10 * 60_000 });
+const opened = await client.callTool({ name: 'connect-calendar', arguments: { provider: 'google' } });
+console.log(opened.content);
 //#endregion callTool_connectCalendar_timeout
-const waitFor = async (label: string, ready: () => boolean): Promise<void> => {
-    for (let attempt = 0; attempt < 400; attempt++) {
-        if (ready()) return;
-        await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    throw new Error(`elicitation.md claim failed: ${label} never happened`);
-};
-await waitFor('the server parked the URL flow', () => pendingFlows.size > 0);
-for (const parkedId of pendingFlows.keys()) {
-    await waitFor('the elicitation request reached the client handler', () => finished.has(parkedId));
-    await completeFlow(parkedId);
+const openedText = Array.isArray(opened.content) && opened.content[0]?.type === 'text' ? opened.content[0].text : undefined;
+if (opened.isError || openedText !== 'Consent link opened for google — finish in your browser and try again.') {
+    throw new Error(`elicitation.md claim failed: initial URL accept returned ${JSON.stringify(opened.content)}`);
 }
-const connected = await connecting;
+for (const parkedId of Array.from(pendingFlows.keys())) {
+    await completeFlow(parkedId);
+    if (!completedIds.has(parkedId)) {
+        throw new Error(`elicitation.md claim failed: completion notification for ${parkedId} did not reach client`);
+    }
+}
+const connected = await client.callTool({ name: 'connect-calendar', arguments: { provider: 'google' } });
 console.log(connected.content);
 const connectedText = Array.isArray(connected.content) && connected.content[0]?.type === 'text' ? connected.content[0].text : undefined;
 if (connected.isError || connectedText !== 'Connected google.' || pendingFlows.size !== 0) {

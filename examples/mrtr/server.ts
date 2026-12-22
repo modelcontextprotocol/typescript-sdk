@@ -32,7 +32,12 @@ import * as z from 'zod/v4';
 
 const CONFIRM_SCHEMA = z.object({ confirm: z.boolean() });
 
-type DeployState = { step: 'confirm' | 'signed-in'; env: string };
+type DeployState = { step: 'confirm' | 'await-auth'; env: string; flowId?: string };
+
+// Server-side record of out-of-band sign-ins that actually completed.
+// URL-mode `accept` comes from the client and only means the user consented to
+// open the URL — it NEVER proves sign-in succeeded.
+const completedAuthFlows = new Set<string>();
 
 // Per-process integrity key for requestState. The 2026-07-28 path serves every
 // request from a fresh server instance — the state itself is the only thing
@@ -82,24 +87,50 @@ function buildServer(): McpServer {
                 // the multi-round-trip flow on this revision — the throw-style
                 // UrlElicitationRequiredError of earlier revisions is not
                 // available toward 2026-07-28 requests.
+                const flowId = crypto.randomUUID();
                 return inputRequired({
                     inputRequests: {
                         auth: inputRequired.elicitUrl({
                             message: 'Sign in to continue',
-                            url: `https://example.com/auth?env=${env}`
+                            url: `https://example.com/auth?env=${encodeURIComponent(env)}&flow=${flowId}`
                         })
                     },
-                    requestState: await stateCodec.mint({ step: 'signed-in', env })
+                    requestState: await stateCodec.mint({ step: 'await-auth', env, flowId })
                 });
             }
 
-            // step === 'signed-in': the URL-mode elicitation completed out of
-            // band — verify the auth response actually arrived.
+            // step === 'await-auth': `accept` only means the user agreed to
+            // open the sign-in URL. Always check the server's own out-of-band
+            // record before proceeding with the deploy.
             const auth = ctx.mcpReq.inputResponses?.['auth'] as { action?: string } | undefined;
             if (auth?.action !== 'accept') {
                 return { isError: true, content: [{ type: 'text', text: 'auth response missing or declined' }] };
             }
-            return { content: [{ type: 'text', text: `deployed to ${state?.env ?? env}` }] };
+            if (!state?.flowId || !completedAuthFlows.has(state.flowId)) {
+                return {
+                    isError: true,
+                    content: [{ type: 'text', text: 'sign-in not finished yet — complete sign-in in your browser and retry' }]
+                };
+            }
+            completedAuthFlows.delete(state.flowId);
+            return { content: [{ type: 'text', text: `deployed to ${state.env}` }] };
+        }
+    );
+
+    // DEMO ONLY: stands in for an out-of-band IdP callback because this
+    // example has no real browser or sign-in page. A real server MUST NOT
+    // expose a client-callable tool to mark an external sign-in complete —
+    // only the server's own callback endpoint may write to `completedAuthFlows`.
+    server.registerTool(
+        'demo_complete_auth',
+        {
+            title: 'Demo: simulate out-of-band sign-in callback',
+            description: 'Demo stand-in for an external sign-in callback (never expose this in production).',
+            inputSchema: z.object({ flowId: z.string() })
+        },
+        async ({ flowId }): Promise<CallToolResult> => {
+            completedAuthFlows.add(flowId);
+            return { content: [{ type: 'text', text: `demo auth recorded for ${flowId}` }] };
         }
     );
 

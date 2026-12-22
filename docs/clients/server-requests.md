@@ -34,7 +34,8 @@ A tool that calls `elicitInput` sends your client an `elicitation/create` reques
 ```ts source="../../examples/guides/clients/server-requests.examples.ts#setRequestHandler_elicitation"
 client.setRequestHandler('elicitation/create', async request => {
     if (request.params.mode === 'url') {
-        // Open request.params.url in the user's browser; answer when they finish.
+        // Show request.params.url to the user and open it if they consent.
+        // 'accept' only means they agreed to open the link — not that they finished there.
         return { action: 'accept' };
     }
     // Render request.params.requestedSchema as a form; return what the user entered.
@@ -42,7 +43,7 @@ client.setRequestHandler('elicitation/create', async request => {
 });
 ```
 
-`action` is the user's decision: `'accept'` carries the submitted `content`, `'decline'` and `'cancel'` carry nothing. Calling a tool that asks where to ship an order now round-trips through the form branch:
+`action` is the user's decision: in form mode `'accept'` carries the submitted `content`, while in URL mode `'accept'` only means the user agreed to open the URL (not that the external interaction has completed). `'decline'` and `'cancel'` carry nothing. Calling a tool that asks where to ship an order now round-trips through the form branch:
 
 ```
 [ { type: 'text', text: 'Order placed: Travel mug ships to Lisbon.' } ]
