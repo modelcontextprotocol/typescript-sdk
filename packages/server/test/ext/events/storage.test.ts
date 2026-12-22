@@ -807,6 +807,25 @@ describe('flush() beside the timers of its process', () => {
         expect(host.sent).toEqual(range(5));
     });
 
+    it.each(['keys', 'get'] as const)('keeps to two runs however many emits arrive while storage.%s() is slow', async method => {
+        const { events, emit } = await restart('emitOnly');
+        vi.useFakeTimers();
+        let release!: () => void;
+        const released = new Promise<void>(resolve => (release = resolve));
+        const real = host.storage[method].bind(host.storage);
+        const slow = vi.spyOn(host.storage, method).mockImplementation(key => released.then<unknown>(() => real(key)) as never);
+        for (const eventId of range(8)) {
+            await emit({ ...row, eventId });
+            await vi.advanceTimersByTimeAsync(1500);
+        }
+        expect(slow).toHaveBeenCalledTimes(2);
+        release();
+        await vi.waitFor(() => expect([...host.sent].sort()).toEqual(range(8)), 4000);
+        const settled = vi.fn();
+        void events.settled().then(settled);
+        await vi.waitFor(() => expect(settled).toHaveBeenCalled(), 4000);
+    });
+
     it('starts the next pass while a POST of the last is unanswered', async () => {
         const { events, emit } = await restart('emitOnly');
         await host.subscribe({}, 'bob');

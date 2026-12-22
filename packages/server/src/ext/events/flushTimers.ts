@@ -6,27 +6,43 @@ import { sleep } from './storage';
 // setTimeout fires at once for longer delays; an early run sets its timer again.
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 const SETTLED_POLL_MS = 10;
-// How long a run holds up the next run of its id without beginning another subscription, and after beginning its last.
-const STALL_MS = 1000;
-const TAIL_MS = 100;
+// The timer runs of one event type at once, and the most once slow ones are counted too.
+const RUNS = 64;
+const MAX_RUNS = 256;
+const SLOW_MS = 1000;
+// A second run of an id may pass a slow one, such as one with an unanswered POST.
+const MAX_RUNS_PER_ID = 2;
+const RECHECK_MS = 100;
 
-// Never rejects, and calls `progress` as it begins each subscription.
-export type Run = (id: string, progress: (left: number) => void) => Promise<void>;
+// Never rejects. Given `queue`, the run of an event type hands it the subscriptions instead of serving them.
+export type Run = (id: string, queue?: (key: string) => void) => Promise<void>;
 
 interface Waiting {
     readonly at: number;
     // settled() waits for it: a delivery or retry, not a `check` interval or an expiry.
     awaited: boolean;
-    timer?: ReturnType<typeof setTimeout>;
+    readonly timer?: ReturnType<typeof setTimeout>;
+}
+
+// The id of an event type is the first two segments of its subscriptions' ids.
+export function typeOf(id: string): string {
+    return id.slice(0, id.indexOf('/', id.indexOf('/') + 1) + 1);
+}
+
+function unrefTimer(fire: () => void, delayMs: number): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(fire, Math.min(Math.max(0, delayMs), MAX_TIMER_DELAY_MS));
+    (timer as { unref?: () => void }).unref?.();
+    return timer;
 }
 
 // Flushes stored webhook subscriptions on this process's timers.
 export class FlushTimers {
     readonly #run: Run;
-    // The run that the next one of each id waits for, so that emits arriving meanwhile share a pass.
-    readonly #turns = new Map<string, { until: number }>();
+    // The due ids of #waiting in turn, each once however many emits woke it.
+    readonly #queue = new Set<string>();
+    #next: { delayMs: number; timer: ReturnType<typeof setTimeout> } | undefined;
     readonly #waiting = new Map<string, Waiting>();
-    readonly #running = new Set<{ startedAt: number; awaited: boolean; manual?: true }>();
+    readonly #running = new Set<{ id?: string; startedAt: number; awaited: boolean; manual?: true }>();
 
     constructor(run: Run) {
         this.#run = run;
@@ -42,7 +58,7 @@ export class FlushTimers {
             return;
         }
         clearTimeout(held?.timer);
-        const timer = this.#timer(id, earliest - Date.now());
+        const timer = this.#queue.has(id) ? undefined : unrefTimer(() => this.#due(id), earliest - Date.now());
         this.#waiting.set(id, { at: earliest, awaited: awaited || held?.awaited === true, timer });
     }
 
@@ -58,6 +74,7 @@ export class FlushTimers {
             if (at > Date.now()) continue;
             clearTimeout(timer);
             this.#waiting.delete(id);
+            this.#queue.delete(id);
         }
         const running = { startedAt: Date.now(), awaited: true, manual: true } as const;
         this.#dropStranded();
@@ -74,7 +91,7 @@ export class FlushTimers {
     async settled(signal?: AbortSignal): Promise<void> {
         while (signal?.aborted !== true) {
             const now = Date.now();
-            for (const [id, { at, awaited }] of this.#waiting) if (awaited && at <= now) this.#start(id);
+            for (const [id, { at, awaited }] of this.#waiting) if (awaited && at <= now && !this.#queue.has(id)) this.#due(id);
             this.#dropStranded();
             if (![...this.#running, ...this.#waiting.values()].some(({ awaited }) => awaited)) return;
             await sleep(SETTLED_POLL_MS);
@@ -84,35 +101,60 @@ export class FlushTimers {
     clear(): void {
         for (const { timer } of this.#waiting.values()) clearTimeout(timer);
         this.#waiting.clear();
+        this.#queue.clear();
     }
 
     #dropStranded(): void {
         for (const running of this.#running) if (Date.now() - running.startedAt > 2 * CLAIM_MS) this.#running.delete(running);
     }
 
-    #timer(id: string, delayMs: number): ReturnType<typeof setTimeout> {
-        const timer = setTimeout(() => this.#start(id), Math.min(Math.max(0, delayMs), MAX_TIMER_DELAY_MS));
-        (timer as { unref?: () => void }).unref?.();
-        return timer;
+    #due(id: string): void {
+        // A run that may be cut off with its request must not hold up another's.
+        if (!TIMERS_OUTLIVE_REQUESTS) return this.#start(id);
+        this.#queue.add(id);
+        this.#drainIn(0);
+    }
+
+    // One drain serves everything that fell due or finished in the same tick.
+    #drainIn(delayMs: number): void {
+        if (this.#queue.size === 0 || (this.#next?.delayMs ?? Infinity) <= delayMs) return;
+        clearTimeout(this.#next?.timer);
+        this.#next = { delayMs, timer: unrefTimer(() => this.#drain(), delayMs) };
+    }
+
+    #drain(): void {
+        this.#next = undefined;
+        this.#dropStranded();
+        const slowBefore = Date.now() - SLOW_MS;
+        const held = new Map<string, number>();
+        const loads = new Map<string, { fresh: number; slow: number }>();
+        const loadOf = (type: string) => loads.get(type) ?? loads.set(type, { fresh: 0, slow: 0 }).get(type)!;
+        for (const { id, startedAt } of this.#running) {
+            if (id === undefined) continue;
+            const fresh = startedAt > slowBefore;
+            loadOf(typeOf(id))[fresh ? 'fresh' : 'slow']++;
+            held.set(id, fresh ? MAX_RUNS_PER_ID : (held.get(id) ?? 0) + 1);
+        }
+        for (const id of this.#queue) {
+            const load = loadOf(typeOf(id));
+            if (load.fresh >= RUNS || load.fresh + load.slow >= MAX_RUNS || (held.get(id) ?? 0) >= MAX_RUNS_PER_ID) continue;
+            load.fresh++;
+            this.#start(id);
+        }
+        this.#drainIn(RECHECK_MS);
     }
 
     #start(id: string): void {
+        const queued = this.#queue.delete(id);
         const waiting = this.#waiting.get(id);
         if (waiting === undefined) return;
-        clearTimeout(waiting.timer);
-        if ((this.#turns.get(id)?.until ?? 0) > Date.now()) {
-            waiting.timer = this.#timer(id, SETTLED_POLL_MS);
-            return;
-        }
         this.#waiting.delete(id);
-        const turn = { until: Date.now() + STALL_MS };
-        // A run that may be cut off with its request must not hold up another's.
-        if (TIMERS_OUTLIVE_REQUESTS) this.#turns.set(id, turn);
-        const running = { startedAt: Date.now(), awaited: waiting.awaited };
+        clearTimeout(waiting.timer);
+        const running = { id, startedAt: Date.now(), awaited: waiting.awaited };
         this.#running.add(running);
-        void this.#run(id, left => (turn.until = Date.now() + (left > 0 ? STALL_MS : TAIL_MS))).then(() => {
+        void this.#run(id, queued ? key => this.add(key, Date.now(), running.awaited) : undefined).then(() => {
             this.#running.delete(running);
-            if (this.#turns.get(id) === turn) this.#turns.delete(id);
+            this.#drainIn(0);
         });
     }
 }

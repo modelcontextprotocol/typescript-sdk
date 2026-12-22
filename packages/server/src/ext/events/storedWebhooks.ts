@@ -11,7 +11,7 @@ import { EventsError } from '@modelcontextprotocol/core-internal/ext/events';
 
 import { makeContext } from './context';
 import type { SubscriptionSource } from './extension';
-import { FlushTimers } from './flushTimers';
+import { FlushTimers, typeOf } from './flushTimers';
 import type { Attempt, Outbox } from './outbox';
 import { addControl, admit, claim, CLAIM_MS, emptyOutbox, hasRoom, nextDue, settle, watermark } from './outbox';
 import { checkedSelection, DEFAULT_MAX_EVENTS } from './poll';
@@ -145,7 +145,7 @@ export class StoredWebhooks implements SubscriptionSource {
 
     constructor(deps: StoredWebhookDeps) {
         this.#deps = deps;
-        this.#timers = new FlushTimers((target, progress) => this.#flush(target, progress).catch(deps.report));
+        this.#timers = new FlushTimers((target, queue) => this.#flush(target, queue).catch(deps.report));
     }
 
     async subscribe(params: SubscribeEventsRequestParams, ctx: ServerContext): Promise<SubscribeEventsResult> {
@@ -232,21 +232,16 @@ export class StoredWebhooks implements SubscriptionSource {
         this.#timers.clear();
     }
 
-    // `target` is a subscription's key or a prefix of keys; what fails is tried again on a timer.
-    async #flush(target: string, progress?: (left: number) => void): Promise<void> {
+    // `target` is a subscription's key or a prefix of keys; what fails is tried again on a timer, by event type.
+    async #flush(target: string, queue?: (key: string) => void): Promise<void> {
         const { storage, checkIntervalMs } = this.#deps;
         const retry = (failed: string, error: unknown): never => {
             this.#timers.add(failed, Date.now() + checkIntervalMs, false);
             throw error;
         };
         const keys = target.endsWith('/') ? await storage.keys(target).catch((error: unknown) => retry(target, error)) : [target];
-        // A fan-out is retried by event type, so it stays within the concurrency limit.
-        const scopeOf = (key: string): string => (key === target ? key : key.slice(0, key.indexOf('/', PREFIX.length) + 1));
-        let left = keys.length;
-        await each(keys, key => {
-            progress?.(--left);
-            return this.#run(key).catch((error: unknown) => retry(scopeOf(key), error));
-        });
+        if (queue !== undefined && target.endsWith('/')) for (const key of keys) queue(key);
+        else await each(keys, key => this.#run(key).catch((error: unknown) => retry(typeOf(key), error)));
     }
 
     // Resolves `undefined` when concurrent creates took the last quota places, for the caller to try again.
