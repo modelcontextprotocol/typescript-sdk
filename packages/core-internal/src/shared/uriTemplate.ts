@@ -138,7 +138,10 @@ export class UriTemplate {
         if (part.names.length > 1) {
             const values = part.names.map(name => variables[name]).filter(v => v !== undefined);
             if (values.length === 0) return '';
-            return values.map(v => (Array.isArray(v) ? v[0] : v)).join(',');
+            const items = values.map(v => (Array.isArray(v) ? v[0] : v));
+            if (part.operator !== '' || part.exploded) return items.join(',');
+            // match() splits {a,b} on commas, so a comma inside a value must be escaped.
+            return items.map(item => String(item ?? '').replaceAll(',', '%2C')).join(',');
         }
 
         const value = variables[part.name];
@@ -229,7 +232,7 @@ export class UriTemplate {
 
         if (part.operator === '' && !part.exploded && part.names.length > 1) {
             // Undefined variables expand to nothing (RFC 6570 section 3.2.1), so there may be fewer values than names.
-            return [{ pattern: `([^/,]+(?:,[^/,]+){0,${part.names.length - 1}}?)`, name: part.name, splitInto: part.names }];
+            return [{ pattern: `([^/,]+(?:,[^/,]*){0,${part.names.length - 1}}?)`, name: part.name, splitInto: part.names }];
         }
 
         let pattern: string;
