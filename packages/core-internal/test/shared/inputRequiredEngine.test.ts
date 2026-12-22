@@ -62,6 +62,12 @@ describe('inputResponses partition', () => {
         expect(accepted).toEqual({ confirm: { action: 'accept', content: { ok: true } } });
         expect(droppedKeys.sort()).toEqual(['bad', 'wrapped']);
     });
+
+    test('an entry keyed __proto__ stays an own entry and its members are not readable as other responses', () => {
+        const { accepted } = partitionInputResponses(JSON.parse('{"__proto__":{"confirm":{"action":"accept"}}}'));
+        expect(Object.keys(accepted)).toEqual(['__proto__']);
+        expect(accepted['confirm']).toBeUndefined();
+    });
 });
 
 describe('synthesized embedded dispatch context', () => {

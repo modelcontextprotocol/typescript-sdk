@@ -226,10 +226,28 @@ describe('ClientOptions.extensions', () => {
         await client.close();
     });
 
-    it('fails connect when an async setup rejects, before anything is sent', async () => {
+    it.each(['auto', { pin: MODERN }] as const)('probes with the capability an async setup sets (%j)', async mode => {
+        const { clientTx, written } = await scriptedServer('modern');
+        const slow: ClientExtension = { id: EXT_ID, setup: ctx => flush().then(() => ctx.capability({ loaded: true })) };
+        const client = new Client({ name: 'c', version: '1' }, { versionNegotiation: { mode }, extensions: [slow] });
+        await client.connect(clientTx);
+        expect(written[0]).toHaveProperty(['params', '_meta', CLIENT_CAPABILITIES_META_KEY, 'extensions', EXT_ID], { loaded: true });
+        await client.close();
+    });
+
+    it.each([new Promise<void>(() => {}), Promise.resolve()])('lets transport.close() cancel the wait for setup (%#)', async ready => {
+        const { clientTx } = await scriptedServer('modern');
+        const slow: ClientExtension = { id: EXT_ID, setup: () => ready };
+        const client = new Client({ name: 'c', version: '1' }, { versionNegotiation: { mode: 'auto' }, extensions: [slow] });
+        const connecting = client.connect(clientTx);
+        queueMicrotask(() => void clientTx.close());
+        await expect(connecting).rejects.toThrow('the transport was closed');
+    });
+
+    it.each(['legacy', 'auto'] as const)('fails connect when an async setup rejects, before anything is sent (%s)', async mode => {
         const { clientTx, written } = await scriptedServer('legacy');
         const broken: ClientExtension = { id: 'com.example/broken', setup: async () => Promise.reject(new Error('no key')) };
-        const client = new Client({ name: 'c', version: '1' }, { extensions: [broken] });
+        const client = new Client({ name: 'c', version: '1' }, { versionNegotiation: { mode }, extensions: [broken] });
         await expect(client.connect(clientTx)).rejects.toThrow('no key');
         expect(written).toEqual([]);
     });

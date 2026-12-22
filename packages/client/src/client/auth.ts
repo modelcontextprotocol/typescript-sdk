@@ -1674,6 +1674,13 @@ export function extractResourceMetadataUrl(res: Response): URL | undefined {
     }
 }
 
+// Gives the same parsed metadata on every supported Zod version.
+async function readMetadata(response: Response): Promise<unknown> {
+    const json: unknown = await response.json();
+    if (typeof json === 'object' && json !== null) Reflect.deleteProperty(json, '__proto__');
+    return json;
+}
+
 class OAuthProtectedResourceMetadataValidationError extends Error {
     constructor(cause: unknown) {
         super(`Invalid OAuth protected resource metadata: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -1707,7 +1714,7 @@ export async function discoverOAuthProtectedResourceMetadata(
         await response.text?.().catch(() => {});
         throw new Error(`HTTP ${response.status} trying to load well-known OAuth protected resource metadata.`);
     }
-    const parseResult = OAuthProtectedResourceMetadataSchema.safeParse(await response.json());
+    const parseResult = OAuthProtectedResourceMetadataSchema.safeParse(await readMetadata(response));
     if (!parseResult.success) {
         throw new OAuthProtectedResourceMetadataValidationError(parseResult.error);
     }
@@ -1871,7 +1878,7 @@ export async function discoverOAuthMetadata(
         throw new Error(`HTTP ${response.status} trying to load well-known OAuth metadata`);
     }
 
-    return OAuthMetadataSchema.parse(await response.json());
+    return OAuthMetadataSchema.parse(await readMetadata(response));
 }
 
 /**
@@ -2006,8 +2013,8 @@ export async function discoverAuthorizationServerMetadata(
         // Parse and validate based on type
         const parsed =
             type === 'oauth'
-                ? OAuthMetadataSchema.parse(await response.json())
-                : OpenIdProviderDiscoveryMetadataSchema.parse(await response.json());
+                ? OAuthMetadataSchema.parse(await readMetadata(response))
+                : OpenIdProviderDiscoveryMetadataSchema.parse(await readMetadata(response));
 
         if (!skipIssuerValidation) {
             // RFC 8414 §3.3 / OIDC Discovery §4.3: the `issuer` value in the document MUST be
@@ -2202,7 +2209,7 @@ export async function startAuthorization(
         // if the request includes the OIDC-only "offline_access" scope,
         // we need to set the prompt to "consent" to ensure the user is prompted to grant offline access
         // https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess
-        authorizationUrl.searchParams.append('prompt', 'consent');
+        authorizationUrl.searchParams.set('prompt', 'consent');
     }
 
     if (resource) {
