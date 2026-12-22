@@ -1839,7 +1839,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     resumptionToken,
                     onresumptiontoken,
                     headers,
-                    requestSignal: requestAbort?.signal
+                    requestSignal: requestAbort?.signal,
+                    onRequestStreamEnd: () => {
+                        const responseHandler = this._responseHandlers.get(messageId);
+                        // The stream also ends after a normal response, when the request has already settled.
+                        if (responseHandler === undefined) return;
+                        this._progressHandlers.delete(messageId);
+                        responseHandler(new SdkError(SdkErrorCode.ConnectionClosed, 'Request stream ended without a response'));
+                    }
                 })
             ).catch(error => {
                 this._progressHandlers.delete(messageId);

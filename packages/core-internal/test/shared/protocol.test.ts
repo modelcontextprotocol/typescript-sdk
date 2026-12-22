@@ -897,9 +897,11 @@ describe('protocol tests', () => {
             readonly hasPerRequestStream = true;
             sent: JSONRPCMessage[] = [];
             lastRequestSignal: AbortSignal | undefined;
+            endRequestStream: (() => void) | undefined;
             override async send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
                 this.sent.push(message);
                 this.lastRequestSignal = options?.requestSignal;
+                this.endRequestStream = options?.onRequestStreamEnd;
             }
         }
 
@@ -985,6 +987,38 @@ describe('protocol tests', () => {
 
             expect(tx.lastRequestSignal?.aborted).toBe(true);
             expect(cancelledSent(tx.sent)).toHaveLength(0);
+        });
+
+        describe.each(['2025-11-25', '2026-07-28'])('request stream end on %s', version => {
+            test('rejects the pending request with ConnectionClosed and sends nothing else', async () => {
+                const tx = new PerRequestStreamTransport();
+                const proto = createTestProtocol();
+                await proto.connect(tx);
+                setNegotiatedProtocolVersion(proto, version);
+
+                const pending = testRequest(proto, { method: 'example', params: {} }, z.object({}));
+                tx.endRequestStream!();
+
+                await expect(pending).rejects.toMatchObject({ code: SdkErrorCode.ConnectionClosed });
+                expect(tx.sent).toHaveLength(1);
+            });
+
+            test('leaves a request that was already answered alone', async () => {
+                const tx = new PerRequestStreamTransport();
+                const proto = createTestProtocol();
+                const onerror = vi.fn();
+                proto.onerror = onerror;
+                await proto.connect(tx);
+                setNegotiatedProtocolVersion(proto, version);
+
+                const pending = testRequest(proto, { method: 'example', params: {} }, z.object({ ok: z.boolean() }));
+                const { id } = tx.sent[0] as JSONRPCRequest;
+                tx.onmessage!({ jsonrpc: '2.0', id, result: { ok: true, resultType: 'complete' } });
+                tx.endRequestStream!();
+
+                await expect(pending).resolves.toMatchObject({ ok: true });
+                expect(onerror).not.toHaveBeenCalled();
+            });
         });
 
         // "A client MUST NOT attempt to cancel its `initialize` request." The

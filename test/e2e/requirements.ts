@@ -2177,6 +2177,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'This exercises the StreamableHTTP client transport directly; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
+    'client-transport:http:request-stream-end-rejects': {
+        source: 'sdk',
+        behavior:
+            'A request whose POST-initiated SSE stream ends or errors without a response and cannot be resumed rejects with CONNECTION_CLOSED instead of waiting for the timeout.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the StreamableHTTP client transport directly; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
+    },
     'client-transport:http:reconnect-retry-value': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#sending-messages-to-the-server',
         behavior: 'Reconnection delay uses the SSE retry: value if sent; otherwise exponential backoff up to maxRetries.',

@@ -1843,6 +1843,23 @@ describe('StreamableHTTPClientTransport', () => {
             expect(onStreamEnd).not.toHaveBeenCalled();
         });
 
+        it('onRequestStreamEnd fires when a request resumed with a saved token hits 405', async () => {
+            transport = new StreamableHTTPClientTransport(new URL('http://localhost:1234/mcp'));
+            const fetchMock = globalThis.fetch as Mock;
+            fetchMock.mockResolvedValueOnce({ ok: false, status: 405, headers: new Headers(), text: async () => '' });
+
+            const onStreamEnd = vi.fn();
+            await transport.start();
+            await transport.send(
+                { jsonrpc: '2.0', method: 'tools/call', id: 'resumed-1', params: {} },
+                { resumptionToken: 'ev-1', onRequestStreamEnd: onStreamEnd }
+            );
+            await vi.advanceTimersByTimeAsync(5);
+
+            expect(fetchMock.mock.calls[0]![1].method).toBe('GET');
+            expect(onStreamEnd).toHaveBeenCalledTimes(1);
+        });
+
         it('onRequestStreamEnd fires when a primed POST→GET resume hits 405 (non-resumable terminal)', async () => {
             // R1 regression: against a server that stamps SSE event ids on the
             // listen POST stream but returns 405 on the GET resume,
