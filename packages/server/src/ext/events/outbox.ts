@@ -32,6 +32,8 @@ export interface Outbox {
     pages: number;
     // The events already taken from a page too large to take whole.
     taken?: string[];
+    // The events left on that page, when its truncation was already counted.
+    rest?: string[];
     // Events may be waiting after `position`.
     more?: boolean;
     // The last page was skipped whole and told of, so the next continues the same gap.
@@ -93,8 +95,11 @@ export function admit(outbox: Outbox, kind: RegisteredEvent['kind'], batch: Batc
     if (batch.events.length > 0 || batch.position !== outbox.position) outbox.pages += 1;
     const earlier = new Set(outbox.taken);
     const taken = [...earlier];
+    const ids = batch.events.map(event => event.eventId);
     let bytes = byteLength(JSON.stringify(outbox.messages));
-    let lost = batch.truncated && outbox.skipping !== true;
+    // A page read again that still has every event left on it has lost nothing new.
+    const resumed = outbox.rest?.every(id => ids.includes(id)) === true;
+    let lost = batch.truncated && outbox.skipping !== true && !resumed;
     // The log skips a whole gap in one page, so its next truncated page is a new loss.
     outbox.skipping = kind === 'check' && batch.truncated && more && batch.events.length === 0;
     let partial = false;
@@ -120,6 +125,7 @@ export function admit(outbox: Outbox, kind: RegisteredEvent['kind'], batch: Batc
     }
     outbox.position = partial ? before : batch.position;
     outbox.taken = partial && before === batch.cursor ? taken : undefined;
+    outbox.rest = outbox.taken !== undefined && batch.truncated ? ids.filter(id => !taken.includes(id)) : undefined;
     outbox.more = partial || more;
     if (lost) markLost(outbox);
 }

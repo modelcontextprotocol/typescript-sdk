@@ -19,18 +19,20 @@ import {
 // A subscribe waits this often, this long each time, for another request's work on the same subscription or URL.
 export const WAITS = 40;
 export const WAIT_MS = 200;
+// A record keeps this many marks, dropping the least recently used.
+const MAX_MARKS = 1000;
 
 export type Post = (webhookId: string, body: string) => Promise<WebhookSendOutcome>;
 type Bucket = Array<[subject: string, until: number]>;
 
-// Changes the unexpired marks of `subject`; subjects share 256 records that each write prunes, so none needs cleaning up.
+// Changes the unexpired marks of `subject`; subjects of one kind share 256 records that each write prunes, so none needs cleaning up.
 async function marks<R>(storage: EventsStorage, subject: string[], change: (held: number[]) => [number[], R]): Promise<R> {
     const hash = await sha256(JSON.stringify(subject));
-    return update<Bucket, R>(storage, `verification/${hash.slice(0, 2)}`, (bucket = []) => {
+    return update<Bucket, R>(storage, `verification/${subject[0]}/${hash.slice(0, 2)}`, (bucket = []) => {
         const live = bucket.filter(([, until]) => until > Date.now());
         const [held, result] = change(live.filter(([key]) => key === hash).map(([, until]) => until));
         const next: Bucket = [...live.filter(([key]) => key !== hash), ...held.map((until): Bucket[number] => [hash, until])];
-        return [next.length === 0 ? undefined : next, result];
+        return [next.length === 0 ? undefined : next.slice(-MAX_MARKS), result];
     });
 }
 

@@ -182,6 +182,7 @@ With no queue, pass `schedule: () => {}` and call `deliver()` yourself. In a lon
 
 - `storage` replaces `emitBuffer`, `webhookStore`, `webhookRetryQueue` and `replay: false`. The next two sections describe a server without it.
 - Give every instance the same options and event types. One without the webhook options or the type sends nothing new for it and skips its `onUnsubscribe`; without the options its `terminate` does not reach webhooks either.
+- `emit()` can reject after it has stored the event. Pass your own `eventId` if you retry it, or subscribers may get the event twice under different ids.
 - A `check` type needs cursors for webhook delivery: if it returns `cursor: null` the subscribe is refused, so set `delivery: { webhook: false }` on it. A job gives up on a `check` after 60 seconds.
 - Webhook delivery is at least once: a POST whose instance died is due again 65 seconds after it started, under the same `webhook-id`, and counts as a failed attempt. Delivery is never suspended, but later events wait while 100 of a subscription's events, or 384 KiB of them, are unsettled.
 - A job for an event type reads, and may write, each of its webhook subscriptions. The job of an `emit()` is split through `schedule` into jobs of 16 subscriptions; `deliver()` and `deliver({ name })` serve them all in one call, at most 64 at once.

@@ -249,8 +249,9 @@ export interface EmitOnlyEventHandle<P> extends EventHandle {
      * shaped per subscription by `transform`. Route an event meant for one subscriber with `match`, on
      * `ctx.principal`: any caller can pass any arguments.
      *
-     * With `storage` it rejects when the storage or `schedule` does. Call it again: an event whose `eventId`,
-     * `data` and `_meta` the log already holds is not added twice.
+     * With `storage` it rejects when the storage or `schedule` does, possibly after storing the event. Calling it
+     * again is safe only with your own `eventId`: an event whose `eventId`, `data` and `_meta` the log already
+     * holds is not added twice.
      */
     emit(input: EventInput<P>): Promise<void>;
 }

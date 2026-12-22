@@ -289,13 +289,16 @@ export class StoredWebhooks implements SubscriptionSource {
             const start =
                 head ??
                 (await (entry.kind === 'check'
-                    ? startCheck(entry, ctx, args, from, ctx.maxAgeMs, report)
+                    ? startCheck(entry, ctx, args, from, maxAgeSince(starting.floor), report)
                     : this.#read(entry, contextOf(starting, signal), args, from)));
             if (start.position === null) {
                 report(noCursor(entry));
                 throw notOffered(`Event type ${entry.name} does not offer webhook delivery`, 'webhook');
             }
             const gapCursor = start.truncated ? await sha256(JSON.stringify(from)) : undefined;
+            // A cancel up to here undoes the create; a later one leaves it whole.
+            request.throwIfAborted();
+            request.removeEventListener('abort', abort);
             const expiresAt = Date.now() + ttl;
             const started = await this.#change(key, starting, (current, abandoned) => {
                 current.phase = 'live';

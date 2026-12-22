@@ -3,7 +3,7 @@ import * as z from 'zod/v4';
 
 import type { EventOccurrence, EventsJob, EventsOptions } from '../../../src/ext/events/index';
 import { EventsError, EventsExtension, InMemoryEventsStorage, InMemoryWebhookSubscriptionStore } from '../../../src/ext/events/index';
-import { errorOf, resultOf, serve } from './harness';
+import { errorOf, readFrames, resultOf, serve } from './harness';
 
 const SECRET = `whsec_${btoa('a'.repeat(32))}`;
 const payloadSchema = z.object({ to: z.string(), text: z.string() });
@@ -90,13 +90,17 @@ class Host {
         return { events, handle, emit };
     }
 
-    rpc(method: string, params: object = {}, who = 'alice') {
+    rpc(method: string, params: object = {}, who = 'alice', signal?: AbortSignal) {
         const delivery = method === 'poll' ? {} : { delivery: { mode: 'webhook', url: `https://hooks.example/${who}`, secret: SECRET } };
-        return serve(this.instance().events, { authInfo: { token: 't', clientId: who, scopes: [] } }).rpc(`events/${method}`, {
-            name: 'mail',
-            ...delivery,
-            ...params
-        });
+        return serve(this.instance().events, { authInfo: { token: 't', clientId: who, scopes: [] } }).rpc(
+            `events/${method}`,
+            {
+                name: 'mail',
+                ...delivery,
+                ...params
+            },
+            { signal }
+        );
     }
 
     async subscribe(params?: object, who?: string) {
@@ -661,6 +665,73 @@ describe('storage', () => {
         for (const who of range(10)) await host.subscribe({}, who);
         advance(10_000);
         expect(errorOf(await host.rpc('subscribe')).data).toMatchObject({ retryAfterMs: 50_000 });
+    });
+
+    it('bounds the verification records, keeping the newest marks', async () => {
+        await host.subscribe();
+        await host.rpc('unsubscribe');
+        const keys = await host.storage.keys('verification/');
+        const value = JSON.stringify(range(1000).map(subject => [subject, Date.now() + 60_000]));
+        for (const key of keys) await host.storage.swap(key, (await host.storage.get(key))!.version, { value, version: 'full' });
+        await host.subscribe();
+        await host.subscribe({ arguments: { n: 1 } });
+        expect(host.challenges).toBe(2);
+        for (const key of keys) expect(JSON.parse((await host.storage.get(key))!.value).length).toBeLessThanOrEqual(1000);
+    });
+
+    it('tells a push stream of each loss while it catches up', async () => {
+        const { cursor } = await host.poll(null);
+        await host.produce(range(250));
+        // Retention drops the next entry before each page is read.
+        const read = host.storage.read.bind(host.storage);
+        host.storage.read = (log, after, limit) => read(log, after + 1, limit);
+        const served = serve(host.instance().events, { authInfo: { token: 't', clientId: 'alice', scopes: [] } });
+        const response = await served.post({ jsonrpc: '2.0', id: 1, method: 'events/stream', params: { name: 'mail', cursor } });
+        let gaps = 0;
+        for await (const frame of readFrames(response)) {
+            const { params } = frame as { params?: { truncated?: boolean; eventId?: string } };
+            if (params?.truncated) gaps += 1;
+            if (params?.eventId === 'e250') break;
+        }
+        expect(gaps).toBe(3);
+    });
+
+    it.each([
+        ['no second gap when it is unchanged', undefined, 0],
+        ['a gap when it lost more meanwhile', 'e4', 1]
+    ])('reads a truncated page too large to store again, with %s', async (_what, dropped, gaps) => {
+        host = new Host('check');
+        await host.produce(range(6), 'x'.repeat(200_000));
+        host.onCheck.mockReturnValueOnce({ truncated: true });
+        expect(await host.subscribe({ cursor: '0' })).toMatchObject({ truncated: true });
+        host.onCheck.mockImplementation(() =>
+            host.sent.includes('e6') ? undefined : { truncated: true, events: host.rows.filter(row => row.eventId !== dropped) }
+        );
+        await host.deliver();
+        expect(host.sent).toContain('e6');
+        expect(host.sent.filter(sent => sent === 'gap')).toHaveLength(gaps);
+    });
+
+    it('undoes a subscribe cancelled during onSubscribe, so a retry starts it afresh', async () => {
+        const controller = new AbortController();
+        host.onSubscribe.mockImplementationOnce(async ({ signal }) => {
+            controller.abort();
+            await vi.waitFor(() => expect(signal.aborted).toBe(true));
+        });
+        await host.rpc('subscribe', {}, 'alice', controller.signal).catch(() => {});
+        await host.subscribe();
+        expect(host.onUnsubscribe).toHaveBeenCalledTimes(1);
+        expect(host.onSubscribe.mock.calls.map(([ctx]) => ctx.signal.aborted)).toEqual([true, false]);
+    });
+
+    it('measures maxAgeMs from the request when the subscribe is slow', async () => {
+        host = new Host('check');
+        await host.produce(['e1']);
+        Object.assign(host.rows[0]!, { timestamp: new Date(Date.now() - 5000).toISOString() });
+        host.onSubscribe.mockImplementation(() => void advance(10_000));
+        expect(await host.subscribe({ cursor: '0', maxAgeMs: 10_000 })).toMatchObject({ truncated: false });
+        await host.deliver();
+        expect(host.sent).toEqual(['e1']);
     });
 
     it('refuses options that storage replaces or needs', async () => {

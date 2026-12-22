@@ -283,7 +283,7 @@ export class StreamSet implements SubscriptionSource {
         );
         const more = checked !== undefined && pagesOn(checked, from);
         // The start's `active` told of its truncation, so the pages that continue the run do not again.
-        stream.skipping = checked?.truncated === true && more;
+        stream.skipping = entry.kind === 'check' && checked?.truncated === true && more;
         this.#scheduleCheck(stream, more);
         await stream.done;
         return result;
@@ -415,7 +415,8 @@ export class StreamSet implements SubscriptionSource {
             // One `active { truncated: true }` per run of truncated pages (a stale cursor's catch-up under `maxAgeMs`, say).
             this.#send(stream, batch, batch.truncated && !stream.skipping);
             more = pagesOn(batch, from);
-            stream.skipping = batch.truncated && more;
+            // The log skips a whole gap in one page, so its next truncated page is a new loss.
+            stream.skipping = stream.entry.kind === 'check' && batch.truncated && more;
         } catch (error) {
             if (!stream.live) return;
             if (error instanceof EventsError && TERMINAL_KINDS.has(error.kind)) {
