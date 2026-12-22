@@ -362,7 +362,7 @@ export class StreamableHTTPClientTransport implements Transport {
     private _maxStepUpRetries: number;
     private _serverRetryMs?: number; // Server-provided retry delay from SSE retry field
     private readonly _reconnectionScheduler?: ReconnectionScheduler;
-    private _cancelReconnection?: () => void;
+    private readonly _pendingReconnections = new Set<() => void>();
 
     onclose?: () => void;
     onerror?: (error: Error) => void;
@@ -738,8 +738,13 @@ export class StreamableHTTPClientTransport implements Transport {
         // Calculate next delay based on current attempt count
         const delay = this._getNextReconnectionDelay(attemptCount);
 
+        let cancel: (() => void) | void;
+        const cancelPending = (): void => {
+            if (typeof cancel === 'function') cancel();
+        };
+
         const reconnect = (): void => {
-            this._cancelReconnection = undefined;
+            this._pendingReconnections.delete(cancelPending);
             // Honour BOTH the transport-wide abort and the per-request abort
             // (a listen subscription closed during the backoff delay): do not
             // resurrect a stream the caller already tore down.
@@ -758,12 +763,12 @@ export class StreamableHTTPClientTransport implements Transport {
         };
 
         if (this._reconnectionScheduler) {
-            const cancel = this._reconnectionScheduler(reconnect, delay, attemptCount);
-            this._cancelReconnection = typeof cancel === 'function' ? cancel : undefined;
+            cancel = this._reconnectionScheduler(reconnect, delay, attemptCount);
         } else {
             const handle = setTimeout(reconnect, delay);
-            this._cancelReconnection = () => clearTimeout(handle);
+            cancel = () => clearTimeout(handle);
         }
+        this._pendingReconnections.add(cancelPending);
     }
 
     private _handleSseStream(stream: ReadableStream<Uint8Array> | null, options: StartSSEOptions, isReconnectable: boolean): void {
@@ -974,9 +979,9 @@ export class StreamableHTTPClientTransport implements Transport {
 
     async close(): Promise<void> {
         try {
-            this._cancelReconnection?.();
+            for (const cancel of this._pendingReconnections) cancel();
         } finally {
-            this._cancelReconnection = undefined;
+            this._pendingReconnections.clear();
             this._abortController?.abort();
             this.onclose?.();
         }

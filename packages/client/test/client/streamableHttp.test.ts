@@ -2660,7 +2660,7 @@ describe('StreamableHTTPClientTransport', () => {
             );
 
             // Verify no reconnection was scheduled
-            expect(transport['_cancelReconnection']).toBeUndefined();
+            expect(transport['_pendingReconnections'].size).toBe(0);
         });
 
         it('should schedule reconnection when maxRetries is greater than 0', async () => {
@@ -2682,10 +2682,10 @@ describe('StreamableHTTPClientTransport', () => {
 
             // ASSERT - should schedule a reconnection, not report error yet
             expect(errorSpy).not.toHaveBeenCalled();
-            expect(transport['_cancelReconnection']).toBeDefined();
+            expect(transport['_pendingReconnections'].size).toBe(1);
 
             // Clean up the pending reconnection to avoid test pollution
-            transport['_cancelReconnection']?.();
+            for (const cancel of transport['_pendingReconnections']) cancel();
         });
     });
 
@@ -2833,6 +2833,22 @@ describe('StreamableHTTPClientTransport', () => {
 
             await transport.close();
             expect(cancel).toHaveBeenCalledTimes(1);
+        });
+
+        it('cancels every pending reconnection on close()', async () => {
+            const cancels = [vi.fn(), vi.fn()];
+            const scheduler = vi.fn<ReconnectionScheduler>().mockReturnValueOnce(cancels[0]).mockReturnValueOnce(cancels[1]);
+            transport = new StreamableHTTPClientTransport(new URL('http://localhost:1234/mcp'), {
+                reconnectionOptions,
+                reconnectionScheduler: scheduler
+            });
+
+            triggerReconnection(transport);
+            triggerReconnection(transport);
+            await transport.close();
+
+            expect(cancels[0]).toHaveBeenCalledTimes(1);
+            expect(cancels[1]).toHaveBeenCalledTimes(1);
         });
 
         it('tolerates schedulers that return void (no cancel function)', async () => {
