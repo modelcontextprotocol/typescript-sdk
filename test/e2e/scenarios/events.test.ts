@@ -26,6 +26,7 @@ import type { EventsOptions, WebhookRedelivery, WebhookSender } from '@modelcont
 import {
     EventsError as ServerEventsError,
     EventsExtension,
+    InMemoryEventsStorage,
     InMemoryWebhookSubscriptionStore
 } from '@modelcontextprotocol/server/ext/events';
 import { expect, vi } from 'vitest';
@@ -1405,6 +1406,22 @@ verifies('typescript:events:store:restart', async ({ transport }: TestArgs) => {
         } finally {
             vi.useRealTimers();
         }
+    }
+});
+
+verifies('typescript:events:storage:any-instance', async ({ transport }: TestArgs) => {
+    const { client, clientEvents } = eventsClient({ ...FAST, webhook: { url: HOOK_URL } });
+    const sender = senderTo(clientEvents.createWebhookHandler(), []);
+    const storage = new InMemoryEventsStorage();
+    const instance = () => noteEvents(webhookOptions(sender, { storage, schedule: () => {}, checkIntervalMs: 20, defaultNextPollMs: 20 }));
+    await using _ = await wire(transport, serving(instance().events), client, EVENTS_WIRE);
+
+    for (const delivery of ['poll', 'push', 'webhook'] as const) {
+        const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery });
+        await instance().note.emit({ data: { text: delivery } });
+        await instance().events.deliver();
+        expect(await take(subscription)).toEqual([{ text: delivery }]);
+        await subscription.cancel();
     }
 });
 
