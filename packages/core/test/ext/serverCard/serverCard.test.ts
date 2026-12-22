@@ -103,4 +103,13 @@ describe('ServerCardRemoteSchema url template pattern', () => {
     it('rejects unknown transport types', () => {
         expect(ServerCardRemoteSchema.safeParse({ type: 'websocket', url: 'https://example.com/mcp' }).success).toBe(false);
     });
+
+    it('accepts extensionsInfo object values and rejects non-object ones', () => {
+        const remote = { type: 'streamable-http', url: 'https://example.com/mcp' };
+        const extensionsInfo = { 'io.modelcontextprotocol/events': { keys: ['k1'] } };
+        expect(ServerCardRemoteSchema.parse({ ...remote, extensionsInfo }).extensionsInfo).toEqual(extensionsInfo);
+        expect(ServerCardRemoteSchema.safeParse({ ...remote, extensionsInfo: { 'io.modelcontextprotocol/events': 'k1' } }).success).toBe(
+            false
+        );
+    });
 });

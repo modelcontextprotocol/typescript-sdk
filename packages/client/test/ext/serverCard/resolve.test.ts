@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ServerCardRemote } from '../../../src/ext/serverCard/index';
-import { requiredRemoteInputs, resolveRemote, ServerCardError } from '../../../src/ext/serverCard/index';
+import { requiredRemoteInputs, resolveRemote, ServerCardError, trustedExtensionsInfo } from '../../../src/ext/serverCard/index';
 
 // The spec repo's templated-remote example shape: templated url, Authorization
 // header with a nested secret token variable, tenant variable with a default.
@@ -149,5 +149,17 @@ describe('resolveRemote', () => {
             variables: { base: { value: 'ftp://example.com' } }
         };
         expect(thrown(() => resolveRemote(remote)).code).toBe('invalid-input');
+    });
+});
+
+describe('trustedExtensionsInfo', () => {
+    const extensionsInfo = { 'io.modelcontextprotocol/events': { keys: ['k1'] } };
+    const remote: ServerCardRemote = { ...templatedRemote, extensionsInfo };
+
+    it('returns extensionsInfo only when the resolved remote is on the trusted origin', () => {
+        const { url } = resolveRemote(remote, { tenant: 'acme', token: 't' });
+        expect(trustedExtensionsInfo(remote, url, 'https://acme.example.com')).toEqual(extensionsInfo);
+        expect(trustedExtensionsInfo(remote, url, 'https://other.example.com')).toBeUndefined();
+        expect(trustedExtensionsInfo(remote, url, undefined)).toBeUndefined();
     });
 });

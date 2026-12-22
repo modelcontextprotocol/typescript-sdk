@@ -38,7 +38,19 @@ export interface FetchServerCardOptions extends DiscoveryFetchOptions {
  * @experimental
  */
 export type ServerCardFetchResult =
-    | { notModified: false; card: ServerCard; url: string; etag?: string; cacheControl?: string }
+    | {
+          notModified: false;
+          card: ServerCard;
+          url: string;
+          /**
+           * Origin of `url` when the card came over HTTPS with no redirect to
+           * another origin; otherwise undefined. Pass to
+           * `trustedExtensionsInfo`.
+           */
+          trustedOrigin?: string;
+          etag?: string;
+          cacheControl?: string;
+      }
     | { notModified: true; etag?: string; cacheControl?: string };
 
 /**
@@ -52,7 +64,8 @@ export type ServerCardFetchResult =
  * still fails. A 304 returns `{ notModified: true }`.
  *
  * Card contents are advisory and unverified. Never use them for security or
- * access-control decisions. The URL guards are hostname-level; inject a
+ * access-control decisions, except a remote's `extensionsInfo` through
+ * `trustedExtensionsInfo`. The URL guards are hostname-level; inject a
  * DNS-pinning `fetch` to defend against DNS rebinding.
  *
  * @throws ServerCardError on guard rejection, HTTP error, oversized body,
@@ -61,16 +74,18 @@ export type ServerCardFetchResult =
  * @experimental
  */
 export async function fetchServerCard(url: string | URL, options: FetchServerCardOptions = {}): Promise<ServerCardFetchResult> {
-    const { response, url: finalUrl } = await guardedFetch(toUrl(url), SERVER_CARD_MEDIA_TYPE, options, options.etag);
+    const { response, url: finalUrl, sameOrigin } = await guardedFetch(toUrl(url), SERVER_CARD_MEDIA_TYPE, options, options.etag);
     const preamble = handleCommonStatuses(response, finalUrl);
     if (preamble !== undefined) {
         return preamble;
     }
     const json = await readJsonDocument(response, finalUrl, SERVER_CARD_MEDIA_TYPE, options, 'invalid-server-card');
+    const final = new URL(finalUrl);
     return {
         notModified: false,
         card: parseCardDocument(json, finalUrl),
         url: finalUrl,
+        ...(sameOrigin && final.protocol === 'https:' ? { trustedOrigin: final.origin } : {}),
         ...cacheFields(response)
     };
 }

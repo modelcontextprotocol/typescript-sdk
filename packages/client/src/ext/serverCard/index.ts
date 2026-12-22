@@ -18,7 +18,7 @@ export type { DiscoveryFetchOptions } from './guard';
 export type { ServerCardMismatch } from './reconcile';
 export { reconcileServerCard } from './reconcile';
 export type { RemoteInputRequirement, ResolvedRemote } from './resolve';
-export { requiredRemoteInputs, resolveRemote } from './resolve';
+export { requiredRemoteInputs, resolveRemote, trustedExtensionsInfo } from './resolve';
 
 // Re-exported so client authors import everything from one module. Types and
 // constants only; the Zod schemas stay on the core subpath.

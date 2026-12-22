@@ -109,6 +109,8 @@ The card above reconciles cleanly:
 
 A missing required input throws a `ServerCardError` with code `missing-input` carrying every unmet input, so one prompt round trip collects them all.
 
+A remote's `extensionsInfo` (for example webhook verification keys) is the one part of a card you may use for a security decision, and only when the card came over HTTPS from that remote's origin without a cross-origin redirect. `trustedExtensionsInfo(remote, url, hit.trustedOrigin)` returns it in that case and `undefined` otherwise, including for inline catalog entries.
+
 ## Revalidate with the ETag
 
 Fetch results return `etag` and `cacheControl` verbatim; you own the cache. Send the stored validator back and an unchanged document costs a 304.
@@ -135,4 +137,4 @@ Cache per domain, including misses, and honor `Cache-Control` instead of polling
 - `mcpServerCardRouter` serves both routes from Express, in front of an exact `/mcp` mount.
 - `discoverServerCards` turns a domain into validated cards plus listing-chain provenance; a missing catalog is `[]`, not an error.
 - `resolveRemote` and `requiredRemoteInputs` turn a card remote into a connectable URL and headers; `reconcileServerCard` diffs card claims against runtime, and runtime wins.
-- Cards are advisory. De-duplicate on remote URLs, keep approval per server, and cache with the returned ETags.
+- Cards are advisory; read `extensionsInfo` only through `trustedExtensionsInfo`. De-duplicate on remote URLs, keep approval per server, and cache with the returned ETags.

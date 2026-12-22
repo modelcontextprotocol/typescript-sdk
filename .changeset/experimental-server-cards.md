@@ -17,7 +17,8 @@ matching). `@modelcontextprotocol/client` gains hardened `fetchServerCard`,
 private-address and single-label host guards, size and redirect caps,
 credential-free requests, caller-owned ETag caching, listing-chain
 provenance), plus `requiredRemoteInputs`, `resolveRemote`,
-`reconcileServerCard`, and `ServerCardError`. `@modelcontextprotocol/express`
+`reconcileServerCard`, `trustedExtensionsInfo` (same-origin HTTPS gate for a
+remote's `extensionsInfo`), and `ServerCardError`. `@modelcontextprotocol/express`
 gains a thin `mcpServerCardRouter` adapter over the neutral responders.
 Nothing lands on any package root; like the other `ext/*` subpaths these are
 experimental and may change or be removed in any release.

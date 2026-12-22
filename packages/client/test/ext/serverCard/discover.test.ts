@@ -47,7 +47,8 @@ describe('discoverServerCards', () => {
             catalogUrl,
             listingDomain: 'example.com',
             cardUrl,
-            hostingDomain: 'mcp-host.example.net'
+            hostingDomain: 'mcp-host.example.net',
+            trustedOrigin: 'https://mcp-host.example.net'
         });
     });
 
@@ -59,6 +60,7 @@ describe('discoverServerCards', () => {
         expect(hits[0]!.card).toEqual(card);
         expect(hits[0]!.cardUrl).toBeUndefined();
         expect(hits[0]!.hostingDomain).toBeUndefined();
+        expect(hits[0]!.trustedOrigin).toBeUndefined();
         expect(fetch.calls).toHaveLength(1);
     });
 

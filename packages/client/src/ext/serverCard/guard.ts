@@ -208,18 +208,21 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  * The guarded request pipeline shared by the fetchers: validates the URL,
  * sends a credential-free GET with the given `Accept` (and optional
  * `If-None-Match`), and follows redirects manually so every hop passes the
- * URL guards again. Returns the final response and the final URL.
+ * URL guards again. Returns the final response, the final URL, and whether
+ * every hop stayed on the starting origin.
  */
 export async function guardedFetch(
     url: URL,
     accept: string,
     options: DiscoveryFetchOptions,
     etag?: string
-): Promise<{ response: Response; url: string }> {
+): Promise<{ response: Response; url: string; sameOrigin: boolean }> {
     const fetchFn = options.fetch ?? fetch;
     const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
     let current = url;
+    let sameOrigin = true;
     for (let hop = 0; ; hop++) {
+        sameOrigin &&= current.origin === url.origin;
         assertAllowedUrl(current, options);
         const headers: Record<string, string> = { Accept: accept };
         if (etag !== undefined) {
@@ -235,7 +238,7 @@ export async function guardedFetch(
             headers
         });
         if (!REDIRECT_STATUSES.has(response.status)) {
-            return { response, url: current.href };
+            return { response, url: current.href, sameOrigin };
         }
         const location = response.headers.get('location');
         if (location === null) {

@@ -122,6 +122,25 @@ describe('fetchServerCard', () => {
         await expectCode(fetchServerCard('https://a.example.com/card', { fetch: intoMetadata }), 'blocked-host');
     });
 
+    it('sets trustedOrigin only for HTTPS without a cross-origin redirect', async () => {
+        const hop = (location: string) => new Response(null, { status: 302, headers: { Location: location } });
+        const ok = () => jsonResponse(card, { contentType: SERVER_CARD_MEDIA_TYPE });
+        const direct = await fetchServerCard(cardUrl, { fetch: mockFetch({ [cardUrl]: ok }) });
+        expect(!direct.notModified && direct.trustedOrigin).toBe('https://weather.example.com');
+
+        const sameOriginHop = mockFetch({ 'https://weather.example.com/old': () => hop(cardUrl), [cardUrl]: ok });
+        const moved = await fetchServerCard('https://weather.example.com/old', { fetch: sameOriginHop });
+        expect(!moved.notModified && moved.trustedOrigin).toBe('https://weather.example.com');
+
+        const crossOriginHop = mockFetch({ 'https://a.example.com/card': () => hop(cardUrl), [cardUrl]: ok });
+        const redirected = await fetchServerCard('https://a.example.com/card', { fetch: crossOriginHop });
+        expect(redirected).toMatchObject({ notModified: false, url: cardUrl });
+        expect(!redirected.notModified && redirected.trustedOrigin).toBeUndefined();
+
+        const plain = await fetchServerCard('http://localhost/card', { fetch: mockFetch({ 'http://localhost/card': ok }) });
+        expect(!plain.notModified && plain.trustedOrigin).toBeUndefined();
+    });
+
     it('returns notModified with cache validators on 304', async () => {
         const fetch = mockFetch({
             [cardUrl]: request => {

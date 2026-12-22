@@ -32,7 +32,7 @@ export interface DiscoverServerCardsOptions extends DiscoveryFetchOptions {
  * publisher, and trust manifest are self-asserted and unverified.
  *
  * Cards are advisory. Never use them for security or access-control
- * decisions, never auto-connect, and de-duplicate on `card.remotes[].url`,
+ * decisions (a remote's `extensionsInfo` only via `trustedExtensionsInfo`), never auto-connect, and de-duplicate on `card.remotes[].url`,
  * never on names or catalog identifiers (both spoofable).
  *
  * @experimental
@@ -50,6 +50,8 @@ export interface DiscoveredServerCard {
     cardUrl?: string;
     /** Host of `cardUrl`: where traffic would go. Undefined for inline entries. */
     hostingDomain?: string;
+    /** As on {@link ServerCardFetchResult}. Undefined for inline entries. */
+    trustedOrigin?: string;
 }
 
 /**
@@ -125,7 +127,8 @@ export async function discoverServerCards(
                     catalogUrl: fetched.url,
                     listingDomain,
                     cardUrl: result.url,
-                    hostingDomain: new URL(result.url).host
+                    hostingDomain: new URL(result.url).host,
+                    ...(result.trustedOrigin === undefined ? {} : { trustedOrigin: result.trustedOrigin })
                 });
             }
         } catch (error) {

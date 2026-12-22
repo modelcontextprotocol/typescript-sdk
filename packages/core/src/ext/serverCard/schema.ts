@@ -126,7 +126,14 @@ export const ServerCardRemoteSchema = z.looseObject({
      * Allows clients to select a compatible protocol version before
      * connecting.
      */
-    supportedProtocolVersions: z.array(z.string()).optional()
+    supportedProtocolVersions: z.array(z.string()).optional(),
+    /**
+     * Server-level information about MCP extensions for this remote, keyed by
+     * extension identifier. Not a declaration of extension support. Rely on
+     * it for a security decision only when the card came over HTTPS from this
+     * remote's origin; see `trustedExtensionsInfo` in the client package.
+     */
+    extensionsInfo: z.record(z.string(), z.looseObject({})).optional()
 });
 
 /**
@@ -169,7 +176,8 @@ export const ServerCardRepositorySchema = z.looseObject({
  *
  * Card contents are advisory, never authoritative: clients MUST NOT use them
  * for security or access-control decisions, and SHOULD prefer runtime values
- * on disagreement.
+ * on disagreement. The exception is a remote's `extensionsInfo`, usable only
+ * from a card fetched over HTTPS from that remote's origin.
  *
  * Validation is strict about the spec's constraints: a missing or wrong
  * `$schema` is rejected here. Lenient ingestion (defaulting a missing

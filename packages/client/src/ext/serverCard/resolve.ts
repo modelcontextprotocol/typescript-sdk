@@ -192,3 +192,26 @@ export function resolveRemote(remote: ServerCardRemote, inputs: Record<string, s
         ...(remote.supportedProtocolVersions === undefined ? {} : { supportedProtocolVersions: remote.supportedProtocolVersions })
     };
 }
+
+/**
+ * A remote's `extensionsInfo`, but only when the spec lets a client rely on
+ * it for a security decision (for example webhook verification keys): the
+ * card was fetched over HTTPS from the same origin as the resolved remote
+ * URL, with no redirect to another origin. Otherwise undefined, including
+ * for inline catalog entries.
+ *
+ * `trustedOrigin` comes from `fetchServerCard` or `discoverServerCards`;
+ * `remoteUrl` is the substituted URL from {@link resolveRemote}.
+ *
+ * @experimental
+ */
+export function trustedExtensionsInfo(
+    remote: ServerCardRemote,
+    remoteUrl: string | URL,
+    trustedOrigin: string | undefined
+): ServerCardRemote['extensionsInfo'] {
+    if (trustedOrigin === undefined) {
+        return undefined;
+    }
+    return new URL(remoteUrl).origin === trustedOrigin ? remote.extensionsInfo : undefined;
+}
