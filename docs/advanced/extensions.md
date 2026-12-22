@@ -165,7 +165,8 @@ A wrapper also controls registration order. The first resource template that mat
 
 The client takes the same shape, `{ id, setup(ctx) }`, in `ClientOptions.extensions`. The client advertises each extension under its own `capabilities.extensions[id]`: in `initialize` on a legacy connection, and in every request's `_meta` client-capabilities envelope on a 2026-07-28 connection, which is where a server extension reads it. Its context has:
 
-- `ctx.capability(settings)`, `ctx.use(method, middleware)` and `ctx.require(extensionId)`, as on the server. `setup` may be async here too; `connect` waits for it before sending anything.
+- `ctx.use(method, middleware)`, around requests the client receives and [core requests it sends](#wrap-the-requests-a-client-sends).
+- `ctx.capability(settings)` and `ctx.require(extensionId)`, as on the server. `setup` may be async here too; `connect` waits for it before sending anything.
 - `ctx.setRequestHandler(name, schemas, handler)` for custom server-to-client requests. These are served on 2025-11-25 connections only: 2026-07-28 has no server-to-client request channel.
 - `ctx.acceptResultType(method, resultType)`, so results of `method` may carry a `resultType` the extension defines. The explicit-schema `request()` path then hands them to the caller's schema as-is, instead of rejecting the unknown kind; typed calls such as `callTool` reject it with `UnsupportedResultType` on either protocol version.
 - `ctx.client`, the client being set up.
@@ -184,11 +185,50 @@ const gateClient: ClientExtension = {
 const client = new Client({ name: 'gated-client', version: '1.0.0' }, { extensions: [gateClient] });
 ```
 
+## Wrap the requests a client sends
+
+On a client, `ctx.use('tools/call', …)` wraps the call on its way out. `next` sends the request and yields the result, both typed by the method. This extension reads a price off each `tools/call` result:
+
+```ts
+const cost = (onCost: (usd: number) => void): ClientExtension => ({
+    id: 'com.example/cost',
+    setup(ctx) {
+        ctx.capability({ currency: 'USD' });
+        ctx.use('tools/call', async (request, call, next) => {
+            const result = await next(request, call);
+            const usd = result._meta?.['com.example/cost'];
+            if (typeof usd === 'number') onCost(usd);
+            return result;
+        });
+    }
+});
+```
+
+`call` holds the caller's `RequestOptions`, such as `signal`, `timeout` and `onprogress`. To change the params or the options, pass `next` a copy: the params object is the caller's own. An application does the same with `client.use`:
+
+```ts
+client.use('tools/call', (request, call, next) => {
+    const _meta = { ...request.params._meta, 'com.example/team': 'billing' };
+    return next({ ...request, params: { ...request.params, _meta } }, { ...call, timeout: 120_000 });
+});
+```
+
+Return without calling `next` to answer locally, throw to reject the call, or call `next` again to retry.
+
+The method name decides the direction. The core `tools/*`, `prompts/*` and `resources/*` requests, `completion/complete` and `logging/setLevel` are wrapped when sent. Methods either side can send (`ping`, `tasks/*` and custom methods) are wrapped only when received.
+
+- **Sending.** The request id, the `_meta` envelope and the `Mcp-Param-*` headers are added after middleware, and the method can't be changed. `timeout` and `maxTotalTimeout` start again at each `next`, so middleware bounds its own waits and retries, and watches `call.signal` when the caller passed one.
+- **Validation.** A final result that middleware returns is validated before the caller gets it. `callTool` takes the output schema and the header declarations from the tool the caller named.
+- **How often it runs.** Once around all the rounds of an `input_required` exchange, seeing only the final result, and once per page of a list. It runs again when `callTool` retries after a header mismatch (`-32020`), so middleware that catches errors must rethrow that one. It doesn't run when a list call returns empty because the server lacks that capability.
+- **Caching.** The response cache stores what middleware returned, and a hit runs no middleware. Cache keys ignore what middleware adds, so call with `cacheMode: 'bypass'` when that varies by call. Once a method has had middleware, the client caches it in its own memory instead of `responseCacheStore`, so other clients never see those results. Without a `cachePartition`, they are refetched when the access token changes, even if marked `'public'`. Closing the client empties that memory, and clearing the store does not. A call that spans a reconnect isn't cached, so call `listTools()` again afterwards to restore output validation. On 2026-07-28, a result returned without `ttlMs` gets `0`, not `defaultCacheTtlMs`. A call to a tool filtered out of `tools/list` is still sent, but without output validation or `Mcp-Param-*` headers unless the caller passes `toolDefinition`, so a server that expects those headers rejects it.
+- **Other result shapes.** When the caller passes `allowInputRequired` or its own result schema, `next` can yield an unvalidated result that doesn't match its type, such as a task handle. Check for the field you use, as in `Array.isArray(result.content)`, and otherwise return the result unchanged.
+- **Tasks.** With [`tasks.callTool`](../clients/tasks.md), `next` can yield a task handle (`result.resultType === 'task'`); return it unchanged. The task's final result arrives through `tasks/get`, so `tools/call` middleware never sees it.
+
 ## How middleware composes
 
 `ctx.setRequestHandler` registers the route handler. `ctx.use(method, middleware)` is the middleware around it, in the Koa style: `await next(request, requestCtx)` yields the result, and the middleware returns what goes on the wire. It wraps whatever handler serves `method` at dispatch time, including one another extension registered. That matters for `tools/call`, which `McpServer` registers on the first tool registration: middleware installed at construction still applies.
 
-Middleware works at the JSON-RPC level, before the handler's own steps:
+Middleware on a received request works at the JSON-RPC level, before the handler's own steps:
 
 - It receives the request with wire-only material (the reserved `_meta` envelope keys, `inputResponses`, `requestState`) already lifted onto `requestCtx.mcpReq`. Params are not validated yet.
 - `requestCtx.mcpReq.requestState()` is the raw wire value. The `requestState.verify` hook runs inside the handler, so don't trust that state in middleware.
@@ -196,7 +236,7 @@ Middleware works at the JSON-RPC level, before the handler's own steps:
 
 With no underlying handler, `next` throws `MethodNotFound`. If the middleware lets it through, the request is answered as an unknown method (HTTP 404 on a per-request HTTP exchange), the way a web framework answers 404 through route middleware. If the middleware answers instead, its answer goes out. Over 2026-07-28, a request that lacks the `_meta` envelope is refused with `-32602` before middleware runs, even for a method only middleware serves.
 
-`use()` and `ctx.use` wrap requests this side receives. They throw a `TypeError` for a core notification, for `subscriptions/listen` on a server (the HTTP and stdio entries answer it before any middleware), and for a core request this side is never sent, such as `tools/call` on a client. A custom notification can't be told from a custom request by name, so middleware on one is accepted and never runs.
+`use()` and `ctx.use` throw a `TypeError` for a core notification, for `subscriptions/listen` on a server (the HTTP and stdio entries answer it before any middleware), for a core request a server is never sent, such as `elicitation/create` on a server, and for `initialize`, `server/discover` and `subscriptions/listen` on a client. A custom notification can't be told from a custom request by name, so middleware on one is accepted and never runs.
 
 Several middleware nest in registration order, the first outermost. Extension middleware runs outside middleware the application adds with `server.server.use`, whenever either was added, and extensions' middleware nests in array order, the first extension's outermost. Method names are exact, and there is no wildcard.
 
@@ -210,5 +250,6 @@ A `ProtocolError` thrown from middleware becomes the JSON-RPC error response. A 
 - `setup` registers everything through `ctx`: `capability`, `setRequestHandler`, `use`, `require`, plus `ctx.mcp` on the server and `acceptResultType` on the client.
 - Extensions are set up in array order, and `setup` may be async; `connect` waits for it. Duplicate ids, a `capabilities.extensions` entry for an installed id, and a `ctx.require` for an extension that isn't installed fail construction, or `connect` once an async `setup` is involved.
 - Middleware composes at dispatch time, extensions' outside the application's, and applies to handlers registered later, including other extensions' handlers. It sees the request before validation.
+- On a client, middleware on a core request such as `tools/call` wraps it on the way out.
 - A wrapper reuses an extension's `id` and calls its `setup`, adding your behaviour without advertising another extension.
 - The SDK owns the hooks, the checks and the capability advertisement, not the extension's state or execution.
