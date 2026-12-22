@@ -55,6 +55,13 @@ describe('ServerCardSchema conformance fixtures', () => {
         expect(result.error!.issues.map(issue => issue.path.join('.'))).toContain('$schema');
     });
 
+    it('rejects a non-object extensionsInfo value', () => {
+        const fixture = readFixtures('invalid').find(f => f.name === 'non-object-extension-info.json')!;
+        const result = ServerCardSchema.safeParse(fixture.document);
+        expect(result.success).toBe(false);
+        expect(result.error!.issues.map(issue => issue.path.join('.'))).toContain('remotes.0.extensionsInfo.io.modelcontextprotocol/tasks');
+    });
+
     it('rejects the removed registry server.schema.json URL', () => {
         const fixture = readFixtures('invalid').find(f => f.name === 'wrong-schema-name.json')!;
         const result = ServerCardSchema.safeParse(fixture.document);
