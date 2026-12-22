@@ -16,7 +16,7 @@ import {
     getServerCardUrl,
     serverCardCatalogEntry,
     serverCardResponse
-} from '@modelcontextprotocol/server/experimental/server-card';
+} from '@modelcontextprotocol/server/ext/server-card';
 import { z } from 'zod/v4';
 
 const serverInfo = { name: 'com.example/weather', version: '1.0.0' };

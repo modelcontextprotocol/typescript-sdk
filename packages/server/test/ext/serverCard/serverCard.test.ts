@@ -2,7 +2,7 @@ import type { Implementation } from '@modelcontextprotocol/core-internal';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
 
-import type { AICatalog, ServerCard } from '../../src/experimental/serverCard';
+import type { AICatalog, ServerCard } from '../../../src/ext/serverCard';
 import {
     AI_CATALOG_MEDIA_TYPE,
     aiCatalogResponse,
@@ -13,7 +13,7 @@ import {
     SERVER_CARD_SCHEMA_URL,
     serverCardCatalogEntry,
     serverCardResponse
-} from '../../src/experimental/serverCard';
+} from '../../../src/ext/serverCard';
 
 const mcpUrl = new URL('https://weather.example.com/mcp');
 

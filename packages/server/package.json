@@ -93,14 +93,14 @@
                 "default": "./dist/ext/tasks/index.cjs"
             }
         },
-        "./experimental/server-card": {
+        "./ext/server-card": {
             "import": {
-                "types": "./dist/experimental/serverCard.d.mts",
-                "default": "./dist/experimental/serverCard.mjs"
+                "types": "./dist/ext/serverCard.d.mts",
+                "default": "./dist/ext/serverCard.mjs"
             },
             "require": {
-                "types": "./dist/experimental/serverCard.d.cts",
-                "default": "./dist/experimental/serverCard.cjs"
+                "types": "./dist/ext/serverCard.d.cts",
+                "default": "./dist/ext/serverCard.cjs"
             }
         },
         "./validators/ajv": {
@@ -194,8 +194,8 @@
             "ext/tasks": [
                 "dist/ext/tasks/index.d.mts"
             ],
-            "experimental/server-card": [
-                "dist/experimental/serverCard.d.mts"
+            "ext/server-card": [
+                "dist/ext/serverCard.d.mts"
             ]
         }
     },

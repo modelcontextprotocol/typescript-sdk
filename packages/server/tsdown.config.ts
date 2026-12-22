@@ -15,7 +15,7 @@ export default defineConfig({
         'src/ext/skills/node.ts',
         'src/ext/events/index.ts',
         'src/ext/events/node.ts',
-        'src/experimental/serverCard.ts'
+        'src/ext/serverCard.ts'
     ],
     format: ['esm', 'cjs'],
     fixedExtension: true,
@@ -41,7 +41,7 @@ export default defineConfig({
                 '@modelcontextprotocol/core-internal/ext/events': ['../core-internal/src/ext/events/index.ts'],
                 '@modelcontextprotocol/core-internal/validators/ajv': ['../core-internal/src/validators/ajvProvider.ts'],
                 '@modelcontextprotocol/core-internal/validators/cfWorker': ['../core-internal/src/validators/cfWorkerProvider.ts'],
-                '@modelcontextprotocol/core/experimental/server-card': ['../core/src/experimental/serverCard/index.ts']
+                '@modelcontextprotocol/core/ext/server-card': ['../core/src/ext/serverCard/index.ts']
             }
         }
     },
@@ -55,6 +55,6 @@ export default defineConfig({
         '@modelcontextprotocol/core/ext/skills',
         '@modelcontextprotocol/core/ext/events',
         '@modelcontextprotocol/core/ext/tasks',
-        '@modelcontextprotocol/core/experimental/server-card'
+        '@modelcontextprotocol/core/ext/server-card'
     ]
 });

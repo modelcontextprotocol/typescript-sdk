@@ -5,7 +5,7 @@ import type {
     ServerCard,
     ServerCardRemote,
     ServerCardRepository
-} from '@modelcontextprotocol/core/experimental/server-card';
+} from '@modelcontextprotocol/core/ext/server-card';
 import {
     AI_CATALOG_MEDIA_TYPE,
     AI_CATALOG_WELL_KNOWN_PATH,
@@ -15,7 +15,7 @@ import {
     SERVER_CARD_PATH_SUFFIX,
     SERVER_CARD_SCHEMA_URL,
     ServerCardSchema
-} from '@modelcontextprotocol/core/experimental/server-card';
+} from '@modelcontextprotocol/core/ext/server-card';
 import type { Icon, Implementation } from '@modelcontextprotocol/core-internal';
 
 // Experimental Server Card serving helpers (SEP-2127). Mirrors the
@@ -393,11 +393,11 @@ export type {
     ServerCard,
     ServerCardRemote,
     ServerCardRepository
-} from '@modelcontextprotocol/core/experimental/server-card';
+} from '@modelcontextprotocol/core/ext/server-card';
 export {
     AI_CATALOG_MEDIA_TYPE,
     AI_CATALOG_WELL_KNOWN_PATH,
     SERVER_CARD_MEDIA_TYPE,
     SERVER_CARD_PATH_SUFFIX,
     SERVER_CARD_SCHEMA_URL
-} from '@modelcontextprotocol/core/experimental/server-card';
+} from '@modelcontextprotocol/core/ext/server-card';

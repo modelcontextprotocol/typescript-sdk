@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { AICatalogEntrySchema, AICatalogSchema, SERVER_CARD_MEDIA_TYPE } from '../../src/experimental/serverCard';
+import { AICatalogEntrySchema, AICatalogSchema, SERVER_CARD_MEDIA_TYPE } from '../../../src/ext/serverCard';
 
 const urlEntry = {
     identifier: 'urn:air:example.com:mcp:weather',

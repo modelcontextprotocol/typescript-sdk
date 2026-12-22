@@ -1,7 +1,7 @@
 /**
  * Wire constants for the experimental MCP Server Card extension (SEP-2127).
  *
- * Experimental: this module tracks the `experimental-ext-server-card` spec
+ * Experimental: this module tracks the `ext-server-card` spec
  * repository and may change or be removed in any release.
  */
 

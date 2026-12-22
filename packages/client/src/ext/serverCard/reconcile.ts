@@ -1,4 +1,4 @@
-import type { ServerCard, ServerCardRemote } from '@modelcontextprotocol/core/experimental/server-card';
+import type { ServerCard, ServerCardRemote } from '@modelcontextprotocol/core/ext/server-card';
 import type { Implementation } from '@modelcontextprotocol/core-internal';
 
 /**

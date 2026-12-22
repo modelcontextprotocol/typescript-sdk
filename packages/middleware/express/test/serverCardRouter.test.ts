@@ -4,12 +4,12 @@ import {
     getServerCardUrl,
     SERVER_CARD_MEDIA_TYPE,
     serverCardCatalogEntry
-} from '@modelcontextprotocol/server/experimental/server-card';
+} from '@modelcontextprotocol/server/ext/server-card';
 import express from 'express';
 import supertest from 'supertest';
 import { describe, expect, it } from 'vitest';
 
-import { mcpServerCardRouter } from '../src/experimental/serverCardRouter';
+import { mcpServerCardRouter } from '../src/ext/serverCardRouter';
 
 const mcpUrl = new URL('https://weather.example.com/mcp');
 const card = buildServerCard({

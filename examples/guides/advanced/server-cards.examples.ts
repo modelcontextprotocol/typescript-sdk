@@ -14,7 +14,7 @@
  */
 /* eslint-disable no-console */
 import { check } from '@mcp-examples/shared';
-import { mcpServerCardRouter } from '@modelcontextprotocol/express/experimental/server-card';
+import { mcpServerCardRouter } from '@modelcontextprotocol/express/ext/server-card';
 import express from 'express';
 
 //#region serve_card
@@ -26,7 +26,7 @@ import {
     getServerCardUrl,
     serverCardCatalogEntry,
     serverCardResponse
-} from '@modelcontextprotocol/server/experimental/server-card';
+} from '@modelcontextprotocol/server/ext/server-card';
 
 const serverInfo = { name: 'com.example/weather', version: '1.0.0' };
 const mcpUrl = new URL('https://weather.example.com/mcp');
@@ -56,7 +56,7 @@ async function fetchHandler(request: Request): Promise<Response> {
 
 const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
 const { discoverServerCards, fetchServerCard, requiredRemoteInputs, resolveRemote, reconcileServerCard } = await import(
-    '@modelcontextprotocol/client/experimental/server-card'
+    '@modelcontextprotocol/client/ext/server-card'
 );
 const inProcessFetch = async (url: string | URL, init?: RequestInit): Promise<Response> => fetchHandler(new Request(url, init));
 const discoveryOptions = { fetch: inProcessFetch };
@@ -105,7 +105,7 @@ await handler.close();
 // router in front of an exact /mcp mount.
 export function expressWiring(mcpHandler: (req: unknown, res: unknown) => void) {
     //#region express_router
-    // import { mcpServerCardRouter } from '@modelcontextprotocol/express/experimental/server-card';
+    // import { mcpServerCardRouter } from '@modelcontextprotocol/express/ext/server-card';
     const app = express();
     app.use(mcpServerCardRouter({ card, mcpUrl, catalog: { catalog } }));
     app.all('/mcp', mcpHandler); // the exact mount never sees GET /mcp/server-card; the router does

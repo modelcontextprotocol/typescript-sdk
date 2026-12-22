@@ -5,7 +5,7 @@ shape: how-to
 # Server Cards
 
 ::: warning
-Server Cards are an experimental MCP extension ([SEP-2127](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2127)). The `experimental/server-card` subpaths may change or be removed in any release.
+Server Cards are an experimental MCP extension ([SEP-2127](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2127)). The `ext/server-card` subpaths may change or be removed in any release.
 :::
 
 A **Server Card** is a static JSON document describing a remote MCP server well enough to discover and connect to it before any protocol exchange. Cards are advisory: never use their contents for security or access-control decisions.
@@ -23,7 +23,7 @@ import {
     getServerCardUrl,
     serverCardCatalogEntry,
     serverCardResponse
-} from '@modelcontextprotocol/server/experimental/server-card';
+} from '@modelcontextprotocol/server/ext/server-card';
 
 const serverInfo = { name: 'com.example/weather', version: '1.0.0' };
 const mcpUrl = new URL('https://weather.example.com/mcp');
@@ -56,7 +56,7 @@ Publish the catalog on the domain users associate with your service, which is no
 An exact `app.all('/mcp', ...)` mount never sees `GET /mcp/server-card`. Mount the card router at the application root in front of it.
 
 ```ts source="../../examples/guides/advanced/server-cards.examples.ts#express_router"
-// import { mcpServerCardRouter } from '@modelcontextprotocol/express/experimental/server-card';
+// import { mcpServerCardRouter } from '@modelcontextprotocol/express/ext/server-card';
 const app = express();
 app.use(mcpServerCardRouter({ card, mcpUrl, catalog: { catalog } }));
 app.all('/mcp', mcpHandler); // the exact mount never sees GET /mcp/server-card; the router does

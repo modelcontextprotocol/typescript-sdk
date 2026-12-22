@@ -1,12 +1,12 @@
-import type { AICatalogResponseOptions, ServerCardResponseOptions } from '@modelcontextprotocol/server/experimental/server-card';
-import { aiCatalogResponse, serverCardResponse } from '@modelcontextprotocol/server/experimental/server-card';
+import type { AICatalogResponseOptions, ServerCardResponseOptions } from '@modelcontextprotocol/server/ext/server-card';
+import { aiCatalogResponse, serverCardResponse } from '@modelcontextprotocol/server/ext/server-card';
 import type { Request as ExpressRequest, Response as ExpressResponse, Router } from 'express';
 import express from 'express';
 
 /**
  * Options for {@link mcpServerCardRouter}: the runtime-neutral
  * `ServerCardResponseOptions` from
- * `@modelcontextprotocol/server/experimental/server-card`, plus an optional
+ * `@modelcontextprotocol/server/ext/server-card`, plus an optional
  * `catalog` to also serve the AI Catalog from this app.
  *
  * @experimental
@@ -24,7 +24,7 @@ export interface McpServerCardRouterOptions extends ServerCardResponseOptions {
  * Builds an Express router that serves a Server Card at the reserved
  * `<mcp-path>/server-card` route, and optionally an AI Catalog at its
  * well-known path. Thin adapter over the runtime-neutral responders from
- * `@modelcontextprotocol/server/experimental/server-card`; behavior
+ * `@modelcontextprotocol/server/ext/server-card`; behavior
  * (CORS, Cache-Control, ETag/304, 405, preflight) is identical.
  *
  * Mount at the application root:
@@ -37,7 +37,7 @@ export interface McpServerCardRouterOptions extends ServerCardResponseOptions {
  * An exact `/mcp` mount never sees `GET /mcp/server-card`; this router is
  * what serves it.
  *
- * Experimental: tracks the `experimental-ext-server-card` spec repository and
+ * Experimental: tracks the `ext-server-card` spec repository and
  * may change or be removed in any release.
  *
  * @experimental

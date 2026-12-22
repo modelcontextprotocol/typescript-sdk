@@ -4,7 +4,7 @@ import { IconSchema } from '../../schemas';
 import { SERVER_CARD_SCHEMA_URL } from './constants';
 
 // Hand-written port of the experimental Server Card extension's authoritative
-// schema.ts (SEP-2127, repo experimental-ext-server-card). Field JSDoc is
+// schema.ts (SEP-2127, repo ext-server-card). Field JSDoc is
 // carried over from the extension source. Objects are open (looseObject):
 // unknown fields survive parsing, and vendor data belongs in namespaced
 // `_meta`. Core-spec `Icon` is reused from ../../schemas, never re-modeled.

@@ -7,9 +7,7 @@
             "*": ["./*"],
             "@modelcontextprotocol/server": ["./node_modules/@modelcontextprotocol/server/src/index.ts"],
             "@modelcontextprotocol/server/_shims": ["./node_modules/@modelcontextprotocol/server/src/shimsNode.ts"],
-            "@modelcontextprotocol/server/experimental/server-card": [
-                "./node_modules/@modelcontextprotocol/server/src/experimental/serverCard.ts"
-            ],
+            "@modelcontextprotocol/server/ext/server-card": ["./node_modules/@modelcontextprotocol/server/src/ext/serverCard.ts"],
             "@modelcontextprotocol/core-internal": [
                 "./node_modules/@modelcontextprotocol/server/node_modules/@modelcontextprotocol/core-internal/src/index.ts"
             ],
@@ -25,8 +23,8 @@
             "@modelcontextprotocol/core/ext/tasks": [
                 "./node_modules/@modelcontextprotocol/server/node_modules/@modelcontextprotocol/core/src/ext/tasks/index.ts"
             ],
-            "@modelcontextprotocol/core/experimental/server-card": [
-                "./node_modules/@modelcontextprotocol/server/node_modules/@modelcontextprotocol/core/src/experimental/serverCard/index.ts"
+            "@modelcontextprotocol/core/ext/server-card": [
+                "./node_modules/@modelcontextprotocol/server/node_modules/@modelcontextprotocol/core/src/ext/serverCard/index.ts"
             ],
             "@modelcontextprotocol/core-internal/public": [
                 "./node_modules/@modelcontextprotocol/server/node_modules/@modelcontextprotocol/core-internal/src/exports/public/index.ts"

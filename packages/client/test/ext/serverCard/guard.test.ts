@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { ServerCardError } from '../../src/experimental/serverCard/errors';
-import { assertAllowedUrl } from '../../src/experimental/serverCard/guard';
+import { ServerCardError } from '../../../src/ext/serverCard/errors';
+import { assertAllowedUrl } from '../../../src/ext/serverCard/guard';
 
 function codeOf(fn: () => void): string | undefined {
     try {

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { SERVER_CARD_SCHEMA_URL, ServerCardRemoteSchema, ServerCardSchema } from '../../src/experimental/serverCard';
+import { SERVER_CARD_SCHEMA_URL, ServerCardRemoteSchema, ServerCardSchema } from '../../../src/ext/serverCard';
 
 const fixturesDir = fileURLToPath(new URL('./fixtures/server-card', import.meta.url));
 

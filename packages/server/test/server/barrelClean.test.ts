@@ -206,8 +206,8 @@ describe('@modelcontextprotocol/server experimental server-card subpath', () => 
         await ensureBuilt(pkgDir);
     }, 180_000);
 
-    test('dist/experimental/serverCard.mjs exists, exports the responders, and stays runtime-neutral', () => {
-        const entry = join(distDir, 'experimental/serverCard.mjs');
+    test('dist/ext/serverCard.mjs exists, exports the responders, and stays runtime-neutral', () => {
+        const entry = join(distDir, 'ext/serverCard.mjs');
         const content = readFileSync(entry, 'utf8');
         expect(content).toMatch(/\bserverCardResponse\b/);
         expect(content).toMatch(/\baiCatalogResponse\b/);

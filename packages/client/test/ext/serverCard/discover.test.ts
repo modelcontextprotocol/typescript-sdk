@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AICatalogEntry, ServerCardError } from '../../src/experimental/serverCard/index';
-import { discoverServerCards, SERVER_CARD_MEDIA_TYPE, SERVER_CARD_SCHEMA_URL } from '../../src/experimental/serverCard/index';
+import type { AICatalogEntry, ServerCardError } from '../../../src/ext/serverCard/index';
+import { discoverServerCards, SERVER_CARD_MEDIA_TYPE, SERVER_CARD_SCHEMA_URL } from '../../../src/ext/serverCard/index';
 import { jsonResponse, mockFetch } from './mockFetch';
 
 const catalogUrl = 'https://example.com/.well-known/ai-catalog.json';

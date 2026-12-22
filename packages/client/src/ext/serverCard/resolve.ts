@@ -1,4 +1,4 @@
-import type { ServerCardInput, ServerCardRemote } from '@modelcontextprotocol/core/experimental/server-card';
+import type { ServerCardInput, ServerCardRemote } from '@modelcontextprotocol/core/ext/server-card';
 
 import { ServerCardError } from './errors';
 

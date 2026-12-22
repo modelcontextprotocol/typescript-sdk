@@ -1,12 +1,12 @@
-// @modelcontextprotocol/core/experimental/server-card
+// @modelcontextprotocol/core/ext/server-card
 //
 // Zod schemas, inferred types, and wire constants for the experimental MCP
 // Server Card extension (SEP-2127) and the AI Catalog discovery document it
 // uses. This subpath is the schema source of truth for the sibling SDK
-// packages; the server and client experimental subpaths re-export the types
+// packages; the server and client ext subpaths re-export the types
 // and constants only, keeping their public surfaces Zod-free.
 //
-// Experimental: tracks the `experimental-ext-server-card` spec repository and
+// Experimental: tracks the `ext-server-card` spec repository and
 // may change or be removed in any release. Nothing here is part of the stable
 // core root surface.
 

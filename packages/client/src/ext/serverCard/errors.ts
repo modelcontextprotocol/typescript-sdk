@@ -1,4 +1,4 @@
-import type { ServerCardInput } from '@modelcontextprotocol/core/experimental/server-card';
+import type { ServerCardInput } from '@modelcontextprotocol/core/ext/server-card';
 
 /**
  * Error codes for the Server Card discovery helpers.

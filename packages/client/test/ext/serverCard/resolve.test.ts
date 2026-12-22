@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ServerCardRemote } from '../../src/experimental/serverCard/index';
-import { requiredRemoteInputs, resolveRemote, ServerCardError } from '../../src/experimental/serverCard/index';
+import type { ServerCardRemote } from '../../../src/ext/serverCard/index';
+import { requiredRemoteInputs, resolveRemote, ServerCardError } from '../../../src/ext/serverCard/index';
 
 // The spec repo's templated-remote example shape: templated url, Authorization
 // header with a nested secret token variable, tenant variable with a default.

@@ -167,8 +167,8 @@ describe('@modelcontextprotocol/client experimental server-card subpath', () => 
         await ensureBuilt(pkgDir);
     }, 180_000);
 
-    test('dist/experimental/serverCard/index.mjs exists, exports the helpers, and stays runtime-neutral', () => {
-        const entry = join(distDir, 'experimental/serverCard/index.mjs');
+    test('dist/ext/serverCard/index.mjs exists, exports the helpers, and stays runtime-neutral', () => {
+        const entry = join(distDir, 'ext/serverCard/index.mjs');
         const content = readFileSync(entry, 'utf8');
         expect(content).toMatch(/\bdiscoverServerCards\b/);
         expect(content).toMatch(/\bfetchServerCard\b/);

@@ -1,5 +1,5 @@
-import type { AICatalogEntry, ServerCard } from '@modelcontextprotocol/core/experimental/server-card';
-import { SERVER_CARD_MEDIA_TYPE } from '@modelcontextprotocol/core/experimental/server-card';
+import type { AICatalogEntry, ServerCard } from '@modelcontextprotocol/core/ext/server-card';
+import { SERVER_CARD_MEDIA_TYPE } from '@modelcontextprotocol/core/ext/server-card';
 
 import { ServerCardError } from './errors';
 import { DEFAULT_MAX_CATALOG_ENTRIES, fetchAICatalog, fetchServerCard, getAICatalogUrl, parseCardDocument } from './fetch';

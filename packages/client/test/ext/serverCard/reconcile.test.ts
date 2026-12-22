@@ -1,8 +1,8 @@
 import type { Implementation } from '@modelcontextprotocol/core-internal';
 import { describe, expect, it } from 'vitest';
 
-import type { ServerCard, ServerCardRemote } from '../../src/experimental/serverCard/index';
-import { reconcileServerCard, SERVER_CARD_SCHEMA_URL } from '../../src/experimental/serverCard/index';
+import type { ServerCard, ServerCardRemote } from '../../../src/ext/serverCard/index';
+import { reconcileServerCard, SERVER_CARD_SCHEMA_URL } from '../../../src/ext/serverCard/index';
 
 const card: ServerCard = {
     $schema: SERVER_CARD_SCHEMA_URL,

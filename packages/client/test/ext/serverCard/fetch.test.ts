@@ -7,7 +7,7 @@ import {
     SERVER_CARD_MEDIA_TYPE,
     SERVER_CARD_SCHEMA_URL,
     ServerCardError
-} from '../../src/experimental/serverCard/index';
+} from '../../../src/ext/serverCard/index';
 import { jsonResponse, mockFetch } from './mockFetch';
 
 const cardUrl = 'https://weather.example.com/mcp/server-card';

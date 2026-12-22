@@ -40,7 +40,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
         // './ext/skills' is the client side of the Skills extension (SEP-2640) — public API,
         // kept off the root barrel so the extension surface stays opt-in and separately versioned;
         // './ext/events' is the client side of the Events extension (SEP-3415), './ext/tasks' of the
-        // Tasks extension (SEP-2663); both are kept off it likewise. './experimental/server-card' is the
+        // Tasks extension (SEP-2663); both are kept off it likewise. './ext/server-card' is the
         // experimental Server Card extension (SEP-2127).
         exportKeys: [
             '.',
@@ -48,7 +48,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
             './ext/skills',
             './ext/events',
             './ext/tasks',
-            './experimental/server-card',
+            './ext/server-card',
             './validators/ajv',
             './validators/cf-worker',
             './_shims'
@@ -60,7 +60,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
         // — its Node-only folder adapter (kept off './ext/skills' so that stays runtime-neutral);
         // './ext/events' — the server side of the Events extension (SEP-3415); './ext/events/node'
         // — its Node-only webhook sender (kept off './ext/events' so that stays runtime-neutral);
-        // './ext/tasks' — the server side of the Tasks extension (SEP-2663); './experimental/server-card' — the Server Card extension (SEP-2127).
+        // './ext/tasks' — the server side of the Tasks extension (SEP-2663); './ext/server-card' — the Server Card extension (SEP-2127).
         exportKeys: [
             '.',
             './stdio',
@@ -69,7 +69,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
             './ext/events',
             './ext/events/node',
             './ext/tasks',
-            './experimental/server-card',
+            './ext/server-card',
             './validators/ajv',
             './validators/cf-worker',
             './_shims'
@@ -79,7 +79,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
         name: '@modelcontextprotocol/server-legacy',
         exportKeys: ['.', './sse', './auth']
     },
-    'middleware/express': { name: '@modelcontextprotocol/express', exportKeys: ['.', './experimental/server-card'] },
+    'middleware/express': { name: '@modelcontextprotocol/express', exportKeys: ['.', './ext/server-card'] },
     'middleware/fastify': { name: '@modelcontextprotocol/fastify', exportKeys: ['.'] },
     'middleware/hono': { name: '@modelcontextprotocol/hono', exportKeys: ['.'] },
     'middleware/node': { name: '@modelcontextprotocol/node', exportKeys: ['.'] },
@@ -91,8 +91,8 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
         // './ext/skills', './ext/events' and './ext/tasks' are the shared (schemas + types + constants)
         // halves of the Skills (SEP-2640), Events (SEP-3415) and Tasks (SEP-2663) extensions: public API,
         // runtime-neutral, and deliberately NOT on the root entry, which stays the curated spec + OAuth
-        // `*Schema` surface. './experimental/server-card' is the same for the Server Card extension (SEP-2127).
-        exportKeys: ['.', './internal', './ext/skills', './ext/events', './ext/tasks', './experimental/server-card']
+        // `*Schema` surface. './ext/server-card' is the same for the Server Card extension (SEP-2127).
+        exportKeys: ['.', './internal', './ext/skills', './ext/events', './ext/tasks', './ext/server-card']
     },
     codemod: {
         name: '@modelcontextprotocol/codemod',
