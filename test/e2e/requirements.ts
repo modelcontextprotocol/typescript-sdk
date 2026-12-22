@@ -4053,6 +4053,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior: 'registerEvent takes check or emitOnly: true, never both.'
     },
+    'typescript:events:client:poll-once': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior:
+            'poll() sends one events/poll with its Mcp-Param headers, returns the page and starts no loop; a refusal is an EventsError.'
+    },
     'typescript:events:errors': {
         ...EVENTS_CELLS,
         source: 'sdk',

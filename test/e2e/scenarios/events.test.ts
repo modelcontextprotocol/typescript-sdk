@@ -1147,6 +1147,31 @@ verifies('events:mcp-param', async ({ transport }: TestArgs) => {
 // Client
 // ───────────────────────────────────────────────────────────────────────────────
 
+verifies('typescript:events:client:poll-once', async ({ transport }: TestArgs) => {
+    const events = new EventsExtension({ defaultNextPollMs: 20 });
+    const inputSchema = z.object({ region: z.string().meta({ 'x-mcp-header': 'Region' }) });
+    const note = events.registerEvent(NOTE, { emitOnly: true, inputSchema, payloadSchema: NotePayload });
+    const { client, clientEvents } = eventsClient();
+    await using wired = await wire(transport, serving(events), client, EVENTS_WIRE);
+    const target = { name: NOTE, arguments: { region: 'us-west1' } };
+
+    const start = await clientEvents.poll({ ...target, cursor: null });
+    expect(start.events).toEqual([]);
+    for (const text of ['a', 'b']) await note.emit({ data: { text } });
+    const first = await clientEvents.poll({ ...target, cursor: start.cursor, maxEvents: 1 });
+    expect(first).toMatchObject({ events: [{ data: { text: 'a' } }], hasMore: true });
+    const second = await clientEvents.poll({ ...target, cursor: first.cursor });
+    expect(second).toMatchObject({ events: [{ data: { text: 'b' } }], hasMore: false, nextPollMs: 20 });
+
+    await pause(100);
+    const sent = exchangesFor(wired, 'events/poll').map(exchange => exchange.requestHeaders.get('mcp-param-region'));
+    expect(sent).toEqual(['us-west1', 'us-west1', 'us-west1']);
+    await expect(raw(client, 'events/poll', target)).rejects.toMatchObject({ code: -32_020 });
+    await expect(clientEvents.poll({ name: 'missing' })).rejects.toMatchObject({ kind: 'notFound' });
+    await expect(clientEvents.poll({ name: NOTE, arguments: {} })).rejects.toMatchObject({ kind: 'invalidParams' });
+    await expect(clientEvents.poll(target, { signal: AbortSignal.abort() })).rejects.toThrow();
+});
+
 verifies('events:client:gating', async ({ transport }: TestArgs) => {
     const { client, clientEvents } = eventsClient();
     // No EVENTS_WIRE: the sniffer itself rejects any events/* request the client might send.

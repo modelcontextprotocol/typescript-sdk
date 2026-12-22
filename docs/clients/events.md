@@ -72,6 +72,19 @@ Pass `maxAgeMs` with a `cursor` that may be old: no event older than `maxAgeMs` 
 
 `onGap` receives the cursor delivery continues from when events may have been skipped: the server reported `truncated`, delivery started again from now after a schema change made the server refuse your cursor, your loop fell 1 000 events behind on a type that cannot resume (`null`), delivery of such a type started again from now (`null`: its push stream was reopened after it ended or went silent, or its webhook subscription was made again after the server stopped holding it, by a `terminated` body the loop carries on from or a grant that ended before the next refresh went out), or a webhook loop that fell 1 000 behind dropped its oldest events while an identical subscription kept up. Closing the client, or connecting it again, ends every subscription, and the loop rejects with an `SdkError` (`ConnectionClosed`). After reconnecting, subscribe again and pass the cursor you saved.
 
+## Poll once
+
+`poll()` fetches one page and returns, for a caller that cannot keep a loop running, such as a tool handler or a cron job.
+
+```ts source="../../examples/guides/clients/events.examples.ts#poll_once"
+const page = await events.poll({ name: 'ticket.updated', arguments: { queue: 'billing' }, cursor: saved });
+// Handle page.events, then save page.cursor for the next call.
+```
+
+Pass `cursor: null` the first time. Poll again at once while `page.hasMore` is set, otherwise after `page.nextPollMs`; `page.truncated` means events may have been skipped. Retrying a failed poll and dropping a repeated `eventId` are up to you.
+
+[The SDK's server](../servers/events.md) counts a poll as a subscription until it lapses, by default after 5 minutes without one. A longer wait can lose events without `truncated`, when the event type cannot resume or the server stops its upstream meanwhile. For a type that cannot resume, polls with the same user, name and arguments, including those of a `subscribe()` loop, split its events between them.
+
 ## Receive events by webhook
 
 Give the extension a webhook URL and serve its receiver there.
@@ -176,6 +189,7 @@ invalidParams
 - `new EventsClientExtension()` in the client's `extensions`, then `connect()`, `subscribe({ name, arguments })` and `for await`.
 - The loop is the same in every mode, and leaving it cancels the subscription.
 - `subscription.cursor` is safe to save; pass it back as `cursor` to resume, and expect the last event again.
+- `poll()` returns one page and leaves the cursor and the next call to you.
 - `webhook: { url }`, with `createWebhookHandler()` served at that URL, turns on webhook delivery.
 - `verifyWebhookRequest()` checks webhook POSTs in a receiver apart from the client, with secrets from `generateWebhookSecret()` in shared storage.
 - `subscribe()` and the loop fail with an `EventsError` whose `kind` says why.
