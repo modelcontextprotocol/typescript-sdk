@@ -5,7 +5,7 @@ shape: how-to
 # Server Cards
 
 ::: warning
-Server Cards are an experimental MCP extension ([SEP-2127](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2127)). The `experimental/server-card` subpaths may change or be removed in any release.
+Server Cards are an experimental MCP extension ([SEP-2127](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2127)). The `ext/server-card` subpaths may change or be removed in any release.
 :::
 
 A **Server Card** is a static JSON document describing a remote MCP server well enough to discover and connect to it before any protocol exchange. Cards are advisory: never use their contents for security or access-control decisions.
@@ -23,7 +23,7 @@ import {
     getServerCardUrl,
     serverCardCatalogEntry,
     serverCardResponse
-} from '@modelcontextprotocol/server/experimental/server-card';
+} from '@modelcontextprotocol/server/ext/server-card';
 
 const serverInfo = { name: 'com.example/weather', version: '1.0.0' };
 const mcpUrl = new URL('https://weather.example.com/mcp');
@@ -45,7 +45,7 @@ async function fetchHandler(request: Request): Promise<Response> {
 }
 ```
 
-`serverCardResponse` answers `GET <mcp-path>/server-card` (the reserved location) and `aiCatalogResponse` answers `GET /.well-known/ai-catalog.json`, both with the spec's CORS headers, `Cache-Control: public, max-age=3600`, and a strong ETag that turns unchanged refetches into 304s. Unmatched paths return `undefined` synchronously and fall through to your own routing.
+`serverCardResponse` answers `GET <mcp-path>/server-card` (the reserved location) and `aiCatalogResponse` answers `GET /.well-known/ai-catalog.json`, both with the spec's CORS headers (including `Access-Control-Expose-Headers: ETag`, so browser clients can revalidate), `Cache-Control: public, max-age=3600`, and a strong ETag that turns unchanged refetches into 304s. Unmatched paths return `undefined` synchronously and fall through to your own routing.
 
 ::: tip
 Publish the catalog on the domain users associate with your service, which is not always the API host serving MCP traffic. `aiCatalogResponse` takes a `path` option when the well-known location is taken.
@@ -56,7 +56,7 @@ Publish the catalog on the domain users associate with your service, which is no
 An exact `app.all('/mcp', ...)` mount never sees `GET /mcp/server-card`. Mount the card router at the application root in front of it.
 
 ```ts source="../../examples/guides/advanced/server-cards.examples.ts#express_router"
-// import { mcpServerCardRouter } from '@modelcontextprotocol/express/experimental/server-card';
+// import { mcpServerCardRouter } from '@modelcontextprotocol/express/ext/server-card';
 const app = express();
 app.use(mcpServerCardRouter({ card, mcpUrl, catalog: { catalog } }));
 app.all('/mcp', mcpHandler); // the exact mount never sees GET /mcp/server-card; the router does
@@ -109,6 +109,8 @@ The card above reconciles cleanly:
 
 A missing required input throws a `ServerCardError` with code `missing-input` carrying every unmet input, so one prompt round trip collects them all.
 
+A remote's `extensionsInfo` (for example webhook verification keys) is the one part of a card you may use for a security decision, and only when the card came over HTTPS from that remote's origin without a cross-origin redirect. `trustedExtensionsInfo(remote, url, hit.trustedOrigin)` returns it in that case and `undefined` otherwise, including for inline catalog entries.
+
 ## Revalidate with the ETag
 
 Fetch results return `etag` and `cacheControl` verbatim; you own the cache. Send the stored validator back and an unchanged document costs a 304.
@@ -135,4 +137,4 @@ Cache per domain, including misses, and honor `Cache-Control` instead of polling
 - `mcpServerCardRouter` serves both routes from Express, in front of an exact `/mcp` mount.
 - `discoverServerCards` turns a domain into validated cards plus listing-chain provenance; a missing catalog is `[]`, not an error.
 - `resolveRemote` and `requiredRemoteInputs` turn a card remote into a connectable URL and headers; `reconcileServerCard` diffs card claims against runtime, and runtime wins.
-- Cards are advisory. De-duplicate on remote URLs, keep approval per server, and cache with the returned ETags.
+- Cards are advisory; read `extensionsInfo` only through `trustedExtensionsInfo`. De-duplicate on remote URLs, keep approval per server, and cache with the returned ETags.

@@ -1,12 +1,15 @@
 {
     "name": "@modelcontextprotocol/server",
-    "version": "2.0.0-beta.4",
+    "version": "2.6.0",
     "description": "Model Context Protocol implementation for TypeScript - Server package",
-    "license": "MIT",
+    "license": "Apache-2.0",
     "author": "Anthropic, PBC (https://anthropic.com)",
     "homepage": "https://modelcontextprotocol.io",
     "bugs": "https://github.com/modelcontextprotocol/typescript-sdk/issues",
     "type": "module",
+    "sideEffects": [
+        "./dist/shimsWorkerd.*"
+    ],
     "repository": {
         "type": "git",
         "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
@@ -40,14 +43,64 @@
                 "default": "./dist/stdio.cjs"
             }
         },
-        "./experimental/server-card": {
+        "./ext/skills": {
             "import": {
-                "types": "./dist/experimental/serverCard.d.mts",
-                "default": "./dist/experimental/serverCard.mjs"
+                "types": "./dist/ext/skills/index.d.mts",
+                "default": "./dist/ext/skills/index.mjs"
             },
             "require": {
-                "types": "./dist/experimental/serverCard.d.cts",
-                "default": "./dist/experimental/serverCard.cjs"
+                "types": "./dist/ext/skills/index.d.cts",
+                "default": "./dist/ext/skills/index.cjs"
+            }
+        },
+        "./ext/skills/node": {
+            "import": {
+                "types": "./dist/ext/skills/node.d.mts",
+                "default": "./dist/ext/skills/node.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/skills/node.d.cts",
+                "default": "./dist/ext/skills/node.cjs"
+            }
+        },
+        "./ext/events": {
+            "import": {
+                "types": "./dist/ext/events/index.d.mts",
+                "default": "./dist/ext/events/index.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/events/index.d.cts",
+                "default": "./dist/ext/events/index.cjs"
+            }
+        },
+        "./ext/events/node": {
+            "import": {
+                "types": "./dist/ext/events/node.d.mts",
+                "default": "./dist/ext/events/node.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/events/node.d.cts",
+                "default": "./dist/ext/events/node.cjs"
+            }
+        },
+        "./ext/tasks": {
+            "import": {
+                "types": "./dist/ext/tasks/index.d.mts",
+                "default": "./dist/ext/tasks/index.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/tasks/index.d.cts",
+                "default": "./dist/ext/tasks/index.cjs"
+            }
+        },
+        "./ext/server-card": {
+            "import": {
+                "types": "./dist/ext/serverCard.d.mts",
+                "default": "./dist/ext/serverCard.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/serverCard.d.cts",
+                "default": "./dist/ext/serverCard.cjs"
             }
         },
         "./validators/ajv": {
@@ -117,6 +170,18 @@
     "types": "./dist/index.d.mts",
     "typesVersions": {
         "*": {
+            "ext/skills": [
+                "dist/ext/skills/index.d.mts"
+            ],
+            "ext/skills/node": [
+                "dist/ext/skills/node.d.mts"
+            ],
+            "ext/events": [
+                "dist/ext/events/index.d.mts"
+            ],
+            "ext/events/node": [
+                "dist/ext/events/node.d.mts"
+            ],
             "validators/ajv": [
                 "dist/validators/ajv.d.mts"
             ],
@@ -126,8 +191,11 @@
             "stdio": [
                 "dist/stdio.d.mts"
             ],
-            "experimental/server-card": [
-                "dist/experimental/serverCard.d.mts"
+            "ext/tasks": [
+                "dist/ext/tasks/index.d.mts"
+            ],
+            "ext/server-card": [
+                "dist/ext/serverCard.d.mts"
             ]
         }
     },
@@ -147,12 +215,11 @@
     },
     "dependencies": {
         "@modelcontextprotocol/core": "workspace:*",
+        "@opentelemetry/api": "catalog:runtimeShared",
         "zod": "catalog:runtimeShared"
     },
     "devDependencies": {
         "@cfworker/json-schema": "catalog:runtimeShared",
-        "ajv": "catalog:runtimeShared",
-        "ajv-formats": "catalog:runtimeShared",
         "@eslint/js": "catalog:devTools",
         "@modelcontextprotocol/core-internal": "workspace:^",
         "@modelcontextprotocol/eslint-config": "workspace:^",
@@ -161,6 +228,10 @@
         "@modelcontextprotocol/vitest-config": "workspace:^",
         "@types/eventsource": "catalog:devTools",
         "@typescript/native-preview": "catalog:devTools",
+        "@valibot/to-json-schema": "catalog:devTools",
+        "ajv": "catalog:runtimeShared",
+        "ajv-formats": "catalog:runtimeShared",
+        "arktype": "catalog:devTools",
         "eslint": "catalog:devTools",
         "eslint-config-prettier": "catalog:devTools",
         "eslint-plugin-n": "catalog:devTools",
@@ -169,6 +240,7 @@
         "tsdown": "catalog:devTools",
         "typescript": "catalog:devTools",
         "typescript-eslint": "catalog:devTools",
+        "valibot": "catalog:devTools",
         "vitest": "catalog:devTools"
     }
 }

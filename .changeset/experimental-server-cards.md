@@ -6,7 +6,7 @@
 ---
 
 Add experimental Server Card extension support (SEP-2127) behind new
-`experimental/server-card` subpaths. `@modelcontextprotocol/core` gains the
+`ext/server-card` subpaths. `@modelcontextprotocol/core` gains the
 Zod schemas, inferred types, and wire constants for Server Cards and AI
 Catalogs. `@modelcontextprotocol/server` gains `buildServerCard`,
 `buildAICatalog`, `serverCardCatalogEntry`, `getServerCardUrl`, and the
@@ -17,7 +17,8 @@ matching). `@modelcontextprotocol/client` gains hardened `fetchServerCard`,
 private-address and single-label host guards, size and redirect caps,
 credential-free requests, caller-owned ETag caching, listing-chain
 provenance), plus `requiredRemoteInputs`, `resolveRemote`,
-`reconcileServerCard`, and `ServerCardError`. `@modelcontextprotocol/express`
+`reconcileServerCard`, `trustedExtensionsInfo` (same-origin HTTPS gate for a
+remote's `extensionsInfo`), and `ServerCardError`. `@modelcontextprotocol/express`
 gains a thin `mcpServerCardRouter` adapter over the neutral responders.
-Nothing lands on any package root; the subpaths are the experimental marker
-and may change or be removed in any release.
+Nothing lands on any package root; like the other `ext/*` subpaths these are
+experimental and may change or be removed in any release.

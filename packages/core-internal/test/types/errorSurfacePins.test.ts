@@ -95,6 +95,7 @@ describe('cross-bundle brand strings', () => {
     test('pins every core error brand (renaming one severs cross-version matching — must be deliberate)', async () => {
         const { OAuthError } = await import('../../src/auth/errors');
         const { SdkError, SdkHttpError } = await import('../../src/errors/sdkErrors');
+        const { EventsError } = await import('../../src/ext/events/errors');
         const {
             MissingRequiredClientCapabilityError,
             ProtocolError: PE,
@@ -111,6 +112,7 @@ describe('cross-bundle brand strings', () => {
         expect(brand(SdkError)).toBe('mcp.SdkError');
         expect(brand(SdkHttpError)).toBe('mcp.SdkHttpError');
         expect(brand(OAuthError)).toBe('mcp.OAuthError');
+        expect(brand(EventsError)).toBe('mcp.EventsError');
     });
 });
 
@@ -204,6 +206,48 @@ describe('SdkError', () => {
         expect(error.name).toBe('SdkHttpError');
         expect(error.code).toBe('CLIENT_HTTP_FAILED_TO_OPEN_STREAM');
         expect(error.data).toMatchObject({ status: 404 });
+    });
+
+    // Cause plumbing (#2657): a wrapped error travels on the standard `Error.cause`
+    // chain via `ErrorOptions`, never through the opaque `data` payload, so pino /
+    // Sentry / `util.inspect` reach the root failure without SDK-specific handling.
+    test('forwards ErrorOptions.cause onto Error.cause without touching data', () => {
+        const root = new TypeError('fetch failed');
+        const error = new SdkError(SdkErrorCode.EraNegotiationFailed, 'Version negotiation probe failed', undefined, {
+            cause: root
+        });
+        expect(error.cause).toBe(root);
+        expect(error.data).toBeUndefined();
+        // Same non-enumerable own property the native Error constructor installs,
+        // so serializers that copy enumerable fields do not emit it twice.
+        expect(Object.getOwnPropertyDescriptor(error, 'cause')?.enumerable).toBe(false);
+    });
+
+    test('does not promote a `cause` key inside data to Error.cause', () => {
+        const root = new Error('boom');
+        const error = new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out', { timeout: 60_000, cause: root });
+        expect(error.cause).toBeUndefined();
+        expect(error.data).toEqual({ timeout: 60_000, cause: root });
+    });
+
+    test('carries data and cause independently when both are passed', () => {
+        const root = new Error('boom');
+        const error = new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out', { timeout: 60_000 }, { cause: root });
+        expect(error.cause).toBe(root);
+        expect(error.data).toEqual({ timeout: 60_000 });
+    });
+
+    test('SdkHttpError forwards ErrorOptions.cause and keeps the HTTP status', () => {
+        const root = new Error('socket hang up');
+        const error = new SdkHttpError(
+            SdkErrorCode.ClientHttpFailedToOpenStream,
+            'Failed to open SSE stream: Bad Gateway',
+            { status: 502, statusText: 'Bad Gateway' },
+            { cause: root }
+        );
+        expect(error.cause).toBe(root);
+        expect(error.status).toBe(502);
+        expect(error.statusText).toBe('Bad Gateway');
     });
 });
 

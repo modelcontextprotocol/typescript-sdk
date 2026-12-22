@@ -1,12 +1,15 @@
 {
     "name": "@modelcontextprotocol/client",
-    "version": "2.0.0-beta.4",
+    "version": "2.6.0",
     "description": "Model Context Protocol implementation for TypeScript - Client package",
-    "license": "MIT",
+    "license": "Apache-2.0",
     "author": "Anthropic, PBC (https://anthropic.com)",
     "homepage": "https://modelcontextprotocol.io",
     "bugs": "https://github.com/modelcontextprotocol/typescript-sdk/issues",
     "type": "module",
+    "sideEffects": [
+        "./dist/shimsWorkerd.*"
+    ],
     "repository": {
         "type": "git",
         "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
@@ -40,14 +43,44 @@
                 "default": "./dist/stdio.cjs"
             }
         },
-        "./experimental/server-card": {
+        "./ext/skills": {
             "import": {
-                "types": "./dist/experimental/serverCard/index.d.mts",
-                "default": "./dist/experimental/serverCard/index.mjs"
+                "types": "./dist/ext/skills/index.d.mts",
+                "default": "./dist/ext/skills/index.mjs"
             },
             "require": {
-                "types": "./dist/experimental/serverCard/index.d.cts",
-                "default": "./dist/experimental/serverCard/index.cjs"
+                "types": "./dist/ext/skills/index.d.cts",
+                "default": "./dist/ext/skills/index.cjs"
+            }
+        },
+        "./ext/events": {
+            "import": {
+                "types": "./dist/ext/events/index.d.mts",
+                "default": "./dist/ext/events/index.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/events/index.d.cts",
+                "default": "./dist/ext/events/index.cjs"
+            }
+        },
+        "./ext/tasks": {
+            "import": {
+                "types": "./dist/ext/tasks/index.d.mts",
+                "default": "./dist/ext/tasks/index.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/tasks/index.d.cts",
+                "default": "./dist/ext/tasks/index.cjs"
+            }
+        },
+        "./ext/server-card": {
+            "import": {
+                "types": "./dist/ext/serverCard/index.d.mts",
+                "default": "./dist/ext/serverCard/index.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/serverCard/index.d.cts",
+                "default": "./dist/ext/serverCard/index.cjs"
             }
         },
         "./validators/ajv": {
@@ -117,6 +150,12 @@
     "types": "./dist/index.d.mts",
     "typesVersions": {
         "*": {
+            "ext/skills": [
+                "dist/ext/skills/index.d.mts"
+            ],
+            "ext/events": [
+                "dist/ext/events/index.d.mts"
+            ],
             "validators/ajv": [
                 "dist/validators/ajv.d.mts"
             ],
@@ -126,8 +165,11 @@
             "stdio": [
                 "dist/stdio.d.mts"
             ],
-            "experimental/server-card": [
-                "dist/experimental/serverCard/index.d.mts"
+            "ext/tasks": [
+                "dist/ext/tasks/index.d.mts"
+            ],
+            "ext/server-card": [
+                "dist/ext/serverCard/index.d.mts"
             ]
         }
     },
@@ -147,6 +189,7 @@
     },
     "dependencies": {
         "@modelcontextprotocol/core": "workspace:*",
+        "@opentelemetry/api": "catalog:runtimeShared",
         "cross-spawn": "catalog:runtimeClientOnly",
         "eventsource": "catalog:runtimeClientOnly",
         "eventsource-parser": "catalog:runtimeClientOnly",
@@ -168,6 +211,7 @@
         "@types/eventsource": "catalog:devTools",
         "@typescript/native-preview": "catalog:devTools",
         "@eslint/js": "catalog:devTools",
+        "esbuild": "^0.27.7",
         "eslint": "catalog:devTools",
         "eslint-config-prettier": "catalog:devTools",
         "eslint-plugin-n": "catalog:devTools",

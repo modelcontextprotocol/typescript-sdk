@@ -9,7 +9,7 @@
  */
 import { check, parseExampleArgs } from '@mcp-examples/shared';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { discoverServerCards, reconcileServerCard, resolveRemote } from '@modelcontextprotocol/client/experimental/server-card';
+import { discoverServerCards, reconcileServerCard, resolveRemote } from '@modelcontextprotocol/client/ext/server-card';
 
 const { transport, url } = parseExampleArgs();
 if (transport !== 'http') {

@@ -1,10 +1,21 @@
 import * as z from 'zod/v4';
 
 import { JSONRPC_VERSION, RELATED_TASK_META_KEY, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY } from './constants';
+import { arrayOf, limitIssues, recordOf } from './lists';
 import type { JSONArray, JSONObject, JSONValue } from './types';
 
+// JSON.parse returns Infinity for out-of-range numbers, which z.number() rejects.
+const JSONNumberSchema = z
+    .any()
+    .refine(value => typeof value === 'number' && !Number.isNaN(value))
+    .meta({ type: 'number' });
 export const JSONValueSchema: z.ZodType<JSONValue, JSONValue> = z.lazy(() =>
-    z.union([z.string(), z.number(), z.boolean(), z.null(), z.record(z.string(), JSONValueSchema), z.array(JSONValueSchema)])
+    z
+        .union([z.string(), JSONNumberSchema, z.boolean(), z.null(), z.record(z.string(), JSONValueSchema), z.array(JSONValueSchema)])
+        .check(ctx => {
+            // Like a type error, a rejected value skips later refinements.
+            for (const issue of ctx.issues) Object.assign(issue, { continue: false });
+        })
 );
 export const JSONObjectSchema: z.ZodType<JSONObject, JSONObject> = z.record(z.string(), JSONValueSchema);
 export const JSONArraySchema: z.ZodType<JSONArray, JSONArray> = z.array(JSONValueSchema);
@@ -49,7 +60,7 @@ export const RequestMetaSchema = z.looseObject({
  */
 export const BaseRequestParamsSchema = z.object({
     /**
-     * See [General fields: `_meta`](/specification/draft/basic/index#meta) for notes on `_meta` usage.
+     * See [General fields: `_meta`](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#meta) for notes on `_meta` usage.
      */
     _meta: RequestMetaSchema.optional()
 });
@@ -78,7 +89,7 @@ export const RequestSchema = z.object({
 
 export const NotificationsParamsSchema = z.object({
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: RequestMetaSchema.optional()
@@ -113,7 +124,7 @@ export const ResultMetaObjectSchema = z.looseObject({
 
 export const ResultSchema = z.looseObject({
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: ResultMetaObjectSchema.optional()
@@ -247,7 +258,7 @@ export const IconSchema = z.object({
      *
      * If not provided, the client should assume that the icon can be used at any size.
      */
-    sizes: z.array(z.string()).optional(),
+    sizes: arrayOf(z.string()).optional(),
     /**
      * Optional specifier for the theme this icon is designed for. `light` indicates
      * the icon is designed to be used with a light background, and `dark` indicates
@@ -274,7 +285,7 @@ export const IconsSchema = z.object({
      * - `image/svg+xml` - SVG images (scalable but requires security precautions)
      * - `image/webp` - WebP images (modern, efficient format)
      */
-    icons: z.array(IconSchema).optional()
+    icons: arrayOf(IconSchema).optional()
 });
 
 /**
@@ -321,7 +332,8 @@ const FormElicitationCapabilitySchema = z.intersection(
     z.object({
         applyDefaults: z.boolean().optional()
     }),
-    JSONObjectSchema
+    // The left side already returns applyDefaults.
+    JSONObjectSchema.overwrite(({ applyDefaults: _applyDefaults, ...rest }) => rest)
 );
 
 const ElicitationCapabilitySchema = z.preprocess(
@@ -336,7 +348,8 @@ const ElicitationCapabilitySchema = z.preprocess(
             form: FormElicitationCapabilitySchema.optional(),
             url: JSONObjectSchema.optional()
         }),
-        JSONObjectSchema.optional()
+        // The left side already returns form and url.
+        JSONObjectSchema.overwrite(({ form: _form, url: _url, ...rest }) => rest).optional()
     )
 );
 
@@ -417,7 +430,7 @@ export const ClientCapabilitiesSchema = z.object({
     /**
      * Experimental, non-standard capabilities that the client supports.
      */
-    experimental: z.record(z.string(), JSONObjectSchema).optional(),
+    experimental: recordOf(JSONObjectSchema).optional(),
     /**
      * Present if the client supports sampling from an LLM.
      *
@@ -466,7 +479,7 @@ export const ClientCapabilitiesSchema = z.object({
     /**
      * Extensions that the client supports. Keys are extension identifiers (vendor-prefix/extension-name).
      */
-    extensions: z.record(z.string(), JSONObjectSchema).optional()
+    extensions: recordOf(JSONObjectSchema).optional()
 });
 
 export const InitializeRequestParamsSchema = BaseRequestParamsSchema.extend({
@@ -492,7 +505,7 @@ export const ServerCapabilitiesSchema = z.object({
     /**
      * Experimental, non-standard capabilities that the server supports.
      */
-    experimental: z.record(z.string(), JSONObjectSchema).optional(),
+    experimental: recordOf(JSONObjectSchema).optional(),
     /**
      * Present if the server supports sending log messages to the client.
      *
@@ -552,7 +565,7 @@ export const ServerCapabilitiesSchema = z.object({
     /**
      * Extensions that the server supports. Keys are extension identifiers (vendor-prefix/extension-name).
      */
-    extensions: z.record(z.string(), JSONObjectSchema).optional()
+    extensions: recordOf(JSONObjectSchema).optional()
 });
 
 /**
@@ -601,7 +614,7 @@ export const DiscoverResultSchema = ResultSchema.extend({
      * MCP protocol versions this server supports. The client should choose a
      * version from this list for use in subsequent requests.
      */
-    supportedVersions: z.array(z.string()),
+    supportedVersions: arrayOf(z.string()),
     /**
      * The capabilities of the server.
      */
@@ -695,7 +708,7 @@ export const ResourceContentsSchema = z.object({
      */
     mimeType: z.optional(z.string()),
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -746,7 +759,7 @@ export const AnnotationsSchema = z.object({
     /**
      * Intended audience(s) for the resource.
      */
-    audience: z.array(RoleSchema).optional(),
+    audience: arrayOf(RoleSchema).optional(),
 
     /**
      * Importance hint for the resource, from 0 (least) to 1 (most).
@@ -795,7 +808,7 @@ export const ResourceSchema = z.object({
     annotations: AnnotationsSchema.optional(),
 
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.optional(z.looseObject({}))
@@ -830,7 +843,7 @@ export const ResourceTemplateSchema = z.object({
     annotations: AnnotationsSchema.optional(),
 
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.optional(z.looseObject({}))
@@ -847,7 +860,7 @@ export const ListResourcesRequestSchema = PaginatedRequestSchema.extend({
  * The server's response to a {@linkcode ListResourcesRequest | resources/list} request from the client.
  */
 export const ListResourcesResultSchema = PaginatedResultSchema.extend({
-    resources: z.array(ResourceSchema)
+    resources: arrayOf(ResourceSchema)
 });
 
 /**
@@ -861,7 +874,7 @@ export const ListResourceTemplatesRequestSchema = PaginatedRequestSchema.extend(
  * The server's response to a {@linkcode ListResourceTemplatesRequest | resources/templates/list} request from the client.
  */
 export const ListResourceTemplatesResultSchema = PaginatedResultSchema.extend({
-    resourceTemplates: z.array(ResourceTemplateSchema)
+    resourceTemplates: arrayOf(ResourceTemplateSchema)
 });
 
 export const ResourceRequestParamsSchema = BaseRequestParamsSchema.extend({
@@ -890,7 +903,7 @@ export const ReadResourceRequestSchema = RequestSchema.extend({
  * The server's response to a {@linkcode ReadResourceRequest | resources/read} request from the client.
  */
 export const ReadResourceResultSchema = ResultSchema.extend({
-    contents: z.array(z.union([TextResourceContentsSchema, BlobResourceContentsSchema]))
+    contents: arrayOf(z.union([TextResourceContentsSchema, BlobResourceContentsSchema]))
 });
 
 /**
@@ -942,7 +955,7 @@ export const SubscriptionFilterSchema = z.object({
      * Subscribe to `notifications/resources/updated` for these resource URIs.
      * Replaces the former `resources/subscribe` RPC on the 2026-07-28 revision.
      */
-    resourceSubscriptions: z.array(z.string()).optional()
+    resourceSubscriptions: arrayOf(z.string()).optional()
 });
 
 export const SubscriptionsListenRequestParamsSchema = BaseRequestParamsSchema.extend({
@@ -1052,9 +1065,9 @@ export const PromptSchema = z.object({
     /**
      * A list of arguments to use for templating the prompt.
      */
-    arguments: z.optional(z.array(PromptArgumentSchema)),
+    arguments: z.optional(arrayOf(PromptArgumentSchema)),
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.optional(z.looseObject({}))
@@ -1071,7 +1084,7 @@ export const ListPromptsRequestSchema = PaginatedRequestSchema.extend({
  * The server's response to a {@linkcode ListPromptsRequest | prompts/list} request from the client.
  */
 export const ListPromptsResultSchema = PaginatedResultSchema.extend({
-    prompts: z.array(PromptSchema)
+    prompts: arrayOf(PromptSchema)
 });
 
 /**
@@ -1085,7 +1098,7 @@ export const GetPromptRequestParamsSchema = BaseRequestParamsSchema.extend({
     /**
      * Arguments to use for templating the prompt.
      */
-    arguments: z.record(z.string(), z.string()).optional()
+    arguments: recordOf(z.string()).optional()
 });
 /**
  * Used by the client to get a prompt provided by the server.
@@ -1111,7 +1124,7 @@ export const TextContentSchema = z.object({
     annotations: AnnotationsSchema.optional(),
 
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -1137,7 +1150,7 @@ export const ImageContentSchema = z.object({
     annotations: AnnotationsSchema.optional(),
 
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -1163,7 +1176,7 @@ export const AudioContentSchema = z.object({
     annotations: AnnotationsSchema.optional(),
 
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -1195,7 +1208,7 @@ export const ToolUseContentSchema = z.object({
      */
     input: z.record(z.string(), z.unknown()),
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -1212,7 +1225,7 @@ export const EmbeddedResourceSchema = z.object({
      */
     annotations: AnnotationsSchema.optional(),
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -1254,7 +1267,7 @@ export const GetPromptResultSchema = ResultSchema.extend({
      * An optional description for the prompt.
      */
     description: z.string().optional(),
-    messages: z.array(PromptMessageSchema)
+    messages: arrayOf(PromptMessageSchema)
 });
 
 /**
@@ -1352,8 +1365,8 @@ export const ToolSchema = z.object({
     inputSchema: z
         .object({
             type: z.literal('object'),
-            properties: z.record(z.string(), JSONValueSchema).optional(),
-            required: z.array(z.string()).optional()
+            properties: recordOf(JSONValueSchema).optional(),
+            required: arrayOf(z.string()).optional()
         })
         .catchall(z.unknown()),
     /**
@@ -1375,7 +1388,7 @@ export const ToolSchema = z.object({
     execution: ToolExecutionSchema.optional(),
 
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -1392,7 +1405,7 @@ export const ListToolsRequestSchema = PaginatedRequestSchema.extend({
  * The server's response to a {@linkcode ListToolsRequest | tools/list} request from the client.
  */
 export const ListToolsResultSchema = PaginatedResultSchema.extend({
-    tools: z.array(ToolSchema)
+    tools: arrayOf(ToolSchema)
 });
 
 /**
@@ -1408,7 +1421,7 @@ export const CallToolResultSchema = ResultSchema.extend({
      * Parse-tolerant: absent `content` defaults to `[]` (v1 parity — deployed
      * servers omit it alongside `structuredContent`).
      */
-    content: z.array(ContentBlockSchema).default([]),
+    content: arrayOf(ContentBlockSchema).default([]),
 
     /**
      * Structured tool output.
@@ -1597,7 +1610,7 @@ export const ModelPreferencesSchema = z.object({
     /**
      * Optional hints to use for model selection.
      */
-    hints: z.array(ModelHintSchema).optional(),
+    hints: arrayOf(ModelHintSchema).optional(),
     /**
      * How much to prioritize cost when selecting a model.
      */
@@ -1640,7 +1653,7 @@ export const ToolChoiceSchema = z.object({
 export const ToolResultContentSchema = z.object({
     type: z.literal('tool_result'),
     toolUseId: z.string().describe('The unique identifier for the corresponding tool call.'),
-    content: z.array(ContentBlockSchema),
+    content: arrayOf(ContentBlockSchema),
     /**
      * SEP-2106: any JSON value is permitted. The 2025-11-25 wire parse retains the object-only
      * constraint via the frozen schema in `wire/rev2025-11-25/schemas.ts`.
@@ -1649,7 +1662,7 @@ export const ToolResultContentSchema = z.object({
     isError: z.boolean().optional(),
 
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -1690,9 +1703,9 @@ export const SamplingMessageContentBlockSchema = z.discriminatedUnion('type', [
  */
 export const SamplingMessageSchema = z.object({
     role: RoleSchema,
-    content: z.union([SamplingMessageContentBlockSchema, z.array(SamplingMessageContentBlockSchema)]),
+    content: z.union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)]),
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -1706,7 +1719,7 @@ export const SamplingMessageSchema = z.object({
  * provider APIs directly.
  */
 export const CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
-    messages: z.array(SamplingMessageSchema),
+    messages: arrayOf(SamplingMessageSchema),
     /**
      * The server's preferences for which model to select. The client MAY modify or omit this request.
      */
@@ -1734,7 +1747,7 @@ export const CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema
      * The client MAY choose to sample fewer tokens than the requested maximum.
      */
     maxTokens: z.number().int(),
-    stopSequences: z.array(z.string()).optional(),
+    stopSequences: arrayOf(z.string()).optional(),
     /**
      * Optional metadata to pass through to the LLM provider. The format of this metadata is provider-specific.
      */
@@ -1743,7 +1756,7 @@ export const CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema
      * Tools that the model may use during generation.
      * The client MUST return an error if this field is provided but `ClientCapabilities`.`sampling.tools` is not declared.
      */
-    tools: z.array(ToolSchema).optional(),
+    tools: arrayOf(ToolSchema).optional(),
     /**
      * Controls how the model uses tools.
      * The client MUST return an error if this field is provided but `ClientCapabilities`.`sampling.tools` is not declared.
@@ -1824,7 +1837,7 @@ export const CreateMessageResultWithToolsSchema = ResultSchema.extend({
     /**
      * Response content. May be a single block or array. May include `ToolUseContent` if `stopReason` is `"toolUse"`.
      */
-    content: z.union([SamplingMessageContentBlockSchema, z.array(SamplingMessageContentBlockSchema)])
+    content: z.union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)])
 });
 
 /* Elicitation */
@@ -1870,7 +1883,7 @@ export const UntitledSingleSelectEnumSchemaSchema = z.object({
     type: z.literal('string'),
     title: z.string().optional(),
     description: z.string().optional(),
-    enum: z.array(z.string()),
+    enum: arrayOf(z.string()),
     default: z.string().optional()
 });
 
@@ -1881,7 +1894,7 @@ export const TitledSingleSelectEnumSchemaSchema = z.object({
     type: z.literal('string'),
     title: z.string().optional(),
     description: z.string().optional(),
-    oneOf: z.array(
+    oneOf: arrayOf(
         z.object({
             const: z.string(),
             title: z.string()
@@ -1898,8 +1911,8 @@ export const LegacyTitledEnumSchemaSchema = z.object({
     type: z.literal('string'),
     title: z.string().optional(),
     description: z.string().optional(),
-    enum: z.array(z.string()),
-    enumNames: z.array(z.string()).optional(),
+    enum: arrayOf(z.string()),
+    enumNames: arrayOf(z.string()).optional(),
     default: z.string().optional()
 });
 
@@ -1917,9 +1930,9 @@ export const UntitledMultiSelectEnumSchemaSchema = z.object({
     maxItems: z.number().optional(),
     items: z.object({
         type: z.literal('string'),
-        enum: z.array(z.string())
+        enum: arrayOf(z.string())
     }),
-    default: z.array(z.string()).optional()
+    default: arrayOf(z.string()).optional()
 });
 
 /**
@@ -1932,14 +1945,14 @@ export const TitledMultiSelectEnumSchemaSchema = z.object({
     minItems: z.number().optional(),
     maxItems: z.number().optional(),
     items: z.object({
-        anyOf: z.array(
+        anyOf: arrayOf(
             z.object({
                 const: z.string(),
                 title: z.string()
             })
         )
     }),
-    default: z.array(z.string()).optional()
+    default: arrayOf(z.string()).optional()
 });
 
 /**
@@ -1978,8 +1991,8 @@ export const ElicitRequestFormParamsSchema = TaskAugmentedRequestParamsSchema.ex
     requestedSchema: z
         .object({
             type: z.literal('object'),
-            properties: z.record(z.string(), PrimitiveSchemaDefinitionSchema),
-            required: z.array(z.string()).optional()
+            properties: recordOf(PrimitiveSchemaDefinitionSchema),
+            required: arrayOf(z.string()).optional()
         })
         .catchall(z.unknown())
 });
@@ -2078,7 +2091,7 @@ export const ElicitResultSchema = ResultSchema.extend({
      */
     content: z.preprocess(
         val => (val === null ? undefined : val),
-        z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional()
+        recordOf(z.union([z.string(), z.number(), z.boolean(), arrayOf(z.string())])).optional()
     )
 });
 
@@ -2128,7 +2141,7 @@ export const CompleteRequestParamsSchema = BaseRequestParamsSchema.extend({
             /**
              * Previously-resolved variables in a URI template or prompt.
              */
-            arguments: z.record(z.string(), z.string()).optional()
+            arguments: recordOf(z.string()).optional()
         })
         .optional()
 });
@@ -2148,7 +2161,7 @@ export const CompleteResultSchema = ResultSchema.extend({
         /**
          * An array of completion values. Must not exceed 100 items.
          */
-        values: z.array(z.string()).max(100),
+        values: limitIssues(z.array(z.string()).max(100)),
         /**
          * The total number of completion options available. This can exceed the number of values actually sent in the response.
          */
@@ -2179,7 +2192,7 @@ export const RootSchema = z.object({
     name: z.string().optional(),
 
     /**
-     * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
+     * See [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/index#general-fields)
      * for notes on `_meta` usage.
      */
     _meta: z.record(z.string(), z.unknown()).optional()
@@ -2205,7 +2218,7 @@ export const ListRootsRequestSchema = RequestSchema.extend({
  * tool parameters, resource URIs, or configuration.
  */
 export const ListRootsResultSchema = ResultSchema.extend({
-    roots: z.array(RootSchema)
+    roots: arrayOf(RootSchema)
 });
 
 /**
@@ -2367,7 +2380,7 @@ export const ListTasksRequestSchema = PaginatedRequestSchema.extend({
  * @deprecated 2025-11-25 wire vocabulary with no SDK runtime; kept importable for interoperability only.
  */
 export const ListTasksResultSchema = PaginatedResultSchema.extend({
-    tasks: z.array(TaskSchema)
+    tasks: arrayOf(TaskSchema)
 });
 
 /**

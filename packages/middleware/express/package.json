@@ -1,9 +1,9 @@
 {
     "name": "@modelcontextprotocol/express",
     "private": false,
-    "version": "2.0.0-beta.4",
+    "version": "2.0.3",
     "description": "Express adapters for the Model Context Protocol TypeScript server SDK - Express middleware",
-    "license": "MIT",
+    "license": "Apache-2.0",
     "author": "Anthropic, PBC (https://anthropic.com)",
     "homepage": "https://modelcontextprotocol.io",
     "bugs": "https://github.com/modelcontextprotocol/typescript-sdk/issues",
@@ -32,14 +32,14 @@
                 "default": "./dist/index.cjs"
             }
         },
-        "./experimental/server-card": {
+        "./ext/server-card": {
             "import": {
-                "types": "./dist/experimental/serverCardRouter.d.mts",
-                "default": "./dist/experimental/serverCardRouter.mjs"
+                "types": "./dist/ext/serverCardRouter.d.mts",
+                "default": "./dist/ext/serverCardRouter.mjs"
             },
             "require": {
-                "types": "./dist/experimental/serverCardRouter.d.cts",
-                "default": "./dist/experimental/serverCardRouter.cjs"
+                "types": "./dist/ext/serverCardRouter.d.cts",
+                "default": "./dist/ext/serverCardRouter.cjs"
             }
         }
     },
@@ -47,8 +47,8 @@
     "types": "./dist/index.d.mts",
     "typesVersions": {
         "*": {
-            "experimental/server-card": [
-                "dist/experimental/serverCardRouter.d.mts"
+            "ext/server-card": [
+                "dist/ext/serverCardRouter.d.mts"
             ]
         }
     },

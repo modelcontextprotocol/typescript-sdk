@@ -8,7 +8,7 @@ import type { Server as HttpServer } from 'node:http';
 import { createServer } from 'node:http';
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { discoverServerCards, reconcileServerCard, resolveRemote } from '@modelcontextprotocol/client/experimental/server-card';
+import { discoverServerCards, reconcileServerCard, resolveRemote } from '@modelcontextprotocol/client/ext/server-card';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import {
@@ -18,7 +18,7 @@ import {
     getServerCardUrl,
     serverCardCatalogEntry,
     serverCardResponse
-} from '@modelcontextprotocol/server/experimental/server-card';
+} from '@modelcontextprotocol/server/ext/server-card';
 import { listenOnRandomPort } from '@modelcontextprotocol/test-helpers';
 import { afterEach, describe, expect, it } from 'vitest';
 
