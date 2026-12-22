@@ -170,7 +170,7 @@ function isAnnotationsLiteral(node: Node): boolean {
         properties.every(prop => {
             if (!Node.isPropertyAssignment(prop)) return false;
             const value = prop.getInitializer();
-            return value !== undefined && (Node.isStringLiteral(value) || Node.isTrueLiteral(value) || Node.isFalseLiteral(value));
+            return value !== undefined && (isStringArg(value) || Node.isTrueLiteral(value) || Node.isFalseLiteral(value));
         })
     );
 }
