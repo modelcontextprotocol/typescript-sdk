@@ -41,7 +41,11 @@ describe('notification middleware', () => {
     it('fails the send when a next() it never awaited fails', async () => {
         const { server, transport } = await connectedServer();
         server.useOutgoing(NOTE, async (message, _ctx, next) => void next(message));
-        vi.spyOn(transport, 'send').mockImplementation(() => tick().then(() => Promise.reject(new Error('write failed'))));
+        vi.spyOn(transport, 'send').mockImplementation(() =>
+            tick().then(() => {
+                throw new Error('write failed');
+            })
+        );
         await expect(server.notification({ method: NOTE })).rejects.toThrow('write failed');
     });
 
