@@ -2,7 +2,7 @@
 
 A JSON Schema validator with [Ajv](https://ajv.js.org) 8's API and error objects. It has no dependencies and works with or without `eval`, so it also runs in Cloudflare Workers. It supports JSON Schema 2020-12, 2019-09, draft-07 and draft-06.
 
-The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped, the SDK entry is about 34 kB, and an Ajv class with the formats about 42 kB. [DESIGN.md](DESIGN.md) explains how it works.
+The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped, the SDK entry is about 34 kB, and an Ajv class with the formats about 43 kB. [DESIGN.md](DESIGN.md) explains how it works.
 
 ## With the MCP SDK
 
@@ -90,17 +90,17 @@ Equal schemas can share their compiled form through a table of bounded size. If 
 
 469 tool schemas (368 distinct) from 6 MCP servers, with generated payloads, on Node 24.21.0. Lower is better.
 
-|                     |      Valid | 20% invalid | Invalid, all errors | Cold start |      Memory | Memory under load |     Gzipped |
-| :------------------ | ---------: | ----------: | ------------------: | ---------: | ----------: | ----------------: | ----------: |
-| schema              | **114 ns** |  **192 ns** |              303 ns |    26.3 ms |      5.9 kB |           16.4 kB |     55.5 kB |
-| Ajv                 |     169 ns |      248 ns |          **298 ns** |     495 ms |     43.4 kB |           82.8 kB |       45 kB |
-| ata                 |     148 ns |      274 ns |              417 ns |    79.8 ms |     17.5 kB |            188 kB |      175 kB |
-| TypeBox             |     230 ns |     2.96 µs |             12.4 µs |      95 ms |     27.3 kB |             34 kB |     19.1 kB |
-| schema (no eval)    |     134 ns |      202 ns |              330 ns |  **24 ms** |      5.9 kB |           13.6 kB |     55.5 kB |
-| pi-schema (no eval) |     143 ns |      606 ns |              2.1 µs |    25.5 ms |     4.64 kB |           11.4 kB |     16.2 kB |
-| ata (no eval)       |     295 ns |      574 ns |             1.25 µs |    50.6 ms |     17.7 kB |           46.4 kB |     68.1 kB |
-| cfworker (no eval)  |    6.58 µs |     6.83 µs |             6.85 µs |    29.5 ms |     5.23 kB |           5.68 kB | **6.58 kB** |
-| TypeBox (no eval)   |    10.3 µs |     11.9 µs |             17.3 µs |    41.8 ms | **2.22 kB** |        **3.2 kB** |     14.2 kB |
+|                     |      Valid | 20% invalid | Invalid, all errors |  Cold start |      Memory | Memory under load |     Gzipped |
+| :------------------ | ---------: | ----------: | ------------------: | ----------: | ----------: | ----------------: | ----------: |
+| schema              | **107 ns** |  **185 ns** |              306 ns |     24.6 ms |     5.82 kB |           28.2 kB |     43.3 kB |
+| Ajv                 |     170 ns |      248 ns |          **297 ns** |      498 ms |     41.8 kB |           82.7 kB |       45 kB |
+| ata                 |     147 ns |      287 ns |              425 ns |     81.9 ms |     17.5 kB |            188 kB |      175 kB |
+| TypeBox             |     231 ns |     2.99 µs |             12.4 µs |     97.4 ms |     26.6 kB |             34 kB |     19.1 kB |
+| schema (no eval)    |     138 ns |      207 ns |              325 ns | **22.8 ms** |     5.75 kB |           12.3 kB |     43.3 kB |
+| pi-schema (no eval) |     142 ns |      605 ns |              2.1 µs |     25.5 ms |     4.64 kB |           11.4 kB |     16.2 kB |
+| ata (no eval)       |     295 ns |      563 ns |             1.25 µs |     51.7 ms |     17.7 kB |           46.5 kB |     68.1 kB |
+| cfworker (no eval)  |    6.67 µs |     6.82 µs |             6.88 µs |     29.9 ms |     5.23 kB |           5.67 kB | **6.58 kB** |
+| TypeBox (no eval)   |    10.4 µs |     11.9 µs |             17.3 µs |     41.5 ms | **2.21 kB** |       **3.16 kB** |     14.2 kB |
 
 The first three columns are per payload, as the geometric mean over the servers. Cold start is importing the library, then compiling and calling the 317 schemas of GitHub. Memory is per schema, after valid data only and then after sustained mixed traffic.
 

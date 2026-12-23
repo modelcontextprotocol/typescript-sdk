@@ -14,30 +14,30 @@ Time per payload, as the geometric mean over the servers.
 
 |  | Valid | Valid, in bursts | 20% invalid | Invalid, yes or no | Invalid, all errors |
 | :-- | --: | --: | --: | --: | --: |
-| schema | **114 ns** ±1% | **47.8 ns** ±0% | **192 ns** ±0% | 247 ns ±0% | 303 ns ±0% |
-| Ajv | 169 ns ±0% | 80.1 ns ±1% | 248 ns ±0% | 162 ns ±1% | **298 ns** ±1% |
-| ata | 148 ns ±1% | 59 ns ±0% | 274 ns ±1% | 122 ns ±1% | 417 ns ±1% |
-| TypeBox | 230 ns ±0% | 111 ns ±1% | 2.96 µs ±1% | 162 ns ±0% | 12.4 µs ±1% |
-| schema (no eval) | 134 ns ±1% | 64.8 ns ±1% | 202 ns ±0% | 272 ns ±1% | 330 ns ±0% |
-| pi-schema (no eval) | 143 ns ±1% | 90.1 ns ±0% | 606 ns ±1% | **111 ns** ±1% | 2.1 µs ±0% |
-| ata (no eval) | 295 ns ±0% | 171 ns ±0% | 574 ns ±3% | 216 ns ±0% | 1.25 µs ±0% |
-| cfworker (no eval) | 6.58 µs ±0% | 6.15 µs ±0% | 6.83 µs ±1% | 5.14 µs ±0% | 6.85 µs ±1% |
-| TypeBox (no eval) | 10.3 µs ±0% | 9.85 µs ±0% | 11.9 µs ±1% | 5.28 µs ±1% | 17.3 µs ±0% |
+| schema | **107 ns** ±0% | **45.5 ns** ±0% | **185 ns** ±0% | 240 ns ±0% | 306 ns ±0% |
+| Ajv | 170 ns ±0% | 80 ns ±1% | 248 ns ±0% | 162 ns ±0% | **297 ns** ±0% |
+| ata | 147 ns ±0% | 58.9 ns ±0% | 287 ns ±0% | 122 ns ±0% | 425 ns ±0% |
+| TypeBox | 231 ns ±0% | 111 ns ±4% | 2.99 µs ±0% | 164 ns ±0% | 12.4 µs ±0% |
+| schema (no eval) | 138 ns ±0% | 71 ns ±0% | 207 ns ±0% | 256 ns ±0% | 325 ns ±0% |
+| pi-schema (no eval) | 142 ns ±0% | 89.8 ns ±1% | 605 ns ±0% | **111 ns** ±0% | 2.1 µs ±0% |
+| ata (no eval) | 295 ns ±0% | 172 ns ±0% | 563 ns ±1% | 216 ns ±0% | 1.25 µs ±0% |
+| cfworker (no eval) | 6.67 µs ±1% | 6.27 µs ±2% | 6.82 µs ±0% | 5.25 µs ±0% | 6.88 µs ±1% |
+| TypeBox (no eval) | 10.4 µs ±1% | 9.89 µs ±0% | 11.9 µs ±0% | 5.25 µs ±0% | 17.3 µs ±0% |
 
 GitHub alone. The last column parses each payload afresh, to show how much of a real call is validation.
 
 |  | Valid | Valid, in bursts | 20% invalid | Invalid, yes or no | Invalid, all errors | JSON.parse, then valid |
 | :-- | --: | --: | --: | --: | --: | --: |
-| schema | 423 ns ±1% | **147 ns** ±1% | 646 ns ±2% | 586 ns ±1% | 744 ns ±0% | 2.27 µs ±1% |
-| Ajv | 1.21 µs ±1% | 267 ns ±4% | 1.53 µs ±1% | 874 ns ±3% | 1.69 µs ±2% | 2.91 µs ±0% |
-| ata | 1.27 µs ±1% | 165 ns ±1% | 1.95 µs ±8% | 871 ns ±1% | 2.62 µs ±7% | 3.25 µs ±2% |
-| TypeBox | 2.06 µs ±5% | 553 ns ±4% | 6.88 µs ±6% | 1.11 µs ±3% | 23.1 µs ±0% | 3.9 µs ±4% |
-| schema (no eval) | **392 ns** ±0% | 170 ns ±0% | **548 ns** ±1% | 583 ns ±0% | **732 ns** ±1% | 2.07 µs ±1% |
-| pi-schema (no eval) | 457 ns ±1% | 245 ns ±2% | 1.31 µs ±1% | **310 ns** ±0% | 3.87 µs ±0% | **2.06 µs** ±0% |
-| ata (no eval) | 1.03 µs ±0% | 364 ns ±0% | 1.88 µs ±16% | 635 ns ±1% | 2.96 µs ±1% | 3.05 µs ±2% |
-| cfworker (no eval) | 13.2 µs ±0% | 11.1 µs ±0% | 13.8 µs ±5% | 8.79 µs ±1% | 14.4 µs ±3% | 15.3 µs ±2% |
-| TypeBox (no eval) | 17.2 µs ±1% | 15.3 µs ±0% | 19.6 µs ±4% | 8.82 µs ±3% | 29.9 µs ±0% | 19.6 µs ±0% |
-| _no validation_ |  |  |  |  |  | 1.5 µs ±0% |
+| schema | **367 ns** ±1% | **109 ns** ±0% | 507 ns ±0% | 543 ns ±0% | 669 ns ±1% | **1.98 µs** ±1% |
+| Ajv | 1.24 µs ±1% | 251 ns ±1% | 1.54 µs ±0% | 855 ns ±0% | 1.66 µs ±1% | 2.99 µs ±0% |
+| ata | 1.26 µs ±1% | 164 ns ±0% | 2.49 µs ±0% | 860 ns ±1% | 2.9 µs ±2% | 3.21 µs ±0% |
+| TypeBox | 2.2 µs ±1% | 441 ns ±0% | 7.16 µs ±0% | 1.2 µs ±1% | 23.4 µs ±0% | 4.02 µs ±0% |
+| schema (no eval) | 395 ns ±2% | 184 ns ±1% | **492 ns** ±0% | 488 ns ±1% | **603 ns** ±0% | 2.05 µs ±0% |
+| pi-schema (no eval) | 454 ns ±0% | 242 ns ±0% | 1.3 µs ±1% | **315 ns** ±0% | 3.86 µs ±1% | 2.07 µs ±0% |
+| ata (no eval) | 1.03 µs ±1% | 367 ns ±0% | 1.69 µs ±6% | 642 ns ±0% | 2.96 µs ±1% | 2.94 µs ±4% |
+| cfworker (no eval) | 13.4 µs ±1% | 11.7 µs ±0% | 13.4 µs ±0% | 8.97 µs ±1% | 13.7 µs ±1% | 15 µs ±1% |
+| TypeBox (no eval) | 17.8 µs ±5% | 15.2 µs ±1% | 20.4 µs ±0% | 8.44 µs ±0% | 29.7 µs ±1% | 19.7 µs ±1% |
+| _no validation_ |  |  |  |  |  | 1.49 µs ±0% |
 
 ## Validating in Bun
 
@@ -45,21 +45,21 @@ Time per payload, as the geometric mean over the servers. Cold start is as under
 
 |  | Valid | Valid, in bursts | 20% invalid | Invalid, yes or no | Invalid, all errors | Cold start |
 | :-- | --: | --: | --: | --: | --: | --: |
-| schema | 110 ns ±1% | 53.9 ns ±1% | **206 ns** ±1% | 312 ns ±1% | **345 ns** ±0% | 23.1 ms ±4% |
-| Ajv | 227 ns ±1% | 83.1 ns ±1% | 394 ns ±2% | 304 ns ±1% | 504 ns ±6% | 503 ms ±4% |
-| ata | **102 ns** ±0% | **37.7 ns** ±1% | 276 ns ±0% | **86.2 ns** ±0% | 456 ns ±0% | 61.5 ms ±5% |
-| schema (no eval) | 142 ns ±0% | 76 ns ±0% | 232 ns ±1% | 350 ns ±1% | 390 ns ±1% | 21.9 ms ±12% |
-| pi-schema (no eval) | 139 ns ±1% | 83 ns ±1% | 618 ns ±1% | 111 ns ±1% | 2.12 µs ±1% | **21.2 ms** ±12% |
+| schema | **96.3 ns** ±0% | 44.1 ns ±0% | **190 ns** ±0% | 289 ns ±1% | **345 ns** ±0% | **21.4 ms** ±5% |
+| Ajv | 227 ns ±0% | 86.1 ns ±0% | 390 ns ±0% | 308 ns ±1% | 498 ns ±0% | 490 ms ±8% |
+| ata | 103 ns ±1% | **37.7 ns** ±1% | 302 ns ±9% | **85.9 ns** ±1% | 451 ns ±0% | 63 ms ±3% |
+| schema (no eval) | 147 ns ±0% | 80.4 ns ±1% | 232 ns ±0% | 316 ns ±0% | 385 ns ±0% | 22.6 ms ±16% |
+| pi-schema (no eval) | 137 ns ±0% | 81.9 ns ±0% | 632 ns ±1% | 110 ns ±0% | 2.17 µs ±1% | 24.4 ms ±5% |
 
 GitHub alone:
 
 |  | Valid | Valid, in bursts | 20% invalid | Invalid, yes or no | Invalid, all errors |
 | :-- | --: | --: | --: | --: | --: |
-| schema | **467 ns** ±9% | 188 ns ±3% | 723 ns ±1% | 779 ns ±4% | 894 ns ±1% |
-| Ajv | 1.92 µs ±1% | 429 ns ±5% | 4.09 µs ±13% | 2.63 µs ±8% | 5.49 µs ±25% |
-| ata | 941 ns ±1% | **173 ns** ±2% | 4.24 µs ±2% | 787 ns ±1% | 6.13 µs ±2% |
-| schema (no eval) | 468 ns ±0% | 216 ns ±0% | **646 ns** ±2% | 811 ns ±4% | **881 ns** ±0% |
-| pi-schema (no eval) | 498 ns ±0% | 252 ns ±0% | 1.38 µs ±2% | **339 ns** ±1% | 3.92 µs ±0% |
+| schema | 492 ns ±1% | **156 ns** ±2% | 646 ns ±0% | 750 ns ±0% | 858 ns ±1% |
+| Ajv | 1.87 µs ±0% | 407 ns ±0% | 3.35 µs ±0% | 2.37 µs ±1% | 4.1 µs ±2% |
+| ata | 947 ns ±0% | 170 ns ±0% | 4.09 µs ±0% | 786 ns ±0% | 5.5 µs ±0% |
+| schema (no eval) | **457 ns** ±1% | 222 ns ±1% | **591 ns** ±0% | 595 ns ±1% | **730 ns** ±1% |
+| pi-schema (no eval) | 495 ns ±1% | 252 ns ±0% | 1.36 µs ±0% | **340 ns** ±1% | 3.94 µs ±1% |
 
 ## Validating in Cloudflare Workers
 
@@ -71,30 +71,30 @@ GitHub:
 
 |  | Valid | Valid, in bursts | 20% invalid | Invalid, yes or no | Invalid, all errors | Cold start, one call | Cold start, all called |
 | :-- | --: | --: | --: | --: | --: | --: | --: |
-| schema | 331 ns ±1% | **143 ns** ±0% | 459 ns ±2% | 472 ns ±1% | **581 ns** ±1% | 56.3 ms ±6% | 59.4 ms ±6% |
-| Ajv | 862 ns ±2% | 218 ns ±1% | 1.14 µs ±0% | 584 ns ±1% | 1.29 µs ±1% | 370 ms ±1% | 428 ms ±1% |
-| Ajv (`optimize: false`) | 885 ns ±1% | 216 ns ±2% | 1.14 µs ±0% | 591 ns ±0% | 1.34 µs ±4% | 254 ms ±2% | 322 ms ±2% |
-| TypeBox | 1.44 µs ±1% | 468 ns ±3% | 5.2 µs ±0% | 789 ns ±1% | 18.5 µs ±1% | 102 ms ±5% | 113 ms ±4% |
-| schema (no eval) | **329 ns** ±1% | **143 ns** ±0% | **443 ns** ±0% | 476 ns ±0% | 588 ns ±0% | 52.2 ms ±3% | **55.1 ms** ±3% |
-| pi-schema (no eval) | 410 ns ±1% | 212 ns ±0% | 1.09 µs ±0% | **259 ns** ±1% | 3.33 µs ±0% | 53.2 ms ±6% | 55.8 ms ±6% |
-| ata (no eval) | 685 ns ±0% | 327 ns ±1% | 1.15 µs ±1% | 455 ns ±1% | 2.38 µs ±0% | 56.5 ms ±1% | 83.7 ms ±1% |
-| cfworker (no eval) | 10.8 µs ±2% | 9.32 µs ±1% | 10.8 µs ±2% | 7.13 µs ±0% | 11.7 µs ±1% | 45.2 ms ±4% | 56 ms ±4% |
-| TypeBox (no eval) | 13.8 µs ±0% | 12.1 µs ±1% | 15.6 µs ±1% | 6.63 µs ±0% | 24.2 µs ±1% | **39.3 ms** ±2% | 64.8 ms ±4% |
-| _no validation_ |  |  |  |  |  | 33.8 ms ±4% | 34.6 ms ±4% |
+| schema | 319 ns ±1% | **154 ns** ±0% | 417 ns ±1% | 373 ns ±1% | 476 ns ±0% | 53.8 ms ±4% | 57 ms ±4% |
+| Ajv | 863 ns ±0% | 216 ns ±0% | 1.12 µs ±1% | 588 ns ±0% | 1.28 µs ±3% | 370 ms ±1% | 428 ms ±1% |
+| Ajv (`optimize: false`) | 913 ns ±5% | 212 ns ±0% | 1.14 µs ±0% | 588 ns ±0% | 1.38 µs ±2% | 254 ms ±2% | 322 ms ±2% |
+| TypeBox | 1.44 µs ±1% | 455 ns ±8% | 5 µs ±0% | 789 ns ±1% | 18.2 µs ±1% | 103 ms ±4% | 113 ms ±3% |
+| schema (no eval) | **318 ns** ±1% | 156 ns ±1% | **410 ns** ±1% | 373 ns ±1% | **472 ns** ±1% | 52.9 ms ±6% | 55.9 ms ±7% |
+| pi-schema (no eval) | 407 ns ±0% | 212 ns ±0% | 1.11 µs ±0% | **256 ns** ±0% | 3.33 µs ±0% | 53 ms ±3% | **55.4 ms** ±3% |
+| ata (no eval) | 685 ns ±0% | 329 ns ±0% | 1.19 µs ±2% | 455 ns ±1% | 2.44 µs ±2% | 57.8 ms ±3% | 88.1 ms ±2% |
+| cfworker (no eval) | 10.6 µs ±0% | 9.28 µs ±0% | 10.6 µs ±0% | 7.46 µs ±0% | 11.7 µs ±1% | 45.9 ms ±4% | 57.8 ms ±3% |
+| TypeBox (no eval) | 13.8 µs ±0% | 12 µs ±0% | 15.5 µs ±0% | 6.56 µs ±1% | 23.4 µs ±2% | **39.2 ms** ±1% | 63.7 ms ±2% |
+| _no validation_ |  |  |  |  |  | 33.5 ms ±4% | 34.3 ms ±4% |
 
 Playwright, a small server:
 
 |  | Valid | Valid, in bursts | 20% invalid | Invalid, yes or no | Invalid, all errors |
 | :-- | --: | --: | --: | --: | --: |
-| schema | **57.9 ns** ±0% | **26.4 ns** ±0% | **88.2 ns** ±0% | 125 ns ±0% | 136 ns ±0% |
-| Ajv | 75.4 ns ±1% | 39.1 ns ±0% | 104 ns ±0% | 76.3 ns ±0% | **125 ns** ±0% |
-| Ajv (`optimize: false`) | 75.9 ns ±1% | 39.1 ns ±0% | 107 ns ±1% | 77.8 ns ±1% | 129 ns ±1% |
-| TypeBox | 136 ns ±0% | 82.7 ns ±1% | 1.12 µs ±1% | 111 ns ±1% | 4.73 µs ±2% |
-| schema (no eval) | 68 ns ±0% | 30.6 ns ±0% | 102 ns ±1% | 136 ns ±0% | 154 ns ±1% |
-| pi-schema (no eval) | 69.2 ns ±1% | 38.3 ns ±1% | 323 ns ±0% | **65.6 ns** ±3% | 1.16 µs ±2% |
-| ata (no eval) | 138 ns ±1% | 88.9 ns ±0% | 267 ns ±0% | 118 ns ±0% | 602 ns ±0% |
-| cfworker (no eval) | 2.38 µs ±0% | 2.28 µs ±0% | 2.4 µs ±1% | 2.15 µs ±1% | 2.5 µs ±0% |
-| TypeBox (no eval) | 4.13 µs ±3% | 4.01 µs ±4% | 4.59 µs ±1% | 2 µs ±0% | 6.5 µs ±0% |
+| schema | **60.2 ns** ±0% | **28.7 ns** ±0% | **94.9 ns** ±0% | 121 ns ±0% | 146 ns ±1% |
+| Ajv | 74.5 ns ±0% | 38.8 ns ±1% | 104 ns ±0% | 77.3 ns ±0% | **127 ns** ±1% |
+| Ajv (`optimize: false`) | 75 ns ±1% | 39.4 ns ±1% | 105 ns ±1% | 77.3 ns ±0% | 128 ns ±0% |
+| TypeBox | 138 ns ±1% | 83.3 ns ±0% | 1.12 µs ±1% | 113 ns ±1% | 4.68 µs ±1% |
+| schema (no eval) | 66.6 ns ±1% | 31.5 ns ±1% | 102 ns ±1% | 133 ns ±0% | 155 ns ±1% |
+| pi-schema (no eval) | 68.4 ns ±1% | 38 ns ±0% | 323 ns ±0% | **64.2 ns** ±1% | 1.14 µs ±0% |
+| ata (no eval) | 139 ns ±0% | 88.9 ns ±0% | 267 ns ±0% | 118 ns ±0% | 602 ns ±0% |
+| cfworker (no eval) | 2.37 µs ±0% | 2.28 µs ±0% | 2.4 µs ±1% | 2.13 µs ±0% | 2.52 µs ±1% |
+| TypeBox (no eval) | 4.04 µs ±1% | 3.98 µs ±1% | 4.64 µs ±0% | 1.96 µs ±0% | 6.5 µs ±0% |
 
 ### Compiled during a request, where it is not
 
@@ -102,24 +102,24 @@ GitHub:
 
 |  | Valid | Valid, in bursts | 20% invalid | Invalid, yes or no | Invalid, all errors | Cold start, one call | Cold start, all called |
 | :-- | --: | --: | --: | --: | --: | --: | --: |
-| schema | **323 ns** ±0% | **143 ns** ±0% | **459 ns** ±4% | 467 ns ±2% | **581 ns** ±1% | 52.5 ms ±7% | 55.4 ms ±7% |
+| schema | **319 ns** ±1% | **154 ns** ±0% | **410 ns** ±1% | 370 ns ±0% | **476 ns** ±0% | 52.6 ms ±5% | 56.5 ms ±6% |
 | Ajv | EvalError | EvalError | EvalError | EvalError | EvalError | EvalError | EvalError |
-| TypeBox | 13.6 µs ±1% | 11.6 µs ±0% | 16.1 µs ±1% | 6.88 µs ±0% | 24.6 µs ±1% | 78.2 ms ±5% | 98.2 ms ±4% |
-| pi-schema (no eval) | 410 ns ±1% | 212 ns ±0% | 1.09 µs ±0% | **256 ns** ±0% | 3.33 µs ±0% | 52.1 ms ±5% | **54.4 ms** ±5% |
-| ata (no eval) | 692 ns ±1% | 329 ns ±0% | 1.21 µs ±4% | 459 ns ±0% | 2.4 µs ±1% | 57.4 ms ±4% | 87.1 ms ±4% |
-| cfworker (no eval) | 10.7 µs ±1% | 9.32 µs ±1% | 10.8 µs ±2% | 7.61 µs ±1% | 12.2 µs ±5% | **46.2 ms** ±9% | 57.2 ms ±9% |
-| _no validation_ |  |  |  |  |  | 33.8 ms ±4% | 34.6 ms ±4% |
+| TypeBox | 13.6 µs ±1% | 11.8 µs ±0% | 16.1 µs ±1% | 7.07 µs ±1% | 24.8 µs ±0% | 80.4 ms ±5% | 100 ms ±5% |
+| pi-schema (no eval) | 413 ns ±0% | 212 ns ±0% | 1.09 µs ±0% | **262 ns** ±0% | 3.33 µs ±0% | 53.9 ms ±2% | **56.4 ms** ±1% |
+| ata (no eval) | 685 ns ±0% | 327 ns ±1% | 1.16 µs ±0% | 455 ns ±1% | 2.35 µs ±1% | 57.1 ms ±1% | 87.5 ms ±2% |
+| cfworker (no eval) | 10.5 µs ±1% | 9.23 µs ±0% | 10.7 µs ±1% | 7.33 µs ±1% | 11.5 µs ±3% | **45.6 ms** ±4% | 56.9 ms ±5% |
+| _no validation_ |  |  |  |  |  | 33.5 ms ±4% | 34.3 ms ±4% |
 
 Playwright:
 
 |  | Valid | Valid, in bursts | 20% invalid | Invalid, yes or no | Invalid, all errors |
 | :-- | --: | --: | --: | --: | --: |
-| schema | **68.4 ns** ±1% | **30.8 ns** ±1% | **102 ns** ±1% | 137 ns ±1% | **154 ns** ±1% |
+| schema | **65.5 ns** ±1% | **31.2 ns** ±1% | **103 ns** ±0% | 133 ns ±0% | **158 ns** ±1% |
 | Ajv | EvalError | EvalError | EvalError | EvalError | EvalError |
-| TypeBox | 3.88 µs ±1% | 3.76 µs ±1% | 4.52 µs ±0% | 2.22 µs ±4% | 6.81 µs ±1% |
-| pi-schema (no eval) | 69.2 ns ±1% | 38 ns ±0% | 322 ns ±0% | **65.2 ns** ±2% | 1.14 µs ±2% |
-| ata (no eval) | 138 ns ±1% | 88.9 ns ±0% | 267 ns ±0% | 118 ns ±0% | 602 ns ±0% |
-| cfworker (no eval) | 2.37 µs ±0% | 2.3 µs ±1% | 2.4 µs ±1% | 2.15 µs ±1% | 2.5 µs ±0% |
+| TypeBox | 3.96 µs ±1% | 3.87 µs ±0% | 4.54 µs ±0% | 2.34 µs ±7% | 6.94 µs ±1% |
+| pi-schema (no eval) | 68.4 ns ±1% | 38 ns ±0% | 323 ns ±0% | **64.5 ns** ±1% | 1.18 µs ±1% |
+| ata (no eval) | 139 ns ±0% | 88.9 ns ±0% | 267 ns ±0% | 117 ns ±1% | 608 ns ±1% |
+| cfworker (no eval) | 2.37 µs ±0% | 2.28 µs ±0% | 2.43 µs ±0% | 2.13 µs ±0% | 2.5 µs ±0% |
 
 ### Memory in the isolate
 
@@ -127,18 +127,18 @@ How much the library and the 317 validators of GitHub, made in global scope, add
 
 |  | After startup | Under load |
 | :-- | --: | --: |
-| schema | 1.47 MB | 3.83 MB |
+| schema | 1.38 MB | 2.98 MB |
 | Ajv | 4.77 MB | 17.7 MB |
 | Ajv (`optimize: false`) | 5.17 MB | 19 MB |
-| TypeBox | 4.47 MB | 8.75 MB |
-| schema (no eval) | 1.32 MB | 3.64 MB |
+| TypeBox | 4.47 MB | 8.76 MB |
+| schema (no eval) | 1.26 MB | 2.75 MB |
 | pi-schema (no eval) | 951 kB | 2.25 MB |
-| ata (no eval) | 1.28 MB | 8.34 MB |
-| cfworker (no eval) | 865 kB | 1.3 MB |
-| TypeBox (no eval) | **429 kB** | **968 kB** |
-| @modelcontextprotocol/schema/mcp | 1.28 MB | 3.67 MB |
-| SDK Ajv provider | 4.52 MB | 17 MB |
-| SDK cfworker provider | 874 kB | 1.29 MB |
+| ata (no eval) | 1.28 MB | 8.29 MB |
+| cfworker (no eval) | 866 kB | 1.3 MB |
+| TypeBox (no eval) | **429 kB** | **1.01 MB** |
+| @modelcontextprotocol/schema/mcp | 1.12 MB | 2.79 MB |
+| SDK Ajv provider | 4.52 MB | 15.9 MB |
+| SDK cfworker provider | 876 kB | 1.29 MB |
 
 ## Setup cost
 
@@ -146,19 +146,19 @@ In Node. Cold start is importing the bundled library, then compiling and calling
 
 |  | Cold start | Compile and first call | Memory | Memory after errors | Memory under load | Gzipped |
 | :-- | --: | --: | --: | --: | --: | --: |
-| schema | 26.3 ms ±5% | **48.8 µs** ±0% | 5.9 kB ±0% | 9.04 kB ±1% | 16.4 kB ±0% | 55.5 kB |
-| Ajv | 495 ms ±2% | 1.69 ms ±0% | 43.4 kB ±0% | 52.6 kB ±0% | 82.8 kB ±0% | 45 kB |
-| Ajv (`optimize: false`) | 359 ms ±2% | 1.16 ms ±0% | 46.3 kB ±1% | 56.5 kB ±0% | 87.4 kB ±0% | 45 kB |
-| ata | 79.8 ms ±5% | 261 µs ±3% | 17.5 kB ±0% | 119 kB ±0% | 188 kB ±0% | 175 kB |
-| TypeBox | 95 ms ±4% | 298 µs ±0% | 27.3 kB ±2% | 31.4 kB ±0% | 34 kB ±0% | 19.1 kB |
-| schema (no eval) | 24 ms ±6% | 50.2 µs ±12% | 5.9 kB ±0% | 9.1 kB ±1% | 13.6 kB ±0% | 55.5 kB |
-| pi-schema (no eval) | 25.5 ms ±5% | 70.6 µs ±1% | 4.64 kB ±0% | 10.8 kB ±0% | 11.4 kB ±0% | 16.2 kB |
-| ata (no eval) | 50.6 ms ±6% | 138 µs ±3% | 17.7 kB ±0% | 19.9 kB ±1% | 46.4 kB ±0% | 68.1 kB |
-| cfworker (no eval) | 29.5 ms ±10% | 95.3 µs ±2% | 5.23 kB ±0% | 5.75 kB ±4% | 5.68 kB ±0% | 6.58 kB |
-| TypeBox (no eval) | 41.8 ms ±5% | 116 µs ±2% | **2.22 kB** ±0% | **2.91 kB** ±1% | **3.2 kB** ±0% | 14.2 kB |
-| @modelcontextprotocol/schema/mcp | **22.2 ms** ±8% | 51 µs ±5% | 6.21 kB ±0% | 9.16 kB ±1% | 17 kB ±0% | 48.8 kB |
-| SDK Ajv provider | 520 ms ±4% | 1.8 ms ±2% | 43.3 kB ±1% | 53 kB ±0% | 83 kB ±0% | 44.9 kB |
-| SDK cfworker provider | 27.6 ms ±10% | 88 µs ±2% | 5.07 kB ±3% | 5.36 kB ±3% | 5.64 kB ±0% | **6.33 kB** |
+| schema | 24.6 ms ±10% | **51.5 µs** ±0% | 5.82 kB ±2% | 9.1 kB ±0% | 28.2 kB ±0% | 43.3 kB |
+| Ajv | 498 ms ±2% | 1.69 ms ±0% | 41.8 kB ±2% | 52.7 kB ±0% | 82.7 kB ±0% | 45 kB |
+| Ajv (`optimize: false`) | 360 ms ±1% | 1.21 ms ±0% | 45.7 kB ±0% | 56.5 kB ±0% | 87.5 kB ±0% | 45 kB |
+| ata | 81.9 ms ±3% | 275 µs ±0% | 17.5 kB ±0% | 119 kB ±0% | 188 kB ±0% | 175 kB |
+| TypeBox | 97.4 ms ±3% | 314 µs ±0% | 26.6 kB ±0% | 31.4 kB ±0% | 34 kB ±0% | 19.1 kB |
+| schema (no eval) | 22.8 ms ±9% | 51.9 µs ±1% | 5.75 kB ±1% | 9.13 kB ±0% | 12.3 kB ±0% | 43.3 kB |
+| pi-schema (no eval) | 25.5 ms ±9% | 72 µs ±0% | 4.64 kB ±0% | 10.8 kB ±0% | 11.4 kB ±0% | 16.2 kB |
+| ata (no eval) | 51.7 ms ±5% | 147 µs ±2% | 17.7 kB ±0% | 19.8 kB ±0% | 46.5 kB ±0% | 68.1 kB |
+| cfworker (no eval) | 29.9 ms ±4% | 96.3 µs ±0% | 5.23 kB ±0% | 5.75 kB ±4% | 5.67 kB ±0% | 6.58 kB |
+| TypeBox (no eval) | 41.5 ms ±5% | 117 µs ±1% | **2.21 kB** ±0% | **2.93 kB** ±0% | **3.16 kB** ±1% | 14.2 kB |
+| @modelcontextprotocol/schema/mcp | **22.3 ms** ±12% | 53.6 µs ±9% | 5.88 kB ±0% | 8.94 kB ±0% | 27.3 kB ±0% | 34.4 kB |
+| SDK Ajv provider | 540 ms ±2% | 1.84 ms ±1% | 43.1 kB ±1% | 52.9 kB ±0% | 82.9 kB ±0% | 44.9 kB |
+| SDK cfworker provider | 27 ms ±7% | 83 µs ±1% | 5.07 kB ±3% | 5.36 kB ±3% | 5.64 kB ±0% | **6.33 kB** |
 
 ## Through the MCP SDK's interface
 
@@ -170,43 +170,43 @@ In Node, as the geometric mean over the servers:
 
 |  | Valid | 20% invalid | Invalid, all errors |
 | :-- | --: | --: | --: |
-| @modelcontextprotocol/schema/mcp | **160 ns** ±2% | **222 ns** ±0% | **367 ns** ±0% |
-| SDK Ajv provider | 231 ns ±0% | 276 ns ±1% | 371 ns ±0% |
-| SDK cfworker provider | 5.96 µs ±0% | 5.78 µs ±0% | 5.01 µs ±0% |
+| @modelcontextprotocol/schema/mcp | **143 ns** ±0% | **201 ns** ±1% | **314 ns** ±0% |
+| SDK Ajv provider | 230 ns ±0% | 275 ns ±0% | 372 ns ±0% |
+| SDK cfworker provider | 6.01 µs ±0% | 5.79 µs ±0% | 4.99 µs ±0% |
 
 GitHub alone:
 
 |  | Valid | 20% invalid | Invalid, all errors | Request that rebuilds its schemas |
 | :-- | --: | --: | --: | --: |
-| @modelcontextprotocol/schema/mcp | **561 ns** ±14% | **686 ns** ±1% | **819 ns** ±0% | **3.12 ms** ±3% |
-| SDK Ajv provider | 1.37 µs ±1% | 1.6 µs ±2% | 1.79 µs ±1% | 264 ms ±1% |
-| SDK cfworker provider | 12 µs ±0% | 11.2 µs ±1% | 8.46 µs ±1% | 5.14 ms ±0% |
-| _no validation_ |  |  |  | 514 µs ±0% |
+| @modelcontextprotocol/schema/mcp | **439 ns** ±2% | **549 ns** ±1% | **688 ns** ±1% | **1.18 ms** ±1% |
+| SDK Ajv provider | 1.37 µs ±1% | 1.59 µs ±1% | 1.8 µs ±2% | 262 ms ±1% |
+| SDK cfworker provider | 11.8 µs ±1% | 11.2 µs ±1% | 8.52 µs ±1% | 5.12 ms ±1% |
+| _no validation_ |  |  |  | 512 µs ±0% |
 
 In workerd, with validators made in global scope. GitHub:
 
 |  | Valid | 20% invalid | Invalid, all errors | Cold start, one call | Cold start, all called |
 | :-- | --: | --: | --: | --: | --: |
-| @modelcontextprotocol/schema/mcp | **379 ns** ±2% | **467 ns** ±0% | **639 ns** ±1% | 56 ms ±3% | 59 ms ±3% |
-| SDK Ajv provider | 990 ns ±1% | 1.16 µs ±0% | 1.32 µs ±0% | 395 ms ±3% | 447 ms ±3% |
-| SDK cfworker provider | 9.67 µs ±0% | 9.17 µs ±2% | 6.69 µs ±1% | **47.7 ms** ±4% | **58.4 ms** ±6% |
-| _no validation_ |  |  |  | 33.8 ms ±4% | 34.6 ms ±4% |
+| @modelcontextprotocol/schema/mcp | **360 ns** ±0% | **413 ns** ±0% | **481 ns** ±1% | 55.7 ms ±3% | 58.5 ms ±3% |
+| SDK Ajv provider | 990 ns ±1% | 1.16 µs ±0% | 1.35 µs ±3% | 401 ms ±2% | 452 ms ±1% |
+| SDK cfworker provider | 9.5 µs ±0% | 9 µs ±2% | 7.21 µs ±3% | **45.9 ms** ±5% | **56.1 ms** ±6% |
+| _no validation_ |  |  |  | 33.5 ms ±4% | 34.3 ms ±4% |
 
 Playwright:
 
 |  | Valid | 20% invalid | Invalid, all errors |
 | :-- | --: | --: | --: |
-| @modelcontextprotocol/schema/mcp | **81.8 ns** ±1% | **104 ns** ±0% | 172 ns ±0% |
-| SDK Ajv provider | 101 ns ±0% | 116 ns ±0% | **161 ns** ±1% |
-| SDK cfworker provider | 2.22 µs ±2% | 2.25 µs ±1% | 2.22 µs ±2% |
+| @modelcontextprotocol/schema/mcp | **84.6 ns** ±0% | **102 ns** ±1% | **148 ns** ±1% |
+| SDK Ajv provider | 102 ns ±1% | 119 ns ±1% | 162 ns ±1% |
+| SDK cfworker provider | 2.17 µs ±0% | 2.2 µs ±1% | 2.17 µs ±0% |
 
 GitHub in workerd, with validators made in each request:
 
 |  | Request that rebuilds its schemas |
 | :-- | --: |
-| @modelcontextprotocol/schema/mcp | **2.68 ms** ±2% |
+| @modelcontextprotocol/schema/mcp | **1.04 ms** ±0% |
 | SDK Ajv provider | EvalError |
-| SDK cfworker provider | 4.82 ms ±2% |
+| SDK cfworker provider | 4.77 ms ±1% |
 | _no validation_ | 455 µs ±1% |
 
 ## Other use cases
@@ -219,45 +219,45 @@ In Node. The tool schemas are repeated as if for many tenants, and each is its o
 
 |  | Compile and call all | 20% invalid | Memory | Memory under load |
 | :-- | --: | --: | --: | --: |
-| schema | **180 ms** | 836 ns | 8.7 MB | 15 MB |
-| Ajv | 13.6 s | 5.07 µs | 262 MB | 453 MB |
-| ata | 472 ms | 193 µs | 103 MB | 192 MB |
-| TypeBox | 1.6 s | 10.6 µs | 172 MB | 225 MB |
-| schema (no eval) | 191 ms | **791 ns** | 8.7 MB | 13.5 MB |
-| pi-schema (no eval) | 329 ms | 3.2 µs | 29.8 MB | 55.8 MB |
-| ata (no eval) | 559 ms | 5.95 µs | 143 MB | 146 MB |
-| cfworker (no eval) | 514 ms | 25.1 µs | 20.4 MB | 21.5 MB |
-| TypeBox (no eval) | 333 ms | 28.6 µs | **1.71 MB** | **3.07 MB** |
+| schema | 198 ms | **763 ns** | 8.51 MB | 16.8 MB |
+| Ajv | 13.7 s | 5.07 µs | 262 MB | 453 MB |
+| ata | 489 ms | 200 µs | 103 MB | 190 MB |
+| TypeBox | 1.67 s | 10.6 µs | 172 MB | 225 MB |
+| schema (no eval) | **193 ms** | 776 ns | 8.51 MB | 12.2 MB |
+| pi-schema (no eval) | 331 ms | 3.16 µs | 29.8 MB | 55.8 MB |
+| ata (no eval) | 606 ms | 5.81 µs | 143 MB | 146 MB |
+| cfworker (no eval) | 520 ms | 24.1 µs | 20.4 MB | 21.5 MB |
+| TypeBox (no eval) | 331 ms | 28.7 µs | **1.71 MB** | **3.07 MB** |
 
 Where each has one extra property of its own, so that no two are equal:
 
 |  | Compile and call all | 20% invalid | Memory | Memory under load |
 | :-- | --: | --: | --: | --: |
-| schema | 234 ms | 1.79 µs | 35.9 MB | 48.2 MB |
-| Ajv | 14 s | 5.4 µs | 271 MB | 470 MB |
-| ata | 1.11 s | 262 µs | 127 MB | 244 MB |
-| TypeBox | 2.05 s | 12.2 µs | 205 MB | 275 MB |
-| schema (no eval) | **213 ms** | **1.71 µs** | 35.9 MB | 47.1 MB |
-| pi-schema (no eval) | 355 ms | 3.31 µs | 31.8 MB | 58.2 MB |
-| ata (no eval) | 565 ms | 5.94 µs | 151 MB | 154 MB |
-| cfworker (no eval) | 539 ms | 25.1 µs | 23.4 MB | 24.5 MB |
-| TypeBox (no eval) | 470 ms | 30.8 µs | **2.3 MB** | **3.66 MB** |
+| schema | 225 ms | 1.37 µs | 36 MB | 48.8 MB |
+| Ajv | 13.9 s | 5.05 µs | 271 MB | 472 MB |
+| ata | 1.11 s | 264 µs | 127 MB | 244 MB |
+| TypeBox | 2.09 s | 12.2 µs | 205 MB | 275 MB |
+| schema (no eval) | **213 ms** | **1.32 µs** | 36 MB | 42.6 MB |
+| pi-schema (no eval) | 346 ms | 3.4 µs | 31.8 MB | 58.1 MB |
+| ata (no eval) | 572 ms | 5.82 µs | 151 MB | 154 MB |
+| cfworker (no eval) | 538 ms | 24.6 µs | 23.4 MB | 24.5 MB |
+| TypeBox (no eval) | 474 ms | 30.2 µs | **2.3 MB** | **3.66 MB** |
 
 ### Schemas that arrive in requests
 
-In workerd, one long-lived instance or provider compiles a schema that it has not seen, calls it once and drops the validator. Memory that keeps growing means that the schemas are being retained. These schemas differ by one property name. In a separate run where each also had its own enum and pattern and was sent invalid data, this package's provider grew the heap by up to 14 MB before levelling off.
+In workerd, one long-lived instance or provider compiles a schema that it has not seen, calls it once and drops the validator. Memory that keeps growing means that the schemas are being retained. These schemas differ by one property name. In a separate run where each also had its own enum and pattern and was sent invalid data, this package's provider grew the heap by up to 15 MB before levelling off.
 
 |  | Copy, compile and call | Heap growth after 10,000 | After 20,000 |
 | :-- | --: | --: | --: |
-| schema | **11.7 µs** | 908 kB | 758 kB |
+| schema | 12 µs | 894 kB | 775 kB |
 | Ajv | EvalError | EvalError | EvalError |
-| TypeBox | 74.4 µs | 751 kB | 785 kB |
-| pi-schema (no eval) | 14.9 µs | 509 kB | 436 kB |
-| ata (no eval) | 37.1 µs | 1.18 MB | 1.25 MB |
-| cfworker (no eval) | 33.8 µs | 395 kB | 401 kB |
-| @modelcontextprotocol/schema/mcp | 13.1 µs | 796 kB | 688 kB |
+| TypeBox | 74.1 µs | 750 kB | 775 kB |
+| pi-schema (no eval) | 15.3 µs | 403 kB | 441 kB |
+| ata (no eval) | 37.5 µs | 1.19 MB | 1.25 MB |
+| cfworker (no eval) | 33.4 µs | 395 kB | 401 kB |
+| @modelcontextprotocol/schema/mcp | **11.1 µs** | 632 kB | 681 kB |
 | SDK Ajv provider | EvalError | EvalError | EvalError |
-| SDK cfworker provider | 30.9 µs | **364 kB** | **366 kB** |
+| SDK cfworker provider | 30.9 µs | **365 kB** | **367 kB** |
 
 ### Outside MCP
 
@@ -265,15 +265,15 @@ In Node, with one [synthetic schema](bench/use-cases.ts) at a time: an order sen
 
 |  | API body | invalid | 1 MB array | invalid | Tree | invalid |
 | :-- | --: | --: | --: | --: | --: | --: |
-| schema | 169 ns | 308 ns | 307 µs | 285 µs | **4.41 µs** | **4.71 µs** |
-| Ajv | 242 ns | 298 ns | 481 µs | 483 µs | 12.8 µs | 13.4 µs |
-| ata | **158 ns** | **247 ns** | **144 µs** | **191 µs** | 4.71 µs | 11 µs |
-| TypeBox | 418 ns | 24.3 µs | 272 µs | 99.3 ms | 22.4 µs | 2.96 ms |
-| schema (no eval) | 218 ns | 387 ns | 296 µs | 295 µs | 6.63 µs | 6.9 µs |
-| pi-schema (no eval) | 364 ns | 3.9 µs | 621 µs | 3.12 ms | 8.94 µs | 81 µs |
-| ata (no eval) | 379 ns | 2.13 µs | 3.95 ms | 10.6 ms | 12.5 µs | 95.5 µs |
-| cfworker (no eval) | 13.9 µs | 14.2 µs | 60.7 ms | 62 ms | 873 µs | 877 µs |
-| TypeBox (no eval) | 21.6 µs | 38.4 µs | 88.1 ms | 187 ms | 2.76 ms | 5.69 ms |
+| schema | **149 ns** | 244 ns | 191 µs | **189 µs** | 4.85 µs | **5.04 µs** |
+| Ajv | 245 ns | 292 ns | 479 µs | 482 µs | 12.9 µs | 13 µs |
+| ata | 157 ns | **242 ns** | **143 µs** | 192 µs | **4.75 µs** | 11.5 µs |
+| TypeBox | 424 ns | 24.7 µs | 272 µs | 99 ms | 21.7 µs | 2.89 ms |
+| schema (no eval) | 237 ns | 397 ns | 349 µs | 348 µs | 7.97 µs | 7.95 µs |
+| pi-schema (no eval) | 354 ns | 3.87 µs | 619 µs | 3.16 ms | 8.99 µs | 80.5 µs |
+| ata (no eval) | 395 ns | 2.15 µs | 4.02 ms | 10.4 ms | 12.3 µs | 96.1 µs |
+| cfworker (no eval) | 14.1 µs | 14.4 µs | 60.7 ms | 61.5 ms | 869 µs | 881 µs |
+| TypeBox (no eval) | 21.9 µs | 38.2 µs | 86.4 ms | 189 ms | 2.82 ms | 5.76 ms |
 
 ## Each server in Node
 
@@ -281,61 +281,61 @@ In Node, with one [synthetic schema](bench/use-cases.ts) at a time: an order sen
 
 | Source (schemas) | schema | Ajv | ata | TypeBox | schema (no eval) | pi-schema (no eval) | ata (no eval) | cfworker (no eval) | TypeBox (no eval) |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| GitHub (317) | 423 ns ±1% | 1.21 µs ±1% | 1.27 µs ±1% | 2.06 µs ±5% | **392 ns** ±0% | 457 ns ±1% | 1.03 µs ±0% | 13.2 µs ±0% | 17.2 µs ±1% |
-| MCP protocol (88) | 212 ns ±0% | 497 ns ±2% | **116 ns** ±0% | 142 ns ±0% | 294 ns ±0% | 253 ns ±0% | 690 ns ±1% | 14.8 µs ±1% | 22.7 µs ±1% |
-| XcodeBuildMCP (48) | 251 ns ±2% | 601 ns ±0% | **207 ns** ±0% | 566 ns ±0% | 385 ns ±2% | 377 ns ±1% | 848 ns ±0% | 28.1 µs ±1% | 44.2 µs ±1% |
-| Chrome DevTools (33) | 76.6 ns ±0% | 93.1 ns ±0% | 107 ns ±1% | 166 ns ±1% | 85.6 ns ±1% | **75.3 ns** ±4% | 151 ns ±0% | 2.76 µs ±1% | 5.13 µs ±0% |
-| Filesystem (28) | 45.3 ns ±2% | 44.9 ns ±1% | **41.5 ns** ±2% | 47.7 ns ±3% | 53.4 ns ±0% | 51.1 ns ±1% | 111 ns ±1% | 3.13 µs ±2% | 4.02 µs ±0% |
-| Playwright (25) | **69.2 ns** ±1% | 82.5 ns ±0% | 99.8 ns ±1% | 156 ns ±1% | 80.4 ns ±2% | 80.4 ns ±0% | 147 ns ±0% | 2.66 µs ±3% | 4.99 µs ±0% |
-| Memory (18) | **87 ns** ±1% | 94.8 ns ±0% | 89.3 ns ±0% | 102 ns ±0% | 103 ns ±0% | 162 ns ±0% | 312 ns ±1% | 9.57 µs ±1% | 15.4 µs ±0% |
+| GitHub (317) | **367 ns** ±1% | 1.24 µs ±1% | 1.26 µs ±1% | 2.2 µs ±1% | 395 ns ±2% | 454 ns ±0% | 1.03 µs ±1% | 13.4 µs ±1% | 17.8 µs ±5% |
+| MCP protocol (88) | 129 ns ±0% | 493 ns ±2% | **118 ns** ±0% | 143 ns ±2% | 294 ns ±1% | 256 ns ±0% | 678 ns ±1% | 14.9 µs ±1% | 22.7 µs ±1% |
+| XcodeBuildMCP (48) | **194 ns** ±1% | 596 ns ±1% | 209 ns ±1% | 567 ns ±0% | 504 ns ±0% | 378 ns ±0% | 853 ns ±0% | 29.6 µs ±3% | 44.1 µs ±1% |
+| Chrome DevTools (33) | 76.3 ns ±1% | 91.5 ns ±1% | 109 ns ±0% | 166 ns ±1% | 84.5 ns ±0% | **72.6 ns** ±0% | 151 ns ±0% | 2.82 µs ±5% | 5.12 µs ±1% |
+| Filesystem (28) | 44.8 ns ±1% | 44.1 ns ±1% | **40.4 ns** ±2% | 46.8 ns ±2% | 52.2 ns ±0% | 50.5 ns ±1% | 111 ns ±1% | 3.16 µs ±1% | 4.12 µs ±0% |
+| Playwright (25) | **69.3 ns** ±0% | 85 ns ±1% | 100 ns ±0% | 155 ns ±1% | 75.6 ns ±2% | 79.9 ns ±0% | 147 ns ±0% | 2.6 µs ±0% | 4.97 µs ±1% |
+| Memory (18) | **86.7 ns** ±1% | 94.5 ns ±0% | 88.9 ns ±0% | 101 ns ±1% | 103 ns ±0% | 162 ns ±0% | 307 ns ±0% | 9.62 µs ±0% | 15.4 µs ±0% |
 
 ### Valid, in bursts
 
 | Source (schemas) | schema | Ajv | ata | TypeBox | schema (no eval) | pi-schema (no eval) | ata (no eval) | cfworker (no eval) | TypeBox (no eval) |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| GitHub (317) | **147 ns** ±1% | 267 ns ±4% | 165 ns ±1% | 553 ns ±4% | 170 ns ±0% | 245 ns ±2% | 364 ns ±0% | 11.1 µs ±0% | 15.3 µs ±0% |
-| MCP protocol (88) | 114 ns ±0% | 263 ns ±4% | **48.7 ns** ±0% | 74.5 ns ±0% | 164 ns ±1% | 176 ns ±1% | 401 ns ±0% | 13.5 µs ±0% | 21.5 µs ±1% |
-| XcodeBuildMCP (48) | **112 ns** ±1% | 346 ns ±0% | 123 ns ±0% | 356 ns ±0% | 277 ns ±3% | 301 ns ±1% | 536 ns ±1% | 26.3 µs ±1% | 42.7 µs ±1% |
-| Chrome DevTools (33) | **26.6 ns** ±1% | 46.6 ns ±3% | 44.7 ns ±1% | 84.3 ns ±0% | 31.5 ns ±0% | 37.9 ns ±0% | 87.9 ns ±0% | 2.63 µs ±1% | 4.92 µs ±0% |
-| Filesystem (28) | **20.2 ns** ±0% | 23.6 ns ±0% | 20.2 ns ±0% | 22.6 ns ±0% | 25.8 ns ±0% | 37 ns ±1% | 73.4 ns ±0% | 2.93 µs ±0% | 3.93 µs ±0% |
-| Playwright (25) | **27.3 ns** ±0% | 43 ns ±2% | 45.8 ns ±0% | 85.8 ns ±0% | 32 ns ±1% | 40.3 ns ±0% | 88.2 ns ±1% | 2.57 µs ±1% | 4.82 µs ±1% |
-| Memory (18) | **49.2 ns** ±0% | 60.4 ns ±0% | 50.6 ns ±0% | 59.2 ns ±0% | 60.2 ns ±0% | 128 ns ±0% | 229 ns ±1% | 9.35 µs ±0% | 15 µs ±0% |
+| GitHub (317) | **109 ns** ±0% | 251 ns ±1% | 164 ns ±0% | 441 ns ±0% | 184 ns ±1% | 242 ns ±0% | 367 ns ±0% | 11.7 µs ±0% | 15.2 µs ±1% |
+| MCP protocol (88) | 59 ns ±1% | 264 ns ±4% | **48.9 ns** ±0% | 74.3 ns ±0% | 179 ns ±1% | 176 ns ±0% | 398 ns ±1% | 13.6 µs ±0% | 21.4 µs ±1% |
+| XcodeBuildMCP (48) | **93.3 ns** ±0% | 379 ns ±9% | 122 ns ±1% | 448 ns ±21% | 393 ns ±2% | 302 ns ±2% | 534 ns ±1% | 25.8 µs ±1% | 42.7 µs ±1% |
+| Chrome DevTools (33) | **29.1 ns** ±0% | 44.8 ns ±1% | 44.2 ns ±1% | 83.5 ns ±0% | 33.4 ns ±0% | 37.8 ns ±1% | 88.6 ns ±0% | 2.69 µs ±5% | 4.94 µs ±1% |
+| Filesystem (28) | 20.9 ns ±0% | 23.5 ns ±0% | **20.3 ns** ±1% | 22.7 ns ±0% | 26.8 ns ±0% | 36.7 ns ±0% | 74.1 ns ±1% | 3.12 µs ±5% | 3.97 µs ±0% |
+| Playwright (25) | **29.6 ns** ±0% | 43.2 ns ±1% | 45.7 ns ±0% | 86.2 ns ±0% | 32.6 ns ±0% | 39.9 ns ±0% | 87.7 ns ±1% | 2.55 µs ±1% | 4.8 µs ±0% |
+| Memory (18) | **48.3 ns** ±0% | 60.5 ns ±0% | 50.7 ns ±0% | 59 ns ±0% | 60.6 ns ±0% | 130 ns ±0% | 229 ns ±0% | 9.41 µs ±1% | 15.3 µs ±1% |
 
 ### 20% invalid
 
 | Source (schemas) | schema | Ajv | ata | TypeBox | schema (no eval) | pi-schema (no eval) | ata (no eval) | cfworker (no eval) | TypeBox (no eval) |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| GitHub (317) | 646 ns ±2% | 1.53 µs ±1% | 1.95 µs ±8% | 6.88 µs ±6% | **548 ns** ±1% | 1.31 µs ±1% | 1.88 µs ±16% | 13.8 µs ±5% | 19.6 µs ±4% |
-| MCP protocol (88) | 390 ns ±2% | 782 ns ±1% | **349 ns** ±1% | 5.76 µs ±1% | 426 ns ±1% | 2.41 µs ±0% | 1.19 µs ±0% | 14.8 µs ±2% | 26.4 µs ±0% |
-| XcodeBuildMCP (48) | **613 ns** ±3% | 943 ns ±0% | 735 ns ±0% | 12.2 µs ±0% | 619 ns ±0% | 1.49 µs ±1% | 1.65 µs ±1% | 31.3 µs ±2% | 50.6 µs ±0% |
-| Chrome DevTools (33) | **109 ns** ±0% | 126 ns ±2% | 162 ns ±2% | 1.35 µs ±0% | 119 ns ±0% | 374 ns ±0% | 287 ns ±0% | 2.7 µs ±0% | 5.76 µs ±1% |
-| Filesystem (28) | **84.8 ns** ±0% | **84.8 ns** ±0% | 89.2 ns ±0% | 1.23 µs ±0% | 94.4 ns ±0% | 320 ns ±1% | 236 ns ±0% | 3.4 µs ±1% | 4.86 µs ±1% |
-| Playwright (25) | **104 ns** ±0% | 116 ns ±1% | 151 ns ±1% | 1.36 µs ±1% | 117 ns ±1% | 363 ns ±1% | 293 ns ±0% | 2.68 µs ±0% | 5.74 µs ±2% |
-| Memory (18) | 131 ns ±0% | **129 ns** ±1% | 136 ns ±1% | 3.57 µs ±1% | 154 ns ±0% | 584 ns ±0% | 585 ns ±1% | 9.62 µs ±0% | 17.8 µs ±0% |
+| GitHub (317) | 507 ns ±0% | 1.54 µs ±0% | 2.49 µs ±0% | 7.16 µs ±0% | **492 ns** ±0% | 1.3 µs ±1% | 1.69 µs ±6% | 13.4 µs ±0% | 20.4 µs ±0% |
+| MCP protocol (88) | **273 ns** ±1% | 784 ns ±0% | 350 ns ±0% | 5.64 µs ±0% | 409 ns ±1% | 2.43 µs ±0% | 1.19 µs ±1% | 14.7 µs ±1% | 26.4 µs ±0% |
+| XcodeBuildMCP (48) | **538 ns** ±1% | 932 ns ±1% | 742 ns ±1% | 12.4 µs ±0% | 686 ns ±0% | 1.5 µs ±0% | 1.66 µs ±1% | 32 µs ±0% | 50 µs ±0% |
+| Chrome DevTools (33) | **115 ns** ±0% | 124 ns ±1% | 160 ns ±2% | 1.34 µs ±0% | 124 ns ±1% | 370 ns ±0% | 287 ns ±0% | 2.73 µs ±0% | 5.79 µs ±1% |
+| Filesystem (28) | 88 ns ±0% | **86.1 ns** ±0% | 92.1 ns ±0% | 1.25 µs ±0% | 102 ns ±1% | 322 ns ±1% | 237 ns ±0% | 3.31 µs ±0% | 4.84 µs ±0% |
+| Playwright (25) | **111 ns** ±0% | 117 ns ±1% | 149 ns ±0% | 1.33 µs ±0% | 121 ns ±0% | 362 ns ±1% | 290 ns ±0% | 2.7 µs ±0% | 5.76 µs ±1% |
+| Memory (18) | **130 ns** ±1% | 131 ns ±0% | 138 ns ±0% | 3.56 µs ±0% | 155 ns ±0% | 580 ns ±0% | 577 ns ±1% | 9.65 µs ±0% | 17.5 µs ±1% |
 
 ### Invalid, yes or no
 
 | Source (schemas) | schema | Ajv | ata | TypeBox | schema (no eval) | pi-schema (no eval) | ata (no eval) | cfworker (no eval) | TypeBox (no eval) |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| GitHub (317) | 586 ns ±1% | 874 ns ±3% | 871 ns ±1% | 1.11 µs ±3% | 583 ns ±0% | **310 ns** ±0% | 635 ns ±1% | 8.79 µs ±1% | 8.82 µs ±3% |
-| MCP protocol (88) | 571 ns ±1% | 327 ns ±0% | **94.1 ns** ±0% | 94.2 ns ±1% | 552 ns ±1% | 196 ns ±1% | 504 ns ±0% | 10.4 µs ±2% | 12.7 µs ±0% |
-| XcodeBuildMCP (48) | 897 ns ±1% | 427 ns ±0% | **150 ns** ±0% | 282 ns ±1% | 928 ns ±0% | 209 ns ±1% | 454 ns ±1% | 22 µs ±1% | 20.4 µs ±0% |
-| Chrome DevTools (33) | 139 ns ±1% | 85.6 ns ±1% | 94.1 ns ±2% | 133 ns ±0% | 152 ns ±1% | **69 ns** ±0% | 118 ns ±0% | 2.36 µs ±1% | 2.38 µs ±1% |
-| Filesystem (28) | 132 ns ±1% | 65.5 ns ±0% | **40.2 ns** ±1% | 43.7 ns ±3% | 152 ns ±0% | 50.8 ns ±1% | 101 ns ±1% | 2.51 µs ±0% | 2.29 µs ±0% |
-| Playwright (25) | 145 ns ±0% | 82 ns ±0% | 89 ns ±2% | 124 ns ±1% | 165 ns ±2% | **69.8 ns** ±0% | 123 ns ±0% | 2.39 µs ±1% | 2.49 µs ±0% |
-| Memory (18) | 161 ns ±0% | 105 ns ±0% | **75 ns** ±1% | 79.8 ns ±0% | 195 ns ±0% | 117 ns ±1% | 238 ns ±0% | 6.72 µs ±1% | 8.84 µs ±0% |
+| GitHub (317) | 543 ns ±0% | 855 ns ±0% | 860 ns ±1% | 1.2 µs ±1% | 488 ns ±1% | **315 ns** ±0% | 642 ns ±0% | 8.97 µs ±1% | 8.44 µs ±0% |
+| MCP protocol (88) | 472 ns ±1% | 328 ns ±1% | 95.5 ns ±0% | **93.5 ns** ±0% | 510 ns ±1% | 197 ns ±0% | 500 ns ±0% | 11.3 µs ±2% | 12.6 µs ±0% |
+| XcodeBuildMCP (48) | 923 ns ±0% | 425 ns ±1% | **149 ns** ±0% | 284 ns ±0% | 815 ns ±1% | 210 ns ±1% | 449 ns ±1% | 23.7 µs ±6% | 20.6 µs ±1% |
+| Chrome DevTools (33) | 134 ns ±1% | 84.9 ns ±0% | 96.1 ns ±0% | 132 ns ±0% | 149 ns ±0% | **69.3 ns** ±1% | 119 ns ±0% | 2.42 µs ±5% | 2.39 µs ±0% |
+| Filesystem (28) | 126 ns ±0% | 66.4 ns ±0% | **39.6 ns** ±1% | 43.1 ns ±0% | 150 ns ±0% | 50.4 ns ±0% | 100 ns ±1% | 2.57 µs ±0% | 2.28 µs ±0% |
+| Playwright (25) | 150 ns ±0% | 83.3 ns ±1% | 88.8 ns ±0% | 125 ns ±1% | 166 ns ±1% | **69.4 ns** ±1% | 123 ns ±0% | 2.35 µs ±1% | 2.48 µs ±0% |
+| Memory (18) | 151 ns ±1% | 106 ns ±0% | **75.4 ns** ±1% | 79.4 ns ±0% | 193 ns ±1% | 119 ns ±1% | 241 ns ±1% | 6.75 µs ±0% | 8.9 µs ±1% |
 
 ### Invalid, all errors
 
 | Source (schemas) | schema | Ajv | ata | TypeBox | schema (no eval) | pi-schema (no eval) | ata (no eval) | cfworker (no eval) | TypeBox (no eval) |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| GitHub (317) | 744 ns ±0% | 1.69 µs ±2% | 2.62 µs ±7% | 23.1 µs ±0% | **732 ns** ±1% | 3.87 µs ±0% | 2.96 µs ±1% | 14.4 µs ±3% | 29.9 µs ±0% |
-| MCP protocol (88) | 681 ns ±1% | **662 ns** ±0% | 882 ns ±1% | 25.7 µs ±2% | 673 ns ±1% | 10.1 µs ±0% | 2.53 µs ±0% | 13.9 µs ±2% | 37.5 µs ±0% |
-| XcodeBuildMCP (48) | 1.24 µs ±1% | **940 ns** ±0% | 1.87 µs ±0% | 53.7 µs ±1% | 1.26 µs ±1% | 5.05 µs ±1% | 3.98 µs ±1% | 28.1 µs ±0% | 70.5 µs ±2% |
-| Chrome DevTools (33) | 164 ns ±1% | **152 ns** ±2% | 199 ns ±1% | 5.59 µs ±1% | 176 ns ±1% | 1.35 µs ±0% | 621 ns ±1% | 2.63 µs ±0% | 7.9 µs ±0% |
-| Filesystem (28) | 160 ns ±0% | **122 ns** ±1% | 145 ns ±0% | 5.61 µs ±1% | 179 ns ±0% | 1.25 µs ±1% | 566 ns ±0% | 3.64 µs ±0% | 7.91 µs ±0% |
-| Playwright (25) | 165 ns ±0% | **145 ns** ±0% | 200 ns ±1% | 5.62 µs ±1% | 185 ns ±0% | 1.3 µs ±2% | 655 ns ±1% | 2.85 µs ±0% | 7.96 µs ±0% |
-| Memory (18) | 194 ns ±0% | **165 ns** ±0% | 188 ns ±1% | 16.2 µs ±1% | 238 ns ±0% | 2 µs ±0% | 1.4 µs ±1% | 9.35 µs ±0% | 25.4 µs ±1% |
+| GitHub (317) | 669 ns ±1% | 1.66 µs ±1% | 2.9 µs ±2% | 23.4 µs ±0% | **603 ns** ±0% | 3.86 µs ±1% | 2.96 µs ±1% | 13.7 µs ±1% | 29.7 µs ±1% |
+| MCP protocol (88) | **587 ns** ±0% | 669 ns ±0% | 898 ns ±1% | 25.6 µs ±0% | 635 ns ±1% | 10.2 µs ±0% | 2.51 µs ±0% | 13.6 µs ±0% | 37.8 µs ±0% |
+| XcodeBuildMCP (48) | 1.28 µs ±1% | **930 ns** ±0% | 1.88 µs ±0% | 53.2 µs ±0% | 1.16 µs ±0% | 5.05 µs ±0% | 4.01 µs ±1% | 27.9 µs ±1% | 69.9 µs ±0% |
+| Chrome DevTools (33) | 170 ns ±1% | **150 ns** ±1% | 199 ns ±0% | 5.57 µs ±0% | 185 ns ±2% | 1.36 µs ±1% | 623 ns ±1% | 2.69 µs ±1% | 7.95 µs ±1% |
+| Filesystem (28) | 164 ns ±0% | **125 ns** ±0% | 148 ns ±0% | 5.73 µs ±1% | 194 ns ±1% | 1.26 µs ±1% | 567 ns ±0% | 3.89 µs ±5% | 7.98 µs ±0% |
+| Playwright (25) | 177 ns ±1% | **147 ns** ±1% | 196 ns ±0% | 5.56 µs ±0% | 195 ns ±0% | 1.3 µs ±1% | 652 ns ±0% | 2.81 µs ±0% | 8 µs ±0% |
+| Memory (18) | 193 ns ±1% | **163 ns** ±1% | 187 ns ±1% | 16.5 µs ±0% | 240 ns ±0% | 1.98 µs ±1% | 1.4 µs ±1% | 9.39 µs ±1% | 25.2 µs ±1% |
 
 ## Method
 

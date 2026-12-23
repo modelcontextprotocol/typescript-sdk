@@ -258,7 +258,7 @@ ${table({ 'gateway-distinct': '' }, gateway)}
 
 ### Schemas that arrive in requests
 
-In workerd, one long-lived instance or provider compiles a schema that it has not seen, calls it once and drops the validator. Memory that keeps growing means that the schemas are being retained. These schemas differ by one property name. In a separate run where each also had its own enum and pattern and was sent invalid data, this package's provider grew the heap by up to 14 MB before levelling off.
+In workerd, one long-lived instance or provider compiles a schema that it has not seen, calls it once and drops the validator. Memory that keeps growing means that the schemas are being retained. These schemas differ by one property name. In a separate run where each also had its own enum and pattern and was sent invalid data, this package's provider grew the heap by up to 15 MB before levelling off.
 
 ${table({ churn: '' }, [
     ['Copy, compile and call', 'compile'],
