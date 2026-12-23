@@ -2636,11 +2636,12 @@ export class Client extends Protocol<ClientContext> {
         }
 
         const { autoRefresh, debounceMs } = parseResult.data;
+        const { onChanged: callback } = options;
 
         // A throwing callback is reported on `onerror`; it must not be called again with its own error as a failed refresh.
         const onChanged = (error: Error | null, items: T[] | null): void => {
             try {
-                options.onChanged(error, items);
+                callback(error, items);
             } catch (callbackError) {
                 this.onerror?.(new Error(`Uncaught error in ${listType} listChanged callback: ${callbackError}`, { cause: callbackError }));
             }
@@ -2652,13 +2653,15 @@ export class Client extends Protocol<ClientContext> {
                 return;
             }
 
+            let items: T[];
             try {
-                const items = await fetcher();
-                onChanged(null, items);
+                items = await fetcher();
             } catch (error) {
                 const newError = error instanceof Error ? error : new Error(String(error));
                 onChanged(newError, null);
+                return;
             }
+            onChanged(null, items);
         };
 
         const handler = () => {
