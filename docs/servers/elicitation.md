@@ -55,7 +55,8 @@ const client = new Client({ name: 'feedback-host', version: '1.0.0' }, { capabil
 
 client.setRequestHandler('elicitation/create', async request => {
     if (request.params.mode === 'url') {
-        // Open request.params.url in the user's browser; answer when they finish.
+        // Show request.params.url to the user and open it if they consent.
+        // 'accept' only means they agreed to open the link — not that they finished there.
         return { action: 'accept' };
     }
     // Render request.params.requestedSchema as a form; return what the user typed.
@@ -167,6 +168,8 @@ A client that declares `elicitation: { form: { applyDefaults: true } }` — an S
 **URL mode** replaces the form with a browser flow: pass `url` and a unique `elicitationId` instead of `requestedSchema`.
 
 ```ts source="../../examples/guides/servers/elicitation.examples.ts#registerTool_elicitUrl"
+const linkedAccounts = new Set<string>();
+
 server.registerTool(
     'link-account',
     {
@@ -174,6 +177,9 @@ server.registerTool(
         inputSchema: z.object({ provider: z.string() })
     },
     async ({ provider }, ctx) => {
+        if (linkedAccounts.has(provider)) {
+            return { content: [{ type: 'text', text: `Linked ${provider}.` }] };
+        }
         const result = await ctx.mcpReq.elicitInput({
             mode: 'url',
             message: `Sign in to ${provider} to link your account`,
@@ -183,23 +189,31 @@ server.registerTool(
         if (result.action !== 'accept') {
             return { content: [{ type: 'text', text: `Sign-in ${result.action}.` }] };
         }
+        // In URL mode, 'accept' only means the user agreed to open the URL —
+        // check the server's own out-of-band record before claiming completion.
+        if (!linkedAccounts.has(provider)) {
+            return {
+                content: [{ type: 'text', text: `Opened ${provider} sign-in — not finished yet.` }]
+            };
+        }
         return { content: [{ type: 'text', text: `Linked ${provider}.` }] };
     }
 );
 ```
 
-The client opens the URL and answers once the end user finishes there; whatever the page collects — credentials, payment details, API keys — stays in the browser and never crosses the MCP connection. The handler's `url` branch above accepts, so `link-account` returns:
+In URL mode, `accept` only means the end user agreed to open the link — it does **not** mean the external sign-in or payment has finished. Whatever the page collects — credentials, payment details, API keys — stays in the browser and never crosses the MCP connection; only your server's own out-of-band record (for example, an OAuth callback or payment webhook) proves completion. Because the handler's `url` branch accepts before any callback has run, `link-account` reports that the flow is not finished yet:
 
 ```
-[ { type: 'text', text: 'Linked github.' } ]
+[ { type: 'text', text: 'Opened github sign-in — not finished yet.' } ]
 ```
 
 ## Signal that the URL flow finished
 
-The client learns that the end user finished at the URL from a `notifications/elicitation/complete` notification that carries the same `elicitationId`. `server.server.createElicitationCompletionNotifier` returns the function that sends it — keep it where your callback endpoint can reach it, and pass `relatedRequestId` so the notification rides the in-flight tool call. Raise the request `timeout` too — the default is 60 seconds, and a person is on the other end of this one — and forward `ctx.mcpReq.signal` so a cancelled tool call also cancels the parked elicitation.
+The client learns that the end user finished at the URL from a `notifications/elicitation/complete` notification that carries the same `elicitationId`. `server.server.createElicitationCompletionNotifier` returns the function that sends it — keep it where your callback endpoint can reach it, and record completion in your server's own state before sending the notification.
 
 ```ts source="../../examples/guides/servers/elicitation.examples.ts#createElicitationCompletionNotifier_connectCalendar"
-const pendingFlows = new Map<string, () => Promise<void>>();
+const pendingFlows = new Map<string, { provider: string; notify: () => Promise<void> }>();
+const connectedCalendars = new Set<string>();
 
 server.registerTool(
     'connect-calendar',
@@ -208,77 +222,78 @@ server.registerTool(
         inputSchema: z.object({ provider: z.string() })
     },
     async ({ provider }, ctx) => {
-        const elicitationId = crypto.randomUUID();
-        pendingFlows.set(
-            elicitationId,
-            server.server.createElicitationCompletionNotifier(elicitationId, { relatedRequestId: ctx.mcpReq.id })
-        );
-        try {
-            const result = await ctx.mcpReq.elicitInput(
-                {
-                    mode: 'url',
-                    message: `Grant ${provider} calendar access`,
-                    url: `https://calendar.example.com/consent/${encodeURIComponent(provider)}?state=${elicitationId}`,
-                    elicitationId
-                },
-                // a person is on the other end (the default timeout is 60 s); the signal
-                // cancels the parked elicitation if the tool call itself is cancelled
-                { timeout: 10 * 60_000, signal: ctx.mcpReq.signal }
-            );
-            if (result.action !== 'accept') {
-                return { content: [{ type: 'text', text: `Consent ${result.action}.` }] };
-            }
+        if (connectedCalendars.has(provider)) {
             return { content: [{ type: 'text', text: `Connected ${provider}.` }] };
-        } finally {
-            pendingFlows.delete(elicitationId);
         }
+        const elicitationId = crypto.randomUUID();
+        pendingFlows.set(elicitationId, {
+            provider,
+            notify: server.server.createElicitationCompletionNotifier(elicitationId)
+        });
+        const result = await ctx.mcpReq.elicitInput(
+            {
+                mode: 'url',
+                message: `Grant ${provider} calendar access`,
+                url: `https://calendar.example.com/consent/${encodeURIComponent(provider)}?state=${elicitationId}`,
+                elicitationId
+            },
+            { signal: ctx.mcpReq.signal }
+        );
+        if (result.action !== 'accept') {
+            pendingFlows.delete(elicitationId);
+            return { content: [{ type: 'text', text: `Consent ${result.action}.` }] };
+        }
+        if (!connectedCalendars.has(provider)) {
+            return {
+                content: [{ type: 'text', text: `Consent link opened for ${provider} — finish in your browser and try again.` }]
+            };
+        }
+        return { content: [{ type: 'text', text: `Connected ${provider}.` }] };
     }
 );
 
 // The hosted flow redirects back to your server with the id in `state`; that
-// endpoint sends the notification.
+// callback endpoint records completion and sends the notification.
 async function completeFlow(elicitationId: string): Promise<void> {
-    await pendingFlows.get(elicitationId)?.();
+    const flow = pendingFlows.get(elicitationId);
+    if (!flow) return;
+    connectedCalendars.add(flow.provider);
+    pendingFlows.delete(elicitationId);
+    await flow.notify();
 }
 ```
 
-On the client, hold the `elicitation/create` answer until the notification names the `elicitationId` the request carried, and let `ctx.mcpReq.signal` release it when the server cancels — a timed-out or abandoned flow must not leave the handler waiting.
+On the client, answer `elicitation/create` with `{ action: 'accept' }` as soon as the user agrees to open the URL — do not hold that response waiting for `notifications/elicitation/complete`. Handle the completion notification separately so the host knows when the out-of-band flow finished and can update its UI or retry the tool call.
 
 ```ts source="../../examples/guides/servers/elicitation.examples.ts#setNotificationHandler_elicitationComplete"
-const finished = new Map<string, () => void>();
+const completedIds = new Set<string>();
 
 client.setNotificationHandler('notifications/elicitation/complete', notification => {
     console.log('URL flow finished:', notification.params.elicitationId);
-    finished.get(notification.params.elicitationId)?.();
-    finished.delete(notification.params.elicitationId);
+    completedIds.add(notification.params.elicitationId);
 });
 
-client.setRequestHandler('elicitation/create', async (request, ctx) => {
+client.setRequestHandler('elicitation/create', async request => {
     if (request.params.mode === 'url') {
-        // Open request.params.url in the user's browser; answer once the server signals completion.
-        const { elicitationId } = request.params;
-        const done = await new Promise<'complete' | 'cancelled'>(resolve => {
-            finished.set(elicitationId, () => resolve('complete'));
-            ctx.mcpReq.signal.addEventListener('abort', () => {
-                finished.delete(elicitationId);
-                resolve('cancelled');
-            });
-        });
-        return { action: done === 'complete' ? 'accept' : 'cancel' };
+        // Show request.params.url to the user and open it if they consent;
+        // do not hold this response waiting for notifications/elicitation/complete.
+        return { action: 'accept' };
     }
     return { action: 'accept', content: { rating: 5, comment: 'Smooth setup' } };
 });
 ```
 
-The host's own `tools/call` has the same 60-second default, so the caller raises it as well:
+Calling `connect-calendar` before the callback fires returns the pending message immediately:
 
 ```ts source="../../examples/guides/servers/elicitation.examples.ts#callTool_connectCalendar_timeout"
-const connecting = client.callTool({ name: 'connect-calendar', arguments: { provider: 'google' } }, { timeout: 10 * 60_000 });
+const opened = await client.callTool({ name: 'connect-calendar', arguments: { provider: 'google' } });
+console.log(opened.content);
 ```
 
-Let the callback endpoint run `completeFlow` with the id from `state`, and the client logs the notification before the tool result arrives (the id is fresh on every run):
+Once the callback endpoint runs `completeFlow` with the id from `state`, the server records completion and sends `notifications/elicitation/complete`, and calling `connect-calendar` again confirms the connection from server state (the id is fresh on every run):
 
 ```
+[ { type: 'text', text: 'Consent link opened for google — finish in your browser and try again.' } ]
 URL flow finished: c9a7bcfc-acc9-494c-8ce5-44c921232ea6
 [ { type: 'text', text: 'Connected google.' } ]
 ```
@@ -314,5 +329,5 @@ Elicitation only works against a client that declared the `elicitation` capabili
 - Form mode carries a `message` and a flat JSON-Schema `requestedSchema`; the SDK validates accepted content against it.
 - `result.action` is `accept`, `decline`, or `cancel`; `result.content` is present only on accept.
 - `default` on a `requestedSchema` field prefills the form; a client that declares `applyDefaults` fills the field in when the end user leaves it out.
-- URL mode hands the end user a browser flow — use it for anything sensitive; `createElicitationCompletionNotifier` returns the function that sends `notifications/elicitation/complete` so the client can answer.
+- URL mode hands the end user a browser flow — use it for anything sensitive. In URL mode, `accept` only means the user agreed to open the link; verify completion from your server's own out-of-band record, and use `createElicitationCompletionNotifier` to emit `notifications/elicitation/complete` when the flow finishes.
 - Calls against a client that never declared the `elicitation` capability fail before reaching the wire.

@@ -67,6 +67,11 @@ const REGISTRATION_SCHEMA: ElicitRequestFormParams['requestedSchema'] = {
 
 type Registration = { username: string; email: string; plan?: string };
 
+// Server-side record of providers linked via an out-of-band OAuth callback.
+// URL-mode `accept` only means the user agreed to open the URL — never treat it
+// as proof that the external sign-in finished.
+const linkedProviders = new Set<string>();
+
 function buildServer(reqCtx: McpRequestContext): McpServer {
     const server = new McpServer({ name: 'elicitation-example', version: '1.0.0' });
 
@@ -174,20 +179,24 @@ function buildServer(reqCtx: McpRequestContext): McpServer {
             inputSchema: z.object({ provider: z.string() })
         },
         async ({ provider }, ctx): Promise<CallToolResult | InputRequiredResult> => {
+            if (linkedProviders.has(provider)) {
+                return { content: [{ type: 'text', text: `linked ${provider}` }] };
+            }
             if (reqCtx.era === 'legacy') {
-                // 2025-era push style: send `elicitation/create` (mode: 'url')
-                // and, in parallel, simulate the out-of-band callback that
-                // fires when the user finishes the URL flow by sending
-                // `notifications/elicitation/complete` for the same id. The
-                // client waits for that notification before answering accept.
+                // 2025-era push style: send `elicitation/create` (mode: 'url').
+                // `accept` only means the user consented to open the URL; the
+                // simulated out-of-band callback below records completion in
+                // `linkedProviders` and sends `notifications/elicitation/complete`.
                 const elicitationId = randomUUID();
-                // Tie the completion notification to the in-flight request so on
-                // sessionful HTTP it travels over this POST's SSE response stream
-                // (rather than the standalone GET stream).
-                const notifyComplete = server.server.createElicitationCompletionNotifier(elicitationId, {
-                    relatedRequestId: ctx.mcpReq.id
-                });
-                setTimeout(() => void notifyComplete().catch(error => console.error('[server] complete notify failed:', error)), 50);
+                // Omit `relatedRequestId`: the client answers `accept` as soon as
+                // the user agrees to open the URL, so this tool call returns before
+                // the out-of-band callback fires and the completion notification
+                // travels over the session's standalone stream on HTTP.
+                const notifyComplete = server.server.createElicitationCompletionNotifier(elicitationId);
+                setTimeout(() => {
+                    linkedProviders.add(provider);
+                    void notifyComplete().catch(error => console.error('[server] complete notify failed:', error));
+                }, 50);
                 const params: ElicitRequestURLParams = {
                     mode: 'url',
                     message: `Sign in to ${provider} to link your account`,
@@ -195,13 +204,19 @@ function buildServer(reqCtx: McpRequestContext): McpServer {
                     elicitationId
                 };
                 const result = await ctx.mcpReq.elicitInput(params);
-                return { content: [{ type: 'text', text: result.action === 'accept' ? `linked ${provider}` : `link ${result.action}` }] };
+                if (result.action !== 'accept') {
+                    return { content: [{ type: 'text', text: `link ${result.action}` }] };
+                }
+                if (!linkedProviders.has(provider)) {
+                    return { content: [{ type: 'text', text: `sign-in opened for ${provider} — not finished yet` }] };
+                }
+                return { content: [{ type: 'text', text: `linked ${provider}` }] };
             }
             // 2026-07-28: URL elicitation rides the multi-round-trip flow. No
-            // elicitationId / complete notification — correlation is the
-            // server's own state across retries.
+            // elicitationId / complete notification — the server verifies its
+            // own out-of-band record (`linkedProviders`) instead of trusting `accept`.
             const auth = ctx.mcpReq.inputResponses?.['auth'] as { action?: string } | undefined;
-            if (auth?.action !== 'accept') {
+            if (!auth) {
                 return inputRequired({
                     inputRequests: {
                         auth: inputRequired.elicitUrl({
@@ -211,7 +226,27 @@ function buildServer(reqCtx: McpRequestContext): McpServer {
                     }
                 });
             }
+            if (auth.action !== 'accept') {
+                return { content: [{ type: 'text', text: `link ${auth.action}` }] };
+            }
+            if (!linkedProviders.has(provider)) {
+                return { content: [{ type: 'text', text: `sign-in opened for ${provider} — not finished yet` }] };
+            }
             return { content: [{ type: 'text', text: `linked ${provider}` }] };
+        }
+    );
+
+    // DEMO ONLY: simulates an out-of-band OAuth callback writing to
+    // `linkedProviders` (never expose a client-callable tool like this in a real server).
+    server.registerTool(
+        'demo_complete_link',
+        {
+            description: 'Demo stand-in for an out-of-band OAuth callback (never expose in production)',
+            inputSchema: z.object({ provider: z.string() })
+        },
+        async ({ provider }): Promise<CallToolResult> => {
+            linkedProviders.add(provider);
+            return { content: [{ type: 'text', text: `demo link recorded for ${provider}` }] };
         }
     );
 

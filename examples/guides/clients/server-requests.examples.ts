@@ -31,7 +31,8 @@ const client = new Client(
 //#region setRequestHandler_elicitation
 client.setRequestHandler('elicitation/create', async request => {
     if (request.params.mode === 'url') {
-        // Open request.params.url in the user's browser; answer when they finish.
+        // Show request.params.url to the user and open it if they consent.
+        // 'accept' only means they agreed to open the link — not that they finished there.
         return { action: 'accept' };
     }
     // Render request.params.requestedSchema as a form; return what the user entered.
