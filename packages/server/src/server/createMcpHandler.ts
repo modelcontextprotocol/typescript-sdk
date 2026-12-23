@@ -68,6 +68,7 @@ import { McpServer } from './mcp';
 import { paramHeaderSchemaFor } from './paramHeaderSources';
 import type { PerRequestResponseMode } from './perRequestTransport';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, readRequestBody, requestBodyTooLargeMessage, resolveMaxRequestBodySize } from './requestBody';
+import { isReserved, routeFor } from './routes';
 import { createScopeChallengeResponse, findScopeChallenge, scopeChallengeResourceMetadataUrl } from './scopeChallenge';
 import type { Server } from './server';
 import { installModernOnlyHandlers, seedClientIdentityFromEnvelope, serverIdentityOf } from './server';
@@ -291,7 +292,7 @@ function jsonRpcErrorResponse(httpStatus: number, code: number, message: string,
             error: { code, message, ...(data !== undefined && { data }) },
             id
         },
-        // This entry serves POST only, so every 405 it answers names POST (RFC 9110 §15.5.6).
+        // This entry serves MCP over POST only, so every 405 it answers names POST (RFC 9110 §15.5.6).
         { status: httpStatus, ...(httpStatus === 405 && { headers: { Allow: 'POST' } }) }
     );
 }
@@ -989,6 +990,20 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
 
     async function handle(request: Request, requestOptions?: McpHandlerRequestOptions): Promise<Response> {
         const authInfo = requestOptions?.authInfo;
+
+        if (isReserved(request)) {
+            // Extension routes are public documents, so the factory gets no authInfo.
+            const product = await factory({ era: 'modern', requestInfo: request });
+            const server = product instanceof McpServer ? product.server : product;
+            try {
+                await extensionsSettled(server);
+                const route = routeFor(server, request);
+                if (route) return await route(request);
+            } finally {
+                // close() skips onclose on an instance that never connected.
+                if (server.transport === undefined) server.onclose?.();
+            }
+        }
 
         // Content-Type check, answered before the body is read (parsed media
         // type — see isJsonContentType). Load-bearing for the modern leg,
