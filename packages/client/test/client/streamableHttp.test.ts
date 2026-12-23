@@ -360,13 +360,42 @@ describe('StreamableHTTPClientTransport', () => {
         transport.onerror = errorSpy;
 
         await expect(transport.send(message)).rejects.toThrow(
-            new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, 'Error POSTing to endpoint: Session not found', {
+            new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, 'Error POSTing to endpoint (HTTP 404): Session not found', {
                 status: 404,
                 statusText: 'Not Found',
                 text: 'Session not found'
             })
         );
         expect(errorSpy).toHaveBeenCalled();
+    });
+
+    it.each([
+        { status: 429, statusText: 'Too Many Requests', body: '{"error":"rate_limited"}' },
+        { status: 500, statusText: 'Internal Server Error', body: 'Internal server error' },
+        { status: 503, statusText: 'Service Unavailable', body: 'Service unavailable' }
+    ])('should include HTTP status $status in POST error message', async ({ status, statusText, body }) => {
+        const message: JSONRPCMessage = {
+            jsonrpc: '2.0',
+            method: 'test',
+            params: {},
+            id: 'test-id'
+        };
+
+        (globalThis.fetch as Mock).mockResolvedValueOnce({
+            ok: false,
+            status,
+            statusText,
+            text: () => Promise.resolve(body),
+            headers: new Headers()
+        });
+
+        const error = await transport.send(message).catch(e => e);
+        expect(error).toBeInstanceOf(SdkHttpError);
+        expect(error.code).toBe(SdkErrorCode.ClientHttpNotImplemented);
+        expect(error.status).toBe(status);
+        expect(error.statusText).toBe(statusText);
+        expect(error.data.text).toBe(body);
+        expect(error.message).toBe(`Error POSTing to endpoint (HTTP ${status}): ${body}`);
     });
 
     it('should handle non-streaming JSON response', async () => {
