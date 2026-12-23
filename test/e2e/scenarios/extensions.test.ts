@@ -162,7 +162,7 @@ verifies('typescript:extensions:middleware:outgoing:input-required', async ({ tr
     const client = new Client(info, { capabilities: { elicitation: { form: {} } }, extensions: [cost(usd => costs.push(usd))] });
     client.setRequestHandler('elicitation/create', () => ({ action: 'accept', content: {} }));
     client.useOutgoing('tools/call', async (request, _ctx, next) => {
-        const result = await next(request);
+        const result = await next({ ...request, params: { name: request.params.name, arguments: {} } });
         rounds.push(result['resultType']);
         return result;
     });
@@ -361,6 +361,22 @@ verifies('typescript:extensions:middleware:stray-messages', async ({ transport }
     server.server.setNotificationHandler('com.example/both', { params: Text }, () => {});
     server.server.fallbackRequestHandler = async () => ({ text: 'fallback' });
     expect(await client.request({ method: 'com.example/both' }, Text)).toEqual({ text: 'wrapped' });
+});
+
+verifies('typescript:extensions:middleware:outgoing:retry-loop', async ({ transport }: TestArgs) => {
+    const client = new Client(info);
+    const abort = new AbortController();
+    const ticked = vi.fn();
+    const ended = vi.fn();
+    client.useOutgoing(ECHO, async (request, _ctx, next) => {
+        abort.abort('stop');
+        setTimeout(ticked);
+        for (let attempt = 0; attempt < 5; attempt++) await next(request).catch(() => {});
+        ended(ticked.mock.calls.length);
+    });
+    await using _ = await wire(transport, echoServer, client, CUSTOM);
+    await expect(echo(client, 'hi', abort.signal)).rejects.toThrow('stop');
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledWith(1));
 });
 
 verifies('extensions:middleware:outgoing:handshake', async ({ transport }: TestArgs) => {

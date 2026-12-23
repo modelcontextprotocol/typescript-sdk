@@ -121,17 +121,24 @@ const SDK_META_KEYS = new Set([
     'progressToken'
 ]);
 
-// Middleware replaces only the params, and the `_meta` keys the SDK routes by come back if it drops them.
+const ANSWER_KEYS = new Set(['inputResponses', 'requestState']);
+
+// Middleware replaces only the params, and the keys the SDK added come back if it drops them.
 function paramsReplacer<T extends AnyMessage>(message: T): (changed: AnyMessage) => T {
     const { params: original, ...envelope } = message;
     const kept = Object.entries(original?._meta ?? {}).filter(([key]) => SDK_META_KEYS.has(key));
+    const answers = Object.entries(original ?? {}).filter(([key]) => ANSWER_KEYS.has(key) && isSpecRequestMethod(message.method));
     return ({ params }) => {
+        if (answers.length > 0) params = { ...Object.fromEntries(answers), ...params };
         for (const [key, value] of kept) {
             if (params?._meta?.[key] === undefined) params = { ...params, _meta: { ...params?._meta, [key]: value } };
         }
         return { ...envelope, ...(params && { params }) } as T;
     };
 }
+
+// The errors that failed a notification in its middleware rather than on the transport.
+export const middlewareErrors = new WeakSet<Error>();
 
 // Keeps a `next` that middleware never awaits from becoming an unhandled rejection.
 export function handled<T>(promise: Promise<T>): Promise<T> {
@@ -245,8 +252,6 @@ export class WireMiddleware {
 
         const { id, method } = request;
         const key = String(id);
-        this._running.add(key);
-        signal.addEventListener('abort', () => this._running.delete(key), { once: true });
         let sent = false;
         let failure: unknown;
         let finished = false;
@@ -258,17 +263,21 @@ export class WireMiddleware {
             this._awaiting.delete(String(sentId));
             return sentId;
         };
+        // Everything goes at the abort, because a later probe reuses the id while this middleware may still be running.
+        const release = () => {
+            this._running.delete(key);
+            this._held.delete(key);
+            stopWaiting();
+        };
+        this._running.add(key);
+        signal.addEventListener('abort', release, { once: true });
         const exchange = async (message: JSONRPCRequest): Promise<Result> => {
             signal.throwIfAborted();
             if (finished || this._sentIds.has(key)) {
                 throw new Error(`useOutgoing: next() sends "${method}" one at a time, before the middleware returns`);
             }
             const sentId = sent ? nextId?.() : id;
-            if (sentId === undefined) {
-                // Yields first, so a retry loop can't starve the timeout that ends it.
-                await new Promise(resolve => setTimeout(resolve));
-                throw failure ?? new Error(`useOutgoing: next() sends "${method}" only once`);
-            }
+            if (sentId === undefined) throw failure ?? new Error(`useOutgoing: next() sends "${method}" only once`);
             const sendOptions: TransportSendOptions = {
                 ...options,
                 ...(sent && { resumptionToken: undefined }),
@@ -300,7 +309,7 @@ export class WireMiddleware {
                 throw error;
             } finally {
                 signal.removeEventListener('abort', onAbort);
-                if (this._sentIds.get(key) === sentId) stopWaiting();
+                if (!signal.aborted && this._sentIds.get(key) === sentId) stopWaiting();
             }
             if ('result' in response) return response.result;
             failure = peerError = ProtocolError.fromError(response.error.code, response.error.message, response.error.data);
@@ -310,7 +319,13 @@ export class WireMiddleware {
             const middleware = stack[index];
             if (middleware === undefined) return exchange(message);
             const withParams = paramsReplacer(message);
-            const result = await middleware(message, { signal }, changed => handled(run(index + 1, withParams(changed))));
+            let failures = 0;
+            const rethrow = async (error: unknown): Promise<never> => {
+                // A repeated failure yields first, so a retry loop can't starve the event loop.
+                if (++failures > 1) await new Promise(resolve => setTimeout(resolve));
+                throw error;
+            };
+            const result = await middleware(message, { signal }, changed => handled(run(index + 1, withParams(changed)).catch(rethrow)));
             if (typeof result === 'object' && result !== null) return result;
             throw new SdkError(SdkErrorCode.InvalidResult, `useOutgoing: middleware on "${method}" returned no result`);
         };
@@ -318,13 +333,13 @@ export class WireMiddleware {
             finished = true;
             this._held.delete(key);
             const sentId = stopWaiting();
-            if (sentId !== undefined && !signal.aborted) cancel?.(sentId);
+            if (sentId !== undefined) cancel?.(sentId);
         };
 
         return run(0, request).then(
             result => {
-                finish();
                 if (signal.aborted) return;
+                finish();
                 // A result built locally gets the fields the wire requires; a peer that left them out does not.
                 const peerOmitted = response !== undefined && 'result' in response && !('resultType' in response.result);
                 const encoded = 'resultType' in result || peerOmitted ? result : codec.encodeResult(method, result);
@@ -332,8 +347,8 @@ export class WireMiddleware {
                 onresponse({ jsonrpc: '2.0', id, result: encoded });
             },
             error => {
-                finish();
                 if (signal.aborted) return;
+                finish();
                 if (peerError === undefined || error !== peerError) throw error;
                 this._running.delete(key);
                 onresponse({ jsonrpc: '2.0', id, error: { code: peerError.code, message: peerError.message, data: peerError.data } });

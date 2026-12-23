@@ -223,7 +223,7 @@ class ProbeWindow {
         this._savedOnClose = _transport.onclose;
     }
 
-    static async open(transport: Transport, middleware?: WireMiddleware): Promise<ProbeWindow> {
+    static async open(transport: Transport, middleware?: WireMiddleware, disposable = false): Promise<ProbeWindow> {
         const window = new ProbeWindow(transport, middleware);
         transport.onmessage = message => {
             const pending = window._pending;
@@ -244,7 +244,8 @@ class ProbeWindow {
         };
         transport.onclose = () => {
             const pending = window._pending;
-            if (pending !== undefined) {
+            // A disposable probe may exit once it has answered, so a reply that middleware still holds decides it.
+            if (pending !== undefined && !(disposable && middleware?.isHolding(pending.id))) {
                 window._pending = undefined;
                 pending.resolve({ kind: 'closed' });
             }
@@ -268,6 +269,7 @@ class ProbeWindow {
      * never collide with Protocol's numeric ids (e.g. on a shared stdio pipe).
      */
     async exchange(buildRequest: (id: string) => JSONRPCRequest, timeoutMs: number): Promise<RawProbeReply> {
+        if (this._closeDelivered && this._probeCounter > 0) return { kind: 'closed' };
         const id = `server-discover-probe-${++this._probeCounter}`;
         return new Promise<RawProbeReply>((resolve, reject) => {
             const settled = new AbortController();
@@ -500,7 +502,7 @@ export async function negotiateEra(
     const clientModernVersions = negotiation.kind === 'pin' ? [negotiation.version] : negotiation.modernVersions;
     const fallbackAvailable = negotiation.kind === 'auto' && negotiation.fallbackAvailable;
 
-    const window = await ProbeWindow.open(deps.transport, deps.middleware);
+    const window = await ProbeWindow.open(deps.transport, deps.middleware, deps.disposableProbe);
 
     const probe = async (): Promise<NegotiationResult> => {
         let requestedVersion = clientModernVersions[0]!;

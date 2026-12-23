@@ -594,6 +594,27 @@ verifies('extensions:middleware:events-stream', async ({ transport }: TestArgs) 
     await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
 });
 
+verifies('typescript:extensions:middleware:events-error', async ({ transport }: TestArgs) => {
+    const errors: string[] = [];
+    const { events, note } = noteEvents({ onerror: error => errors.push(error.message) });
+    const { client, clientEvents } = eventsClient();
+    const makeServer = () => {
+        const server = serving(events)();
+        server.server.useOutgoing('notifications/events/event', (event, _ctx, next) => {
+            if ((event.params?.data as Note).text === 'bad') throw new Error('middleware failed');
+            return next(event);
+        });
+        return server;
+    };
+    await using _ = await wire(transport, makeServer, client, EVENTS_WIRE);
+
+    const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push' });
+    for (const text of ['bad', 'good']) await note.emit({ data: { text } });
+    await vi.waitFor(() => expect(errors).toEqual(['middleware failed']));
+    expect(await take(subscription, 1)).toEqual([{ text: 'good' }]);
+    await subscription.cancel();
+});
+
 verifies('events:push:heartbeat-grant', async ({ transport }: TestArgs) => {
     const GRANT = 150;
     const events = new EventsExtension({ heartbeatMs: GRANT, checkIntervalMs: 50 });

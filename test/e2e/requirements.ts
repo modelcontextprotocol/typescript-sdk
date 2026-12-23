@@ -259,6 +259,19 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['entryModern'],
         note: 'Events exists on 2026-07-28 only'
     },
+    'typescript:extensions:middleware:events-error': {
+        source: 'sdk',
+        behavior: 'Server middleware that throws for one pushed event skips it and reports the error, and the stream stays open.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Events exists on 2026-07-28 only'
+    },
+    'typescript:extensions:middleware:outgoing:retry-loop': {
+        source: 'sdk',
+        behavior: 'Middleware that keeps retrying a refused next() does not stop timers from running.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
     'extensions:setup:async-failure-fails-connect': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior: "When an extension's async setup rejects, connect rejects with that error.",

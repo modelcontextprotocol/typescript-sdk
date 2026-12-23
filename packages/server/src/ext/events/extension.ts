@@ -1,5 +1,6 @@
 import type { EventDescriptor, ListEventsResult } from '@modelcontextprotocol/core/ext/events';
 import {
+    EVENTS_EVENT_NOTIFICATION,
     EVENTS_EXTENSION_ID,
     EVENTS_LIST_METHOD,
     EVENTS_POLL_METHOD,
@@ -331,7 +332,10 @@ export class EventsExtension implements ServerExtension {
             this.#modernOnly(server, () => this.#poll.handlePoll(params, requestCtx))
         );
         ctx.setRequestHandler(EVENTS_STREAM_METHOD, { params: StreamEventsRequestParamsSchema }, (params, requestCtx) =>
-            this.#modernOnly(server, () => this.#push.open(params, requestCtx, perRequestFlowOf(server.transport)))
+            this.#modernOnly(server, () => {
+                const filtered = server['_wireMiddleware'].has('outgoing', EVENTS_EVENT_NOTIFICATION);
+                return this.#push.open(params, requestCtx, perRequestFlowOf(server.transport), filtered);
+            })
         );
         ctx.setRequestHandler(EVENTS_SUBSCRIBE_METHOD, { params: SubscribeEventsRequestParamsSchema }, (params, requestCtx) =>
             this.#modernOnly(server, () =>

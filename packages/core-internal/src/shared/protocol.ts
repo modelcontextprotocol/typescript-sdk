@@ -65,7 +65,7 @@ import type { GuardedScope, ProtocolInstrumentation } from './instrumentation';
 import { outcomeForAbort, outcomeForError, runInScope, startScope, traceContextCarrier } from './instrumentation';
 import type { Transport, TransportSendOptions } from './transport';
 import type { IncomingMiddleware, MiddlewareMethod, OutgoingMiddleware, OutgoingRequestMiddleware, PendingRequest } from './wireMiddleware';
-import { handled, WireMiddleware } from './wireMiddleware';
+import { handled, middlewareErrors, WireMiddleware } from './wireMiddleware';
 
 /**
  * Callback for progress notifications.
@@ -1852,13 +1852,15 @@ export abstract class Protocol<ContextT extends BaseContext> {
         { stream, ...pending }: Pick<PendingRequest, 'headers' | 'nextId'> & { stream?: AbortController } = {}
     ): Promise<void> {
         const { method } = request;
+        const codec = this._resolveOutboundCodec(method);
+        const streamCloseCancels = codec.era === MODERN_WIRE_REVISION && transport.hasPerRequestStream === true;
         return this._wireMiddleware.send(transport, request, options, {
             signal,
-            codec: this._resolveOutboundCodec(method),
+            codec,
             onresponse: response => this._onresponse(response),
             ...pending,
             cancel: requestId => {
-                if (stream !== undefined || method === 'initialize') return stream?.abort();
+                if (streamCloseCancels || method === 'initialize') return stream?.abort();
                 const { relatedRequestId } = options;
                 this.notification({ method: 'notifications/cancelled', params: { requestId } }, { relatedRequestId }).catch(error =>
                     this._onerror(error)
@@ -1946,7 +1948,17 @@ export abstract class Protocol<ContextT extends BaseContext> {
 
     private _sendNotificationMessage(message: JSONRPCNotification, options?: TransportSendOptions, authInfo?: AuthInfo): Promise<void> {
         if (!this._wireMiddleware.has('outgoing', message.method)) return this._writeNotificationMessage(message, options);
-        return this._wireMiddleware.notify('outgoing', message, authInfo, changed => this._writeNotificationMessage(changed, options));
+        let writeFailed = false;
+        const write = (changed: JSONRPCNotification) =>
+            this._writeNotificationMessage(changed, options).catch(error => {
+                writeFailed = true;
+                throw error;
+            });
+        return this._wireMiddleware.notify('outgoing', message, authInfo, write).catch(error_ => {
+            const error = error_ instanceof Error ? error_ : new Error(String(error_), { cause: error_ });
+            if (!writeFailed) middlewareErrors.add(error);
+            throw error;
+        });
     }
 
     /** Writes an outbound notification to the transport, observed by the instrumentation when one is configured. */

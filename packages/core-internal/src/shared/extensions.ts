@@ -16,7 +16,7 @@ interface ExtensionState {
     readonly owned: ReadonlySet<string>;
     /** The installed extensions, including those whose `setup` has not run yet. */
     readonly extensions: readonly { readonly id: string }[];
-    /** The `ctx.requireCapability` checks, run before any message is processed. */
+    // The `ctx.requireCapability` checks, run before any message is processed.
     readonly requirements: Array<() => void>;
     /** Pending while a `setup` is unfinished, and kept when one fails; `connect` waits for it. */
     ready?: Promise<void>;
@@ -31,7 +31,7 @@ export function extensionStateOf(protocol: object): Readonly<ExtensionState> | u
     return states.get(protocol);
 }
 
-/** Settles once every extension `setup` on `protocol` has finished; rejects if one failed or lacks a capability it requires. */
+// Settles once every extension `setup` on `protocol` has finished; rejects if one failed or lacks a capability it requires.
 export async function extensionsSettled(protocol: object): Promise<void> {
     const ready = states.get(protocol)?.ready;
     if (ready !== undefined) await ready;
@@ -80,10 +80,7 @@ export function writeExtensionCapability(
 
 export type MiddlewareHook = 'use' | 'useIncoming' | 'useOutgoing';
 
-/**
- * Throws a `TypeError` for a method `hook` could never wrap on this side: a
- * core request that travels the other way, or a core notification for `use`.
- */
+// Throws a `TypeError` for a method `hook` could never wrap on this side.
 export function assertWrappable(side: 'server' | 'client', method: string, hook: MiddlewareHook = 'use'): void {
     if (hook === 'use' && isSpecNotificationMethod(method)) {
         throw new TypeError(`use: "${method}" is a notification; wrap it with useIncoming() or useOutgoing()`);

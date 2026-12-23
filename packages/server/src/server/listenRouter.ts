@@ -139,7 +139,7 @@ export interface ListenRouter {
      * extends `ResultMetaObject`, so the serverInfo SHOULD applies there too).
      */
     serve(message: JSONRPCRequest, signal: AbortSignal | undefined, capabilities: ServerCapabilities, serverInfo: Implementation): Response;
-    /** Makes `server` answer `subscriptions/listen` itself, so its middleware runs. */
+    // Makes `server` answer `subscriptions/listen` itself, so its middleware runs.
     serveOn(server: Server, serverInfo: Implementation): void;
     /**
      * Gracefully close every open subscription stream: emits the empty
@@ -439,7 +439,7 @@ export class StdioListenRouter {
         return stampSubscriptionId({ method: 'notifications/subscriptions/acknowledged', params: { notifications: honored } }, message.id);
     }
 
-    /** Makes `server` answer `subscriptions/listen` itself, so its middleware runs. */
+    // Makes `server` answer `subscriptions/listen` itself, so its middleware runs.
     serveOn(server: Server): void {
         server.setRequestHandler('subscriptions/listen', async (request, { mcpReq: { id, signal, notify } }) => {
             signal.throwIfAborted();
