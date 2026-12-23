@@ -122,6 +122,7 @@ export class McpServer {
     public readonly server: Server;
 
     private readonly _maxToolInputElements: number | undefined;
+    private readonly _declaredListChanged: { tools?: boolean; resources?: boolean; prompts?: boolean };
 
     private _registeredResources: { [uri: string]: RegisteredResource } = {};
     private _registeredResourceTemplates: {
@@ -134,6 +135,11 @@ export class McpServer {
     constructor(serverInfo: Implementation, options?: McpServerOptions) {
         this.server = new Server(serverInfo, options);
         this._maxToolInputElements = resolveMaxToolInputElements(options?.maxToolInputElements);
+        this._declaredListChanged = {
+            tools: options?.capabilities?.tools?.listChanged,
+            resources: options?.capabilities?.resources?.listChanged,
+            prompts: options?.capabilities?.prompts?.listChanged
+        };
 
         // A capability declared in the options gets its handlers now, so registering after connect() works.
         if (options?.capabilities?.tools) {
@@ -191,7 +197,7 @@ export class McpServer {
 
         this.server.registerCapabilities({
             tools: {
-                listChanged: true
+                listChanged: this._declaredListChanged.tools ?? true
             }
         });
 
@@ -555,7 +561,7 @@ export class McpServer {
 
         this.server.registerCapabilities({
             resources: {
-                listChanged: true
+                listChanged: this._declaredListChanged.resources ?? true
             }
         });
 
@@ -635,7 +641,7 @@ export class McpServer {
 
         this.server.registerCapabilities({
             prompts: {
-                listChanged: true
+                listChanged: this._declaredListChanged.prompts ?? true
             }
         });
 
