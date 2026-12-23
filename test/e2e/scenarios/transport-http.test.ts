@@ -18,7 +18,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { Client, SdkHttpError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { Client, SdkErrorCode, SdkHttpError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { JSONRPCRequestSchema } from '@modelcontextprotocol/core-internal';
 import {
     LATEST_PROTOCOL_VERSION,
@@ -982,6 +982,52 @@ verifies('client-transport:http:reconnect-post-priming', async (_args: TestArgs)
         await transport.close();
 
         expect(await unprimedOutcome).toBe('rejected');
+    } finally {
+        await handle.close();
+    }
+});
+
+verifies('client-transport:http:request-stream-end-rejects', async (_args: TestArgs) => {
+    const records: RecordedRequest[] = [];
+    const handle = hostPerSession(() => echoServer());
+    const hosted = recordingFetch(records, handle.handleRequest);
+    const encoder = new TextEncoder();
+
+    try {
+        const transport = new StreamableHTTPClientTransport(new URL('http://in-process/mcp'), {
+            fetch: async (u, init) => {
+                const response = await hosted(u, init);
+                const body = init?.body ? String(init.body) : '';
+                if (!body.includes('"tools/call"') || body.includes('answered')) return response;
+                await response.body?.cancel();
+                return new Response(
+                    new ReadableStream<Uint8Array>({
+                        async start(controller) {
+                            controller.enqueue(encoder.encode(': keep-alive\n\n'));
+                            await new Promise(resolve => setTimeout(resolve, 10));
+                            if (body.includes('stream error')) controller.error(new Error('connection reset'));
+                            else controller.close();
+                        }
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+                );
+            }
+        });
+        const client = newClient();
+        await client.connect(transport);
+
+        for (const text of ['clean end', 'stream error']) {
+            await expect(client.callTool({ name: 'echo', arguments: { text } })).rejects.toMatchObject({
+                code: SdkErrorCode.ConnectionClosed
+            });
+        }
+
+        // The connection itself is still usable, and no cancellation was sent for the lost requests.
+        const answered = await client.callTool({ name: 'echo', arguments: { text: 'answered' } });
+        expect(answered.content).toEqual([{ type: 'text', text: 'answered' }]);
+        expect(records.some(r => r.body?.includes('notifications/cancelled'))).toBe(false);
+
+        await client.close();
     } finally {
         await handle.close();
     }
