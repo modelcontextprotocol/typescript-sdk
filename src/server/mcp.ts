@@ -1395,15 +1395,15 @@ const EMPTY_OBJECT_JSON_SCHEMA = {
 
 function toToolJsonSchema(schema: AnyObjectSchema, io: 'input' | 'output'): Record<string, unknown> {
     const convert = (target: 'draft-7' | 'draft-2020-12') => toJsonSchemaCompat(schema, { strictUnions: true, pipeStrategy: io, target });
-    const declared = isZ4Schema(schema) && globalRegistry.get(schema)?.$schema;
-    if (typeof declared === 'string') {
-        return convert(declared.includes('2020-12') ? 'draft-2020-12' : 'draft-7');
+    const meta = isZ4Schema(schema) ? globalRegistry.get(schema) : undefined;
+    if (typeof meta?.$schema === 'string') {
+        return convert(meta.$schema.includes('2020-12') ? 'draft-2020-12' : 'draft-7');
     }
     // Zod 3 ignores the target, but only its tuples differ from 2020-12.
     const jsonSchema = convert('draft-2020-12');
-    if (hasTuple(jsonSchema)) {
-        // v1 clients validate output with a draft-07 engine, which can reject a valid 2020-12 tuple.
-        return io === 'output' ? convert('draft-7') : jsonSchema;
+    if (hasTuple(jsonSchema) || meta?.$defs) {
+        // Draft-07 validators misread 2020-12 tuples, and Zod's own $defs would overwrite hand-written ones.
+        return convert('draft-7');
     }
     // 2020-12 is the default dialect, and naming it would break draft-07 validators.
     delete jsonSchema.$schema;

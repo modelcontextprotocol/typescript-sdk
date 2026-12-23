@@ -29,7 +29,7 @@ async function listAndCallEcho(schema: AnyObjectSchema, value: Record<string, un
 }
 
 describe('Issue #2084: tool schema dialect', () => {
-    describe.each(zodTestMatrix)('$zodVersionLabel', ({ z, isV4 }) => {
+    describe.each(zodTestMatrix)('$zodVersionLabel', ({ z }) => {
         describe.each([
             { dialect: '2020-12', Engine: Ajv2020 },
             { dialect: 'draft-07', Engine: Ajv }
@@ -68,11 +68,11 @@ describe('Issue #2084: tool schema dialect', () => {
             expect(new AjvJsonSchemaValidator().getValidator(tool.outputSchema!)({ rows: [[1, 'a']] }).valid).toBe(false);
         });
 
-        test('an inputSchema with a tuple declares the dialect it is written in', async () => {
+        test('an inputSchema with a tuple stays draft-07', async () => {
             const tool = await listAndCallEcho(withTuple, { rows: [['a', 1]] });
 
-            expect(tool.inputSchema.$schema).toBe(isV4 ? DRAFT_2020_12 : DRAFT_07);
-            const validate = new (isV4 ? Ajv2020 : Ajv)({ strictTuples: false }).compile(tool.inputSchema);
+            expect(tool.inputSchema.$schema).toBe(DRAFT_07);
+            const validate = new Ajv({ strictTuples: false }).compile(tool.inputSchema);
             expect(validate({ rows: [['a', 1]] })).toBe(true);
             expect(validate({ rows: [[1, 'a']] })).toBe(false);
         });
@@ -84,6 +84,16 @@ describe('Issue #2084: tool schema dialect', () => {
         expect(tool.inputSchema).toHaveProperty('$defs');
         expect(tool.outputSchema).toHaveProperty('$defs');
         expect(JSON.stringify(tool)).not.toContain('definitions');
+    });
+
+    test('hand-written $defs on a Zod 4 root are kept beside generated ones', async () => {
+        const schema = z4
+            .object({ id: z4.any().meta({ $ref: '#/$defs/Id' }), payload: z4.json() })
+            .meta({ $defs: { Id: { type: 'string' } } });
+
+        const tool = await listAndCallEcho(schema, { id: 'a', payload: [1] });
+
+        expect(new Ajv().validate(tool.inputSchema, { id: 1, payload: [1] })).toBe(false);
     });
 
     test.each([
