@@ -139,7 +139,7 @@ A bundled server includes the instrumentation and `@opentelemetry/api` even with
 esbuild server.ts --bundle --platform=node --format=esm --outfile=server.mjs --define:MCP_NO_OTEL=true
 ```
 
-On Cloudflare Workers, define it in `wrangler.json`, and again in each named environment.
+On Cloudflare Workers, define it in `wrangler.json`, and again in each named environment. With the Cloudflare Vite plugin, use Vite's `define` instead.
 
 ```json
 {
