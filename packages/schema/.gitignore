@@ -1,0 +1,8 @@
+coverage
+profiles
+.wrangler
+.cache
+*.cpuprofile
+*.heapprofile
+perf.data*
+bench/.work

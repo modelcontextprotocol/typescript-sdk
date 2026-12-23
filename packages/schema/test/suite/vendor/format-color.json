@@ -1,0 +1,100 @@
+{
+    "$schema": "../validation-test-schema.json",
+    "description": "format color validation",
+    "tests": [
+        {
+            "description": "validation of non-string color values",
+            "compatibility": "<=3",
+            "schema": {
+                "format": "color"
+            },
+            "tests": [
+                {
+                    "description": "all string formats ignore integers",
+                    "data": 12,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore floats",
+                    "data": 13.7,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore objects",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore arrays",
+                    "data": [],
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore booleans",
+                    "data": false,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore nulls",
+                    "data": null,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "color format annotation",
+            "compatibility": "<=3",
+            "tags": ["format-annotation"],
+            "schema": {
+                "format": "color"
+            },
+            "tests": [
+                {
+                    "description": "invalid color string is only an annotation by default",
+                    "data": "#00332520",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "validation of CSS colors",
+            "compatibility": "<=3",
+            "tags": ["format-assertion"],
+            "schema": {
+                "format": "color"
+            },
+            "tests": [
+                {
+                    "description": "a valid CSS color name",
+                    "data": "fuchsia",
+                    "valid": true
+                },
+                {
+                    "description": "a valid six-digit CSS color code",
+                    "data": "#CC8899",
+                    "valid": true
+                },
+                {
+                    "description": "a valid three-digit CSS color code",
+                    "data": "#C89",
+                    "valid": true
+                },
+                {
+                    "description": "an invalid CSS color code",
+                    "data": "#00332520",
+                    "valid": false
+                },
+                {
+                    "description": "an invalid CSS color name",
+                    "data": "puce",
+                    "valid": false
+                },
+                {
+                    "description": "a CSS color name containing invalid characters",
+                    "data": "light_grayish_red-violet",
+                    "valid": false
+                }
+            ]
+        }
+    ]
+}

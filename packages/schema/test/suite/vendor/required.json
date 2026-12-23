@@ -1,0 +1,225 @@
+{
+    "$schema": "../validation-test-schema.json",
+    "description": "required validation",
+    "tests": [
+        {
+            "description": "required validation (boolean)",
+            "compatibility": "=3",
+            "schema": {
+                "properties": {
+                    "foo": { "required" : true },
+                    "bar": {}
+                }
+            },
+            "tests": [
+                {
+                    "description": "present required property is valid",
+                    "data": { "foo": 1 },
+                    "valid": true
+                },
+                {
+                    "description": "non-present required property is invalid",
+                    "data": { "bar": 1 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "required validation",
+            "compatibility": "4",
+            "schema": {
+                "properties": {
+                    "foo": {},
+                    "bar": {}
+                },
+                "required": ["foo"]
+            },
+            "tests": [
+                {
+                    "description": "present required property is valid",
+                    "data": { "foo": 1 },
+                    "valid": true
+                },
+                {
+                    "description": "non-present required property is invalid",
+                    "data": { "bar": 1 },
+                    "valid": false
+                },
+                {
+                    "description": "ignores arrays",
+                    "data": [],
+                    "valid": true
+                },
+                {
+                    "description": "ignores strings",
+                    "data": "",
+                    "valid": true
+                },
+                {
+                    "description": "ignores other non-objects",
+                    "data": 12,
+                    "valid": true
+                },
+                {
+                    "description": "ignores null",
+                    "data": null,
+                    "valid": true
+                },
+                {
+                    "description": "ignores boolean",
+                    "data": true,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "required default validation",
+            "compatibility": "3",
+            "schema": {
+                "properties": {
+                    "foo": {}
+                }
+            },
+            "tests": [
+                {
+                    "description": "not required by default",
+                    "data": {},
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "required explicitly false validation",
+            "compatibility": "=3",
+            "schema": {
+                "properties": {
+                    "foo": { "required": false }
+                }
+            },
+            "tests": [
+                {
+                    "description": "not required if required is false",
+                    "data": {},
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "required with empty array",
+            "compatibility": "6",
+            "schema": {
+                "properties": {
+                    "foo": {}
+                },
+                "required": []
+            },
+            "tests": [
+                {
+                    "description": "property not required",
+                    "data": {},
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "required with escaped characters",
+            "compatibility": "4",
+            "schema": {
+                "required": [
+                    "foo\nbar",
+                    "foo\"bar",
+                    "foo\\bar",
+                    "foo\rbar",
+                    "foo\tbar",
+                    "foo\fbar"
+                ]
+            },
+            "tests": [
+                {
+                    "description": "object with all properties present is valid",
+                    "data": {
+                        "foo\nbar": 1,
+                        "foo\"bar": 1,
+                        "foo\\bar": 1,
+                        "foo\rbar": 1,
+                        "foo\tbar": 1,
+                        "foo\fbar": 1
+                    },
+                    "valid": true
+                },
+                {
+                    "description": "object with some properties missing is invalid",
+                    "data": {
+                        "foo\nbar": "1",
+                        "foo\"bar": "1"
+                    },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "required properties whose names are Javascript object property names",
+            "compatibility": "4",
+            "comment": "Ensure JS implementations don't universally consider e.g. __proto__ to always be present in an object.",
+            "schema": { "required": ["__proto__", "toString", "constructor"] },
+            "tests": [
+                {
+                    "description": "ignores arrays",
+                    "data": [],
+                    "valid": true
+                },
+                {
+                    "description": "ignores other non-objects",
+                    "data": 12,
+                    "valid": true
+                },
+                {
+                    "description": "none of the properties mentioned",
+                    "data": {},
+                    "valid": false
+                },
+                {
+                    "description": "__proto__ present",
+                    "data": { "__proto__": "foo" },
+                    "valid": false
+                },
+                {
+                    "description": "toString present",
+                    "data": { "toString": { "length": 37 } },
+                    "valid": false
+                },
+                {
+                    "description": "constructor present",
+                    "data": { "constructor": { "length": 37 } },
+                    "valid": false
+                },
+                {
+                    "description": "all present",
+                    "data": {
+                        "__proto__": 12,
+                        "toString": { "length": "foo" },
+                        "constructor": 37
+                    },
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "required with an empty string property name",
+            "compatibility": "4",
+            "schema": { "required": [""] },
+            "tests": [
+                {
+                    "description": "property present",
+                    "data": { "": 1 },
+                    "valid": true
+                },
+                {
+                    "description": "property absent",
+                    "data": { "foo": 1 },
+                    "valid": false
+                }
+            ]
+        }
+    ]
+}

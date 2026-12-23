@@ -1,0 +1,154 @@
+{
+    "$schema": "../validation-test-schema.json",
+    "description": "maximum validation",
+    "tests": [
+        {
+            "description": "maximum validation",
+            "schema": { "maximum": 3.0 },
+            "tests": [
+                {
+                    "description": "below the maximum is valid",
+                    "data": 2.6,
+                    "valid": true
+                },
+                {
+                    "description": "boundary point is valid",
+                    "data": 3.0,
+                    "valid": true
+                },
+                {
+                    "description": "above the maximum is invalid",
+                    "data": 3.5,
+                    "valid": false
+                },
+                {
+                    "description": "ignores non-numbers",
+                    "data": "x",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "maximum validation with unsigned integer",
+            "schema": { "maximum": 300 },
+            "tests": [
+                {
+                    "description": "below the maximum is valid",
+                    "data": 299.97,
+                    "valid": true
+                },
+                {
+                    "description": "boundary point integer is valid",
+                    "data": 300,
+                    "valid": true
+                },
+                {
+                    "description": "boundary point float is valid",
+                    "data": 300.00,
+                    "valid": true
+                },
+                {
+                    "description": "above the maximum is invalid",
+                    "data": 300.5,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "maximum validation (explicit false exclusivity)",
+            "compatibility": "3,<=4",
+            "schema": { "maximum": 3.0, "exclusiveMaximum": false },
+            "tests": [
+                {
+                    "description": "below the maximum is valid",
+                    "data": 2.6,
+                    "valid": true
+                },
+                {
+                    "description": "boundary point is valid",
+                    "data": 3.0,
+                    "valid": true
+                },
+                {
+                    "description": "above the maximum is invalid",
+                    "data": 3.5,
+                    "valid": false
+                },
+                {
+                    "description": "ignores non-numbers",
+                    "data": "x",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "exclusiveMaximum validation (boolean form)",
+            "compatibility": "3,<=4",
+            "schema": {
+                "maximum": 3.0,
+                "exclusiveMaximum": true
+            },
+            "tests": [
+                {
+                    "description": "below the maximum is still valid",
+                    "data": 2.2,
+                    "valid": true
+                },
+                {
+                    "description": "boundary point is invalid",
+                    "data": 3.0,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "exclusiveMaximum validation",
+            "compatibility": "6",
+            "schema": {
+                "exclusiveMaximum": 3.0
+            },
+            "tests": [
+                {
+                    "description": "below the exclusiveMaximum is valid",
+                    "data": 2.2,
+                    "valid": true
+                },
+                {
+                    "description": "boundary point is invalid",
+                    "data": 3.0,
+                    "valid": false
+                },
+                {
+                    "description": "above the exclusiveMaximum is invalid",
+                    "data": 3.5,
+                    "valid": false
+                },
+                {
+                    "description": "ignores non-numbers",
+                    "data": "x",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "exclusiveMaximum alongside a larger maximum",
+            "compatibility": "6",
+            "schema": {
+                "maximum": 10,
+                "exclusiveMaximum": 5
+            },
+            "tests": [
+                {
+                    "description": "below both is valid",
+                    "data": 4,
+                    "valid": true
+                },
+                {
+                    "description": "below maximum but not below exclusiveMaximum is invalid",
+                    "data": 7,
+                    "valid": false
+                }
+            ]
+        }
+    ]
+}

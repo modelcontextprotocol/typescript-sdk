@@ -1,0 +1,534 @@
+{
+    "$schema": "../validation-test-schema.json",
+    "description": "dependentRequired validation",
+    "tests": [
+        {
+            "description": "dependencies string",
+            "compatibility": "=3",
+            "schema": {
+                "dependencies": {
+                    "bar": "foo"
+                }
+            },
+            "tests": [
+                {
+                    "description": "neither",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "nondependant",
+                    "data": { "foo": 1 },
+                    "valid": true
+                },
+                {
+                    "description": "with dependency",
+                    "data": { "foo": 1, "bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "missing dependency",
+                    "data": { "bar": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "a null value still triggers the dependency",
+                    "data": { "bar": null },
+                    "valid": false
+                },
+                {
+                    "description": "a null value satisfies the dependency",
+                    "data": { "bar": 2, "foo": null },
+                    "valid": true
+                },
+                {
+                    "description": "ignores arrays",
+                    "data": ["bar"],
+                    "valid": true
+                },
+                {
+                    "description": "ignores strings",
+                    "data": "foobar",
+                    "valid": true
+                },
+                {
+                    "description": "ignores other non-objects",
+                    "data": 12,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "single dependency",
+            "compatibility": "2019",
+            "schema": {
+                "dependentRequired": {
+                    "bar": ["foo"]
+                }
+            },
+            "tests": [
+                {
+                    "description": "neither",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "nondependant",
+                    "data": { "foo": 1 },
+                    "valid": true
+                },
+                {
+                    "description": "with dependency",
+                    "data": { "foo": 1, "bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "missing dependency",
+                    "data": { "bar": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "a null value still triggers the dependency",
+                    "data": { "bar": null },
+                    "valid": false
+                },
+                {
+                    "description": "a null value satisfies the dependency",
+                    "data": { "bar": 2, "foo": null },
+                    "valid": true
+                },
+                {
+                    "description": "ignores arrays",
+                    "data": ["bar"],
+                    "valid": true
+                },
+                {
+                    "description": "ignores strings",
+                    "data": "foobar",
+                    "valid": true
+                },
+                {
+                    "description": "ignores other non-objects",
+                    "data": 12,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "single dependency (dependencies)",
+            "compatibility": "3,<=7",
+            "schema": {
+                "dependencies": {
+                    "bar": ["foo"]
+                }
+            },
+            "tests": [
+                {
+                    "description": "neither",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "nondependant",
+                    "data": { "foo": 1 },
+                    "valid": true
+                },
+                {
+                    "description": "with dependency",
+                    "data": { "foo": 1, "bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "missing dependency",
+                    "data": { "bar": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "a null value still triggers the dependency",
+                    "data": { "bar": null },
+                    "valid": false
+                },
+                {
+                    "description": "a null value satisfies the dependency",
+                    "data": { "bar": 2, "foo": null },
+                    "valid": true
+                },
+                {
+                    "description": "ignores arrays",
+                    "data": ["bar"],
+                    "valid": true
+                },
+                {
+                    "description": "ignores strings",
+                    "data": "foobar",
+                    "valid": true
+                },
+                {
+                    "description": "ignores other non-objects",
+                    "data": 12,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "empty dependents",
+            "compatibility": "2019",
+            "schema": {
+                "dependentRequired": {
+                    "bar": []
+                }
+            },
+            "tests": [
+                {
+                    "description": "empty object",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "object with one property",
+                    "data": { "bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "non-object is valid",
+                    "data": 1,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "empty dependents (dependencies)",
+            "compatibility": "6,<=7",
+            "schema": {
+                "dependencies": {
+                    "bar": []
+                }
+            },
+            "tests": [
+                {
+                    "description": "empty object",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "object with one property",
+                    "data": { "bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "non-object is valid",
+                    "data": 1,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "multiple dependents required",
+            "compatibility": "2019",
+            "schema": {
+                "dependentRequired": {
+                    "quux": ["foo", "bar"] }
+            },
+            "tests": [
+                {
+                    "description": "neither",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "nondependants",
+                    "data": { "foo": 1, "bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "with dependencies",
+                    "data": { "foo": 1, "bar": 2, "quux": 3 },
+                    "valid": true
+                },
+                {
+                    "description": "missing dependency",
+                    "data": { "foo": 1, "quux": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "missing other dependency",
+                    "data": { "bar": 1, "quux": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "missing both dependencies",
+                    "data": { "quux": 1 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "multiple dependents required (dependencies)",
+            "compatibility": "3,<=7",
+            "schema": {
+                "dependencies": { "quux": ["foo", "bar"] }
+            },
+            "tests": [
+                {
+                    "description": "neither",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "nondependants",
+                    "data": { "foo": 1, "bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "with dependencies",
+                    "data": { "foo": 1, "bar": 2, "quux": 3 },
+                    "valid": true
+                },
+                {
+                    "description": "missing dependency",
+                    "data": { "foo": 1, "quux": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "missing other dependency",
+                    "data": { "bar": 1, "quux": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "missing both dependencies",
+                    "data": { "quux": 1 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "dependencies with escaped characters",
+            "compatibility": "2019",
+            "schema": {
+                "dependentRequired": {
+                    "foo\nbar": ["foo\rbar"],
+                    "foo\"bar": ["foo'bar"]
+                }
+            },
+            "tests": [
+                {
+                    "description": "CRLF",
+                    "data": { "foo\nbar": 1, "foo\rbar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "quoted quotes",
+                    "data": { "foo'bar": 1, "foo\"bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "CRLF missing dependent",
+                    "data": { "foo\nbar": 1, "foo": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "quoted quotes missing dependent",
+                    "data": { "foo\"bar": 2 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "dependencies with escaped characters (dependencies)",
+            "compatibility": "3,<=7",
+            "schema": {
+                "dependencies": {
+                    "foo\nbar": ["foo\rbar"],
+                    "foo\"bar": ["foo'bar"]
+                }
+            },
+            "tests": [
+                {
+                    "description": "CRLF",
+                    "data": { "foo\nbar": 1, "foo\rbar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "quoted quotes",
+                    "data": { "foo'bar": 1, "foo\"bar": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "CRLF missing dependent",
+                    "data": { "foo\nbar": 1, "foo": 2 },
+                    "valid": false
+                },
+                {
+                    "description": "quoted quotes missing dependent",
+                    "data": { "foo\"bar": 2 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "dependentRequired alongside required",
+            "compatibility": "2019",
+            "schema": {
+                "required": [
+                    "foo"
+                ],
+                "dependentRequired": {
+                    "foo": [
+                        "bar"
+                    ]
+                }
+            },
+            "tests": [
+                {
+                    "description": "both present is valid",
+                    "data": {
+                        "foo": 1,
+                        "bar": 2
+                    },
+                    "valid": true
+                },
+                {
+                    "description": "the dependency missing is invalid",
+                    "data": {
+                        "foo": 1
+                    },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "every member of dependentRequired is checked",
+            "compatibility": "2019",
+            "schema": {
+                "dependentRequired": {
+                    "foo": [
+                        "bar"
+                    ],
+                    "baz": [
+                        "qux"
+                    ]
+                }
+            },
+            "tests": [
+                {
+                    "description": "both dependencies satisfied is valid",
+                    "data": {
+                        "foo": 1,
+                        "bar": 2,
+                        "baz": 3,
+                        "qux": 4
+                    },
+                    "valid": true
+                },
+                {
+                    "description": "only the first dependency satisfied is invalid",
+                    "data": {
+                        "foo": 1,
+                        "bar": 2,
+                        "baz": 3
+                    },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "every member of dependencies is checked",
+            "compatibility": "3,<=7",
+            "schema": {
+                "dependencies": {
+                    "foo": [
+                        "bar"
+                    ],
+                    "baz": [
+                        "qux"
+                    ]
+                }
+            },
+            "tests": [
+                {
+                    "description": "both dependencies satisfied is valid",
+                    "data": {
+                        "foo": 1,
+                        "bar": 2,
+                        "baz": 3,
+                        "qux": 4
+                    },
+                    "valid": true
+                },
+                {
+                    "description": "only the first dependency satisfied is invalid",
+                    "data": {
+                        "foo": 1,
+                        "bar": 2,
+                        "baz": 3
+                    },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "dependencies with an empty string property name",
+            "compatibility": "2019",
+            "schema": {
+                "dependentRequired": {
+                    "": ["foo"],
+                    "bar": [""]
+                }
+            },
+            "tests": [
+                {
+                    "description": "empty name with its dependent",
+                    "data": { "": 1, "foo": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "empty name missing its dependent",
+                    "data": { "": 1 },
+                    "valid": false
+                },
+                {
+                    "description": "empty name dependent present",
+                    "data": { "bar": 1, "": 2, "foo": 3 },
+                    "valid": true
+                },
+                {
+                    "description": "empty name dependent missing",
+                    "data": { "bar": 1 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "dependencies with an empty string property name (dependencies)",
+            "compatibility": "3,<=7",
+            "schema": {
+                "dependencies": {
+                    "": ["foo"],
+                    "bar": [""]
+                }
+            },
+            "tests": [
+                {
+                    "description": "empty name with its dependent",
+                    "data": { "": 1, "foo": 2 },
+                    "valid": true
+                },
+                {
+                    "description": "empty name missing its dependent",
+                    "data": { "": 1 },
+                    "valid": false
+                },
+                {
+                    "description": "empty name dependent present",
+                    "data": { "bar": 1, "": 2, "foo": 3 },
+                    "valid": true
+                },
+                {
+                    "description": "empty name dependent missing",
+                    "data": { "bar": 1 },
+                    "valid": false
+                }
+            ]
+        }
+    ]
+}

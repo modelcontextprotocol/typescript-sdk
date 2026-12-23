@@ -1,0 +1,943 @@
+{
+    "$schema": "../validation-test-schema.json",
+    "description": "$id validation",
+    "tests": [
+        {
+            "description": "base URI change",
+            "compatibility": "6",
+            "schema": {
+                "$id": "http://localhost:1234/",
+                "items": {
+                    "$id": "baseUriChange/",
+                    "items": { "$ref": "folderInteger.json" }
+                }
+            },
+            "externalSchemas": {
+                "http://localhost:1234/baseUriChange/folderInteger.json": {
+                    "type": "integer"
+                }
+            },
+            "tests": [
+                {
+                    "description": "base URI change ref valid",
+                    "data": [[1]],
+                    "valid": true
+                },
+                {
+                    "description": "base URI change ref invalid",
+                    "data": [["a"]],
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "base URI change - change folder",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "http://localhost:1234/scope_change_defs1.json",
+                "type" : "object",
+                "properties": {
+                    "list": { "$ref": "baseUriChangeFolder/" }
+                },
+                "$defs": {
+                    "baz": {
+                        "$id": "baseUriChangeFolder/",
+                        "type": "array",
+                        "items": { "$ref": "folderInteger.json" }
+                    }
+                }
+            },
+            "externalSchemas": {
+                "http://localhost:1234/baseUriChangeFolder/folderInteger.json": {
+                    "type": "integer"
+                }
+            },
+            "tests": [
+                {
+                    "description": "number is valid",
+                    "data": { "list": [1] },
+                    "valid": true
+                },
+                {
+                    "description": "string is invalid",
+                    "data": { "list": ["a"] },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "base URI change - change folder in subschema",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "http://localhost:1234/scope_change_defs2.json",
+                "type" : "object",
+                "properties": {
+                    "list": { "$ref": "baseUriChangeFolderInSubschema/#/$defs/bar" }
+                },
+                "$defs": {
+                    "baz": {
+                        "$id": "baseUriChangeFolderInSubschema/",
+                        "$defs": {
+                            "bar": {
+                                "type": "array",
+                                "items": { "$ref": "folderInteger.json" }
+                            }
+                        }
+                    }
+                }
+            },
+            "externalSchemas": {
+                "http://localhost:1234/baseUriChangeFolderInSubschema/folderInteger.json": {
+                    "type": "integer"
+                }
+            },
+            "tests": [
+                {
+                    "description": "number is valid",
+                    "data": { "list": [1] },
+                    "valid": true
+                },
+                {
+                    "description": "string is invalid",
+                    "data": { "list": ["a"] },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "refs with relative uris and defs",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "http://example.com/schema-relative-uri-defs1.json",
+                "properties": {
+                    "foo": {
+                        "$id": "schema-relative-uri-defs2.json",
+                        "$defs": {
+                            "inner": {
+                                "properties": {
+                                    "bar": { "type": "string" }
+                                }
+                            }
+                        },
+                        "$ref": "#/$defs/inner"
+                    }
+                },
+                "$ref": "schema-relative-uri-defs2.json"
+            },
+            "tests": [
+                {
+                    "description": "invalid on inner field",
+                    "data": {
+                        "foo": { "bar": 1 },
+                        "bar": "a"
+                    },
+                    "valid": false
+                },
+                {
+                    "description": "invalid on outer field",
+                    "data": {
+                        "foo": { "bar": "a" },
+                        "bar": 1
+                    },
+                    "valid": false
+                },
+                {
+                    "description": "valid on both fields",
+                    "data": {
+                        "foo": { "bar": "a" },
+                        "bar": "a"
+                    },
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "relative refs with absolute uris and defs",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "http://example.com/schema-refs-absolute-uris-defs1.json",
+                "properties": {
+                    "foo": {
+                        "$id": "http://example.com/schema-refs-absolute-uris-defs2.json",
+                        "$defs": {
+                            "inner": {
+                                "properties": {
+                                    "bar": { "type": "string" }
+                                }
+                            }
+                        },
+                        "$ref": "#/$defs/inner"
+                    }
+                },
+                "$ref": "schema-refs-absolute-uris-defs2.json"
+            },
+            "tests": [
+                {
+                    "description": "invalid on inner field",
+                    "data": {
+                        "foo": { "bar": 1 },
+                        "bar": "a"
+                    },
+                    "valid": false
+                },
+                {
+                    "description": "invalid on outer field",
+                    "data": {
+                        "foo": { "bar": "a" },
+                        "bar": 1
+                    },
+                    "valid": false
+                },
+                {
+                    "description": "valid on both fields",
+                    "data": {
+                        "foo": { "bar": "a" },
+                        "bar": "a"
+                    },
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "$id must be resolved against nearest parent, not just immediate parent",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "http://example.com/a.json",
+                "$defs": {
+                    "x": {
+                        "$id": "http://example.com/b/c.json",
+                        "not": {
+                            "$defs": {
+                                "y": {
+                                    "$id": "d.json",
+                                    "type": "number"
+                                }
+                            }
+                        }
+                    }
+                },
+                "allOf": [{ "$ref": "http://example.com/b/d.json" }]
+            },
+            "tests": [
+                {
+                    "description": "number is valid",
+                    "data": 1,
+                    "valid": true
+                },
+                {
+                    "description": "non-number is invalid",
+                    "data": "a",
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "order of evaluation: $id and $ref",
+            "compatibility": "2019",
+            "schema": {
+                "$comment": "$id must be evaluated before $ref to get the proper $ref destination",
+                "$id": "https://example.com/ref-and-id1/base.json",
+                "$ref": "int.json",
+                "$defs": {
+                    "bigint": {
+                        "$comment": "canonical uri: https://example.com/ref-and-id1/int.json",
+                        "$id": "int.json",
+                        "maximum": 10
+                    },
+                    "smallint": {
+                        "$comment": "canonical uri: https://example.com/ref-and-id1-int.json",
+                        "$id": "/ref-and-id1-int.json",
+                        "maximum": 2
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "data is valid against first definition",
+                    "data": 5,
+                    "valid": true
+                },
+                {
+                    "description": "data is invalid against first definition",
+                    "data": 50,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "order of evaluation: $id and $anchor and $ref",
+            "compatibility": "2019",
+            "schema": {
+                "$comment": "$id must be evaluated before $ref to get the proper $ref destination",
+                "$id": "https://example.com/ref-and-id2/base.json",
+                "$ref": "#bigint",
+                "$defs": {
+                    "bigint": {
+                        "$comment": "canonical uri: https://example.com/ref-and-id2/base.json#/$defs/bigint; another valid uri for this location: https://example.com/ref-and-id2/base.json#bigint",
+                        "$anchor": "bigint",
+                        "maximum": 10
+                    },
+                    "smallint": {
+                        "$comment": "canonical uri: https://example.com/ref-and-id2/#/$defs/smallint; another valid uri for this location: https://example.com/ref-and-id2/#bigint",
+                        "$id": "/ref-and-id2/",
+                        "$anchor": "bigint",
+                        "maximum": 2
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "data is valid against first definition",
+                    "data": 5,
+                    "valid": true
+                },
+                {
+                    "description": "data is invalid against first definition",
+                    "data": 50,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "order of evaluation: $id and $ref on nested schema",
+            "compatibility": "2019",
+            "schema": {
+                "$comment": "$id must be evaluated before $ref to get the proper $ref destination",
+
+                "$id": "https://example.com/ref-and-id3/base.json",
+                "$ref": "nested/foo.json",
+                "$defs": {
+                    "foo": {
+                        "$comment": "canonical uri: https://example.com/ref-and-id3/nested/foo.json",
+                        "$id": "nested/foo.json",
+                        "$ref": "./bar.json"
+                    },
+                    "bar": {
+                        "$comment": "canonical uri: https://example.com/ref-and-id3/nested/bar.json",
+                        "$id": "nested/bar.json",
+                        "type": "number"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "data is valid against nested sibling",
+                    "data": 5,
+                    "valid": true
+                },
+                {
+                    "description": "data is invalid against nested sibling",
+                    "data": "a",
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "simple URN base URI with $ref via the URN",
+            "compatibility": "6",
+            "schema": {
+                "$comment": "URIs do not have to have HTTP(s) schemes",
+                "$id": "urn:uuid:deadbeef-1234-ffff-ffff-4321feebdaed",
+                "minimum": 30,
+                "properties": {
+                    "foo": { "$ref": "urn:uuid:deadbeef-1234-ffff-ffff-4321feebdaed" }
+                }
+            },
+            "tests": [
+                {
+                    "description": "valid under the URN IDed schema",
+                    "data": { "foo": 37 },
+                    "valid": true
+                },
+                {
+                    "description": "invalid under the URN IDed schema",
+                    "data": { "foo": 12 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "simple tag URI base URI with $ref via the tag URI",
+            "compatibility": "6",
+            "schema": {
+                "$comment": "URIs do not have to have HTTP(s) schemes",
+                "$id": "tag:foo.example,2025:bar/baz",
+                "minimum": 30,
+                "properties": {
+                    "foo": { "$ref": "tag:foo.example,2025:bar/baz" }
+                }
+            },
+            "tests": [
+                {
+                    "description": "valid under the tag URI IDed schema",
+                    "data": { "foo": 37 },
+                    "valid": true
+                },
+                {
+                    "description": "invalid under the tag URI IDed schema",
+                    "data": { "foo": 12 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "simple base URI using an arbitrary URI scheme with $ref to that URI",
+            "compatibility": "6",
+            "comment": "foo is a made up scheme. Any URI scheme is allowed in a base URI, not only well known ones like http, urn or tag, so implementations need to support arbitrary schemes rather than special casing the ones they know.",
+            "schema": {
+                "$comment": "URIs do not have to have HTTP(s) schemes",
+                "$id": "foo:bar/baz",
+                "minimum": 30,
+                "properties": {
+                    "foo": { "$ref": "foo:bar/baz" }
+                }
+            },
+            "tests": [
+                {
+                    "description": "valid under the arbitrary scheme IDed schema",
+                    "data": { "foo": 37 },
+                    "valid": true
+                },
+                {
+                    "description": "invalid under the arbitrary scheme IDed schema",
+                    "data": { "foo": 12 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "simple URN base URI with JSON pointer",
+            "compatibility": "2019",
+            "schema": {
+                "$comment": "URIs do not have to have HTTP(s) schemes",
+                "$id": "urn:uuid:deadbeef-1234-00ff-ff00-4321feebdaed",
+                "properties": {
+                    "foo": { "$ref": "#/$defs/bar" }
+                },
+                "$defs": {
+                    "bar": { "type": "string" }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": { "foo": "bar" },
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": { "foo": 12 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "URN base URI with NSS",
+            "compatibility": "2019",
+            "schema": {
+                "$comment": "RFC 8141 §2.2",
+                "$id": "urn:example:1/406/47452/2",
+                "properties": {
+                    "foo": { "$ref": "#/$defs/bar" }
+                },
+                "$defs": {
+                    "bar": { "type": "string" }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": { "foo": "bar" },
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": { "foo": 12 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "URN base URI with r-component",
+            "compatibility": "2019",
+            "schema": {
+                "$comment": "RFC 8141 §2.3.1",
+                "$id": "urn:example:foo-bar-baz-qux?+CCResolve:cc=uk",
+                "properties": {
+                    "foo": { "$ref": "#/$defs/bar" }
+                },
+                "$defs": {
+                    "bar": { "type": "string" }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": { "foo": "bar" },
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": { "foo": 12 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "URN base URI with q-component",
+            "compatibility": "2019",
+            "schema": {
+                "$comment": "RFC 8141 §2.3.2",
+                "$id": "urn:example:weather?=op=map&lat=39.56&lon=-104.85&datetime=1969-07-21T02:56:15Z",
+                "properties": {
+                    "foo": { "$ref": "#/$defs/bar" }
+                },
+                "$defs": {
+                    "bar": { "type": "string" }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": { "foo": "bar" },
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": { "foo": 12 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "URN base URI with URN and JSON pointer ref",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "urn:uuid:deadbeef-1234-0000-0000-4321feebdaed",
+                "properties": {
+                    "foo": { "$ref": "urn:uuid:deadbeef-1234-0000-0000-4321feebdaed#/$defs/bar" }
+                },
+                "$defs": {
+                    "bar": { "type": "string" }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": { "foo": "bar" },
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": { "foo": 12 },
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "ref with absolute-path-reference",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "http://example.com/ref/absref.json",
+                "$defs": {
+                    "a": {
+                        "$id": "http://example.com/ref/absref/foobar.json",
+                        "type": "number"
+                    },
+                    "b": {
+                        "$id": "http://example.com/absref/foobar.json",
+                        "type": "string"
+                    }
+                },
+                "$ref": "/absref/foobar.json"
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "foo",
+                    "valid": true
+                },
+                {
+                    "description": "an integer is invalid",
+                    "data": 12,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "$id with file URI still resolves pointers - *nix",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "file:///folder/file.json",
+                "$defs": {
+                    "foo": { "type": "number" }
+                },
+                "$ref": "#/$defs/foo"
+            },
+            "tests": [
+                {
+                    "description": "number is valid",
+                    "data": 1,
+                    "valid": true
+                },
+                {
+                    "description": "non-number is invalid",
+                    "data": "a",
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "$id with file URI still resolves pointers - windows",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "file:///c:/folder/file.json",
+                "$defs": {
+                    "foo": { "type": "number" }
+                },
+                "$ref": "#/$defs/foo"
+            },
+            "tests": [
+                {
+                    "description": "number is valid",
+                    "data": 1,
+                    "valid": true
+                },
+                {
+                    "description": "non-number is invalid",
+                    "data": "a",
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "URN ref with nested pointer ref",
+            "compatibility": "2019",
+            "schema": {
+                "$ref": "urn:uuid:deadbeef-4321-ffff-ffff-1234feebdaed",
+                "$defs": {
+                    "foo": {
+                        "$id": "urn:uuid:deadbeef-4321-ffff-ffff-1234feebdaed",
+                        "$defs": {
+                            "bar": { "type": "string" }
+                        },
+                        "$ref": "#/$defs/bar"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "bar",
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": 12,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "retrieved nested refs resolve relative to their URI not $id",
+            "compatibility": "6",
+            "schema": {
+                "$id": "http://localhost:1234/some-id",
+                "properties": {
+                    "name": { "$ref": "nested/foo-ref-string.json" }
+                }
+            },
+            "externalSchemas": {
+                "http://localhost:1234/nested/foo-ref-string.json": {
+                    "type": "object",
+                    "properties": {
+                        "foo": { "$ref": "string.json" }
+                    }
+                },
+                "http://localhost:1234/nested/string.json": {
+                    "type": "string"
+                }
+            },
+            "tests": [
+                {
+                    "description": "number is invalid",
+                    "data": { "name": { "foo":  1} },
+                    "valid": false
+                },
+                {
+                    "description": "string is valid",
+                    "data": { "name": { "foo":  "a"} },
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "remote HTTP ref with different $id",
+            "compatibility": "2019",
+            "schema": { "$ref": "http://localhost:1234/different-id-ref-string.json" },
+            "externalSchemas": {
+                "http://localhost:1234/different-id-ref-string.json": {
+                    "$id": "http://localhost:1234/real-id-ref-string.json",
+                    "$defs": {
+                        "bar": { "type": "string" }
+                    },
+                    "$ref": "#/$defs/bar"
+                }
+            },
+            "tests": [
+                {
+                    "description": "number is invalid",
+                    "data": 1,
+                    "valid": false
+                },
+                {
+                    "description": "string is valid",
+                    "data": "foo",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "remote HTTP ref with different URN $id",
+            "compatibility": "2019",
+            "schema": { "$ref": "http://localhost:1234/urn-ref-string.json" },
+            "externalSchemas": {
+                "http://localhost:1234/urn-ref-string.json": {
+                    "$id": "urn:uuid:feebdaed-ffff-0000-2020-1200deadbeef",
+                    "$defs": {
+                        "bar": { "type": "string" }
+                    },
+                    "$ref": "#/$defs/bar"
+                }
+            },
+            "tests": [
+                {
+                    "description": "number is invalid",
+                    "data": 1,
+                    "valid": false
+                },
+                {
+                    "description": "string is valid",
+                    "data": "foo",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "remote HTTP ref with nested absolute ref",
+            "compatibility": "2019",
+            "schema": { "$ref": "http://localhost:1234/nested-absolute-ref-to-string.json" },
+            "externalSchemas": {
+                "http://localhost:1234/nested-absolute-ref-to-string.json": {
+                    "$defs": {
+                        "bar": {
+                            "$id": "http://localhost:1234/the-nested-id.json",
+                            "type": "string"
+                        }
+                    },
+                    "$ref": "http://localhost:1234/the-nested-id.json"
+                }
+            },
+            "tests": [
+                {
+                    "description": "number is invalid",
+                    "data": 1,
+                    "valid": false
+                },
+                {
+                    "description": "string is valid",
+                    "data": "foo",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "$ref with a parent directory segment",
+            "compatibility": "2019",
+            "comment": "RFC 3986 5.2.4: \"..\" removes the last segment of the merged path",
+            "schema": {
+                "$id": "http://example.com/a/b/c.json",
+                "$ref": "../d.json",
+                "$defs": {
+                    "target": {
+                        "$id": "http://example.com/a/d.json",
+                        "type": "string"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "foo",
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": 1,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "$ref with two parent directory segments",
+            "compatibility": "2019",
+            "schema": {
+                "$id": "http://example.com/a/b/c.json",
+                "$ref": "../../d.json",
+                "$defs": {
+                    "target": {
+                        "$id": "http://example.com/d.json",
+                        "type": "string"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "foo",
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": 1,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "$ref ending in a parent directory segment",
+            "compatibility": "2019",
+            "comment": "RFC 3986 5.2.4: a trailing \"..\" leaves the path ending in \"/\"",
+            "schema": {
+                "$id": "http://example.com/a/b/c.json",
+                "$ref": "x/..",
+                "$defs": {
+                    "target": {
+                        "$id": "http://example.com/a/b/",
+                        "type": "string"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "foo",
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": 1,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "$ref ending in a current directory segment",
+            "compatibility": "2019",
+            "comment": "RFC 3986 5.2.4: a trailing \".\" leaves the path ending in \"/\"",
+            "schema": {
+                "$id": "http://example.com/a.json",
+                "$ref": "x/.",
+                "$defs": {
+                    "target": {
+                        "$id": "http://example.com/x/",
+                        "type": "string"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "foo",
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": 1,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "$ref with only a query",
+            "compatibility": "2019",
+            "comment": "RFC 3986 5.2.2: a reference with an empty path keeps the base path and replaces the query",
+            "schema": {
+                "$id": "http://example.com/a.json?x",
+                "$ref": "?y",
+                "$defs": {
+                    "target": {
+                        "$id": "http://example.com/a.json?y",
+                        "type": "string"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "foo",
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": 1,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "$ref with a network-path reference",
+            "compatibility": "2019",
+            "comment": "RFC 3986 5.2.2: a reference starting with \"//\" keeps only the scheme of the base URI",
+            "schema": {
+                "$id": "http://example.com/a.json",
+                "$ref": "//other.example.com/b.json",
+                "$defs": {
+                    "target": {
+                        "$id": "http://other.example.com/b.json",
+                        "type": "string"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "foo",
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": 1,
+                    "valid": false
+                }
+            ]
+        },
+        {
+            "description": "$ref against a base URI with an authority and an empty path",
+            "compatibility": "2019",
+            "comment": "RFC 3986 5.2.3: merging with an empty base path that has an authority starts the path with \"/\"; normalizing the base to \"http://example.com/\" first gives the same result",
+            "schema": {
+                "$id": "http://example.com",
+                "$ref": "foo.json",
+                "$defs": {
+                    "target": {
+                        "$id": "http://example.com/foo.json",
+                        "type": "string"
+                    }
+                }
+            },
+            "tests": [
+                {
+                    "description": "a string is valid",
+                    "data": "foo",
+                    "valid": true
+                },
+                {
+                    "description": "a non-string is invalid",
+                    "data": 1,
+                    "valid": false
+                }
+            ]
+        }
+    ]
+}

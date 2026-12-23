@@ -1,0 +1,229 @@
+{
+    "$schema": "../validation-test-schema.json",
+    "description": "iri validation",
+    "tests": [
+        {
+            "description": "validation of non-string iri values",
+            "compatibility": "7",
+            "schema": {
+                "format": "iri"
+            },
+            "tests": [
+                {
+                    "description": "all string formats ignore integers",
+                    "data": 12,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore floats",
+                    "data": 13.7,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore objects",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore arrays",
+                    "data": [],
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore booleans",
+                    "data": false,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore nulls",
+                    "data": null,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "iri format",
+            "compatibility": "7",
+            "tags": ["format-annotation"],
+            "schema": {
+                "format": "iri"
+            },
+            "tests": [
+                {
+                    "description": "invalid iri string is only an annotation by default",
+                    "data": "http://2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "validation of IRIs",
+            "compatibility": "7",
+            "tags": ["format-assertion"],
+            "schema": {
+                "format": "iri"
+            },
+            "tests": [
+                {
+                    "description": "a valid IRI with anchor tag",
+                    "data": "http://ƒøø.ßår/?∂éœ=πîx#πîüx",
+                    "valid": true
+                },
+                {
+                    "description": "a valid IRI with anchor tag and parentheses",
+                    "data": "http://ƒøø.com/blah_(wîkïpédiå)_blah#ßité-1",
+                    "valid": true
+                },
+                {
+                    "description": "a valid IRI with URL-encoded stuff",
+                    "data": "http://ƒøø.ßår/?q=Test%20URL-encoded%20stuff",
+                    "valid": true
+                },
+                {
+                    "description": "invalid percent-encoding with non-hex digits",
+                    "data": "http://ƒøø.ßår/%6G",
+                    "valid": false
+                },
+                {
+                    "description": "incomplete percent-encoding triplet",
+                    "data": "http://ƒøø.ßår/%A",
+                    "valid": false
+                },
+                {
+                    "description": "lone percent sign is invalid",
+                    "data": "http://ƒøø.ßår/%",
+                    "valid": false
+                },
+                {
+                    "description": "a valid IRI with many special characters",
+                    "data": "http://-.~_!$&'()*+,;=:%40:80%2f::::::@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a valid IRI based on IPv6",
+                    "data": "http://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]",
+                    "valid": true
+                },
+                {
+                    "description": "an invalid IRI based on IPv6",
+                    "data": "http://2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+                    "valid": false
+                },
+                {
+                    "description": "an invalid relative IRI Reference",
+                    "data": "/abc",
+                    "valid": false
+                },
+                {
+                    "description": "an invalid IRI",
+                    "data": "\\\\WINDOWS\\filëßåré",
+                    "valid": false
+                },
+                {
+                    "description": "an invalid IRI though valid IRI reference",
+                    "data": "âππ",
+                    "valid": false
+                },
+                {
+                    "description": "an IPv6 host whose embedded IPv4 has a leading zero is invalid",
+                    "data": "http://[::ffff:192.168.0.01]",
+                    "valid": false
+                },
+                {
+                    "description": "a valid IRI with a compressed IPv6 host",
+                    "data": "http://[2001:db8::1]",
+                    "valid": true
+                },
+                {
+                    "description": "a trailing newline after a valid IRI is invalid",
+                    "data": "http://ƒøø.ßår/\n",
+                    "valid": false
+                },
+                {
+                    "description": "a valid IRI with an IPv4 host",
+                    "data": "http://192.168.0.1/p",
+                    "valid": true
+                },
+                {
+                    "description": "a valid IRI with no authority and a rootless path",
+                    "data": "urn:example:resource",
+                    "valid": true
+                },
+                {
+                    "description": "a valid IRI with no authority and an absolute path",
+                    "data": "file:/etc/hosts",
+                    "valid": true
+                },
+                {
+                    "description": "a valid IRI with a supplementary-plane character in the path",
+                    "data": "http://ƒøø.ßår/𐌀",
+                    "valid": true
+                },
+                {
+                    "description": "a valid IRI with a supplementary-plane private-use char in query",
+                    "data": "http://ƒøø.ßår/?q=󰀀",
+                    "valid": true
+                },
+                {
+                    "description": "a private-use character (U+F0000) in a fragment is invalid",
+                    "data": "http://ƒøø.ßår/#q=󰀀",
+                    "valid": false
+                },
+                {
+                    "description": "non-ASCII character in scheme is invalid",
+                    "comment": "RFC 3987, Section 2.2: scheme is ASCII-only, unlike the rest of an IRI.",
+                    "data": "htτp://example.com",
+                    "valid": false
+                },
+                {
+                    "description": "scheme starting with a digit is invalid",
+                    "data": "1http://example.com",
+                    "valid": false
+                },
+                {
+                    "description": "invalid character in scheme",
+                    "data": "ht_tp://example.com",
+                    "valid": false
+                },
+                {
+                    "description": "non-numeric port is invalid",
+                    "data": "http://ƒøø.ßår:abc/path",
+                    "valid": false
+                },
+                {
+                    "description": "more than one at-sign in the authority is invalid",
+                    "data": "http://â@b@ƒøø.ßår/",
+                    "valid": false
+                },
+                {
+                    "description": "square brackets are not allowed in a path segment",
+                    "data": "http://ƒøø.ßår/[::1]",
+                    "valid": false
+                },
+                {
+                    "description": "a valid IRI with a port",
+                    "data": "http://ƒøø.ßår:8080/",
+                    "valid": true
+                },
+                {
+                    "description": "an empty port is valid",
+                    "comment": "RFC 3986, Section 3.2.3: port = *DIGIT, so zero digits is permitted",
+                    "data": "http://example.com:/",
+                    "valid": true
+                },
+                {
+                    "description": "a valid IRI with an IPv6 literal and port",
+                    "comment": "RFC 3987, Section 2.2: iauthority = [ iuserinfo \"@\" ] ihost [ \":\" port ], no restriction on combining IP-literal with port",
+                    "data": "http://[::1]:8080/",
+                    "valid": true
+                },
+                {
+                    "description": "an at-sign in a rootless path is valid",
+                    "comment": "RFC 3987, Section 2.2: ipath-rootless is made of ipchar, which includes \"@\". Without \"//\" there is no iauthority, so \"@\" is not a userinfo delimiter.",
+                    "data": "mailto:user@example.com",
+                    "valid": true
+                }
+            ]
+        }
+    ]
+}

@@ -1,0 +1,75 @@
+{
+    "name": "@modelcontextprotocol/schema",
+    "version": "0.0.0",
+    "private": true,
+    "description": "A fast JSON Schema 2020-12 validator that also runs in Cloudflare Workers",
+    "homepage": "https://modelcontextprotocol.io",
+    "bugs": "https://github.com/modelcontextprotocol/typescript-sdk/issues",
+    "license": "Apache-2.0",
+    "author": "Model Context Protocol a Series of LF Projects, LLC.",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
+    },
+    "files": [
+        "dist"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./formats": {
+            "types": "./dist/formats.d.ts",
+            "default": "./dist/formats.js"
+        },
+        "./metaschemas": {
+            "types": "./dist/metaschemas.d.ts",
+            "default": "./dist/metaschemas.js"
+        },
+        "./mcp": {
+            "types": "./dist/mcp.d.ts",
+            "default": "./dist/mcp.js"
+        },
+        "./package.json": "./package.json"
+    },
+    "scripts": {
+        "build": "vite build && tsc -p tsconfig.build.json",
+        "test": "vite build -l error && vitest run",
+        "lint": "oxlint --type-aware && oxfmt --check",
+        "typecheck": "tsc",
+        "check": "pnpm run typecheck && pnpm run lint",
+        "bench": "pnpm --silent --filter @modelcontextprotocol/schema... build && node bench/run.ts",
+        "bench:quick": "pnpm --silent --filter @modelcontextprotocol/schema... build && node bench/run.ts --quick",
+        "profile": "pnpm --silent --filter @modelcontextprotocol/schema... build && node bench/profile.ts",
+        "corpus": "node bench/corpus/refresh.ts",
+        "conformance": "node test/suite/report.ts",
+        "fuzz": "node test/fuzz/run.ts",
+        "bench:fetch": "node bench/competitors.ts",
+        "lint:fix": "oxlint --type-aware --fix && oxfmt"
+    },
+    "devDependencies": {
+        "@cfworker/json-schema": "^4.1.7",
+        "@datadog/pprof": "^5.20.0",
+        "@modelcontextprotocol/client": "workspace:^",
+        "@modelcontextprotocol/server": "workspace:^",
+        "@types/node": "^24.10.1",
+        "ajv": "^8.20.0",
+        "ajv-formats": "catalog:runtimeShared",
+        "fast-check": "^4.11.0",
+        "miniflare": "4.20260317.3",
+        "oxfmt": "^0.81.0",
+        "oxlint": "~1.93.0",
+        "oxlint-tsgolint": "^7.0.2006",
+        "typebox": "^1.3.16",
+        "typescript": "catalog:devTools",
+        "vite": "^8.4.1",
+        "vitest": "catalog:devTools",
+        "workerd": "1.20261023.1"
+    },
+    "engines": {
+        "node": ">=20"
+    }
+}

@@ -1,0 +1,29 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "plugins": ["typescript", "unicorn", "oxc", "import"],
+    "categories": {
+        "correctness": "error"
+    },
+    "rules": {
+        "eqeqeq": "error",
+        "import/no-cycle": "error",
+        "typescript/no-explicit-any": "error",
+        "unicorn/no-thenable": "off"
+    },
+    "overrides": [
+        {
+            "files": ["src/**"],
+            "rules": {
+                "import/no-nodejs-modules": "error",
+                "no-console": "error"
+            }
+        },
+        {
+            "files": ["test/**", "bench/**", "scripts/**"],
+            "rules": {
+                "typescript/no-explicit-any": "off"
+            }
+        }
+    ],
+    "ignorePatterns": ["dist"]
+}
