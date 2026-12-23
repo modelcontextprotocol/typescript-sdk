@@ -77,7 +77,8 @@ export const guideSidebar: DefaultTheme.SidebarItem[] = [
             { text: 'Custom transports', link: '/advanced/custom-transports' },
             { text: 'Wire schemas', link: '/advanced/wire-schemas' },
             { text: 'Gateway', link: '/advanced/gateway' },
-            { text: 'OpenTelemetry', link: '/advanced/opentelemetry' }
+            { text: 'OpenTelemetry', link: '/advanced/opentelemetry' },
+            { text: 'Server cards', link: '/advanced/server-cards' }
         ]
     },
     { text: 'Testing', link: '/testing' },

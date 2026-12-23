@@ -31,10 +31,27 @@
                 "types": "./dist/index.d.cts",
                 "default": "./dist/index.cjs"
             }
+        },
+        "./ext/server-card": {
+            "import": {
+                "types": "./dist/ext/serverCardRouter.d.mts",
+                "default": "./dist/ext/serverCardRouter.mjs"
+            },
+            "require": {
+                "types": "./dist/ext/serverCardRouter.d.cts",
+                "default": "./dist/ext/serverCardRouter.cjs"
+            }
         }
     },
     "main": "./dist/index.cjs",
     "types": "./dist/index.d.mts",
+    "typesVersions": {
+        "*": {
+            "ext/server-card": [
+                "dist/ext/serverCardRouter.d.mts"
+            ]
+        }
+    },
     "files": [
         "dist"
     ],
