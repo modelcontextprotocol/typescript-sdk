@@ -37,6 +37,7 @@ import { AuthorizationServerMismatchError, InsecureTokenEndpointError, IssuerMis
 import type { DpopSession } from './dpop';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced in JSDoc {@linkcode}
 import type { withDpopFromProvider, withOAuth } from './middleware';
+import type { AuthRun } from './sharedRefresh';
 import { sentTokens, shareRefresh } from './sharedRefresh';
 
 // Re-exported for back-compat — the canonical home is ./authErrors.js.
@@ -1107,19 +1108,19 @@ function warnCredentialInvalidation(provider: OAuthClientProvider, error: OAuthE
  * instead of linking together the other lower-level functions in this module.
  *
  * A call that needs a token refresh while one is running for the same provider object and
- * resource shares its outcome.
+ * resource waits for it instead of sending the refresh token again.
  */
 export async function auth(provider: OAuthClientProvider, options: AuthOptions): Promise<AuthResult> {
-    const run: Promise<AuthResult> = authWithRecovery(provider, options, () => run);
-    return run;
+    const run: AuthRun = { fetchFn: options.fetchFn, result: authWithRecovery(provider, options, () => run) };
+    return run.result;
 }
 
-async function authWithRecovery(provider: OAuthClientProvider, options: AuthOptions, run: () => Promise<AuthResult>): Promise<AuthResult> {
+async function authWithRecovery(provider: OAuthClientProvider, options: AuthOptions, run: () => AuthRun): Promise<AuthResult> {
     try {
         return await authInternal(provider, options, run);
     } catch (error) {
         // Handle recoverable error types by invalidating credentials and retrying
-        if (error instanceof OAuthError) {
+        if (error instanceof OAuthError && !run().failureIsShared) {
             if (error.code === OAuthErrorCode.InvalidClient || error.code === OAuthErrorCode.UnauthorizedClient) {
                 warnCredentialInvalidation(provider, error, 'client credentials and tokens');
                 // Not 'all' — preserve discoveryState so the callback-leg gate on retry doesn't
@@ -1191,7 +1192,7 @@ async function authInternal(
         forceReauthorization,
         rejectedAccessToken
     }: InternalAuthOptions,
-    run: () => Promise<AuthResult>
+    run: () => AuthRun
 ): Promise<AuthResult> {
     const logger = guardLogger(provider.sdkLogger);
     // SEP-837 / SEP-2207: resolve spec defaults for the DCR body. determineScope()
@@ -1432,7 +1433,7 @@ async function authInternal(
     // as `undefined`, so it is never POSTed to this AS's token endpoint.
     const readTokens = async () => discardIfIssuerMismatch(await provider.tokens(infoCtx), issuer, { logger });
     const flow = { authorizationServerUrl, metadata, clientInformation, resource, resolvedScope, infoCtx, fetchFn, forceReauthorization };
-    const authorize = (tokens: StoredOAuthTokens | undefined) => refreshOrSignIn(provider, tokens, flow);
+    const authorize = (tokens: StoredOAuthTokens | undefined) => refreshOrSignIn(provider, tokens, flow, run());
     // A forced sign-in never sends the refresh token.
     if (forceReauthorization) return authorize(await readTokens());
     return shareRefresh(provider, { target: `${issuer} ${resource}`, rejectedAccessToken, run: run(), readTokens, authorize });
@@ -1448,7 +1449,8 @@ async function refreshOrSignIn(
         resource: string | URL | undefined;
         resolvedScope: string | undefined;
         infoCtx: OAuthClientInformationContext;
-    }
+    },
+    run: AuthRun
 ): Promise<AuthResult> {
     const { authorizationServerUrl, metadata, clientInformation, resource, resolvedScope, infoCtx, fetchFn, forceReauthorization } = flow;
     const { issuer } = infoCtx;
@@ -1480,6 +1482,7 @@ async function refreshOrSignIn(
                 fetchFn
             });
         } catch (error) {
+            if (!(error instanceof OAuthError || error instanceof TypeError)) run.onAborted?.();
             // A non-TLS token endpoint is a configuration error — re-authorizing cannot
             // fix it. Surface it so the consumer sees the misconfiguration instead of an
             // unexplained re-auth prompt.
@@ -1508,6 +1511,7 @@ async function refreshOrSignIn(
         // token, so silently dropping the new tokens would leave the client
         // with credentials that are already invalid server-side.
         if (newTokens) {
+            run.rotated = newTokens.refresh_token !== tokens.refresh_token;
             await provider.saveTokens({ ...newTokens, issuer }, infoCtx);
             return 'AUTHORIZED';
         }
@@ -1527,6 +1531,7 @@ async function refreshOrSignIn(
     });
 
     await provider.saveCodeVerifier(codeVerifier);
+    run.signingIn = true;
     await provider.redirectToAuthorization(authorizationUrl);
     return 'REDIRECT';
 }

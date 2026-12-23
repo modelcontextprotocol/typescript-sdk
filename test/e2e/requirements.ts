@@ -2474,6 +2474,27 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'The matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell.'
     },
+    'client-auth:refresh:per-request-store': {
+        source: 'sdk',
+        behavior:
+            'A waiting call whose tokens() does not return the refreshed tokens runs its own refresh, unless the refresh token was rotated.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:first-call-lost': {
+        source: 'sdk',
+        behavior:
+            'Waiting calls still succeed when the first call is aborted by a fetch they do not share, or hangs and a later refresh succeeds.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:slow-sign-in': {
+        source: 'sdk',
+        behavior:
+            'A waiting call does not time out while redirectToAuthorization() waits for the user, and a new call does not wait for that sign-in.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
     'client-auth:refresh:not-shared': {
         source: 'sdk',
         behavior:

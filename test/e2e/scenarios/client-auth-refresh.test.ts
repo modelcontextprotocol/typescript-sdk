@@ -12,6 +12,7 @@ import { verifies } from '../helpers/verifies';
 
 const issuer = 'https://auth.example.com';
 const serverUrl = new URL('https://mcp.example.com/');
+const after = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const never = () => new Promise<never>(() => {});
 
 afterEach(() => void vi.useRealTimers());
@@ -124,6 +125,11 @@ verifies('client-auth:refresh:shared-failure', async () => {
     expect(provider.redirectToAuthorization).toHaveBeenCalledTimes(1);
     expect(await authorize()).toBe('AUTHORIZED');
 
+    const refuse = vi.fn(async () => Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await Promise.allSettled([authorize(refuse), authorize(refuse)]);
+    // The first call's attempt and its one retry.
+    expect(refuse).toHaveBeenCalledTimes(2);
+
     provider.invalidateCredentials = () => void (provider.tokens = vi.fn());
     expect(await twice('invalid_grant')).toMatchObject([{ value: 'REDIRECT' }, { value: 'REDIRECT' }]);
     expect(provider.redirectToAuthorization).toHaveBeenCalledTimes(2);
@@ -132,7 +138,6 @@ verifies('client-auth:refresh:shared-failure', async () => {
 verifies('client-auth:refresh:stalled', async () => {
     vi.useFakeTimers();
     const { fetch, refreshed, authorize } = signedInUser();
-    const after = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
     const slow: FetchLike = (url, init) => after(10_000).then(() => fetch(url, init));
     // The stalled refresh fails at 35 s, while the one started at 30 s is still running.
     const stalled: FetchLike = () => after(35_000).then(() => new Response(null, { status: 504 }));
@@ -201,4 +206,50 @@ verifies('client-auth:refresh:per-resource', async () => {
 
     expect(await Promise.all([authorize(), auth(provider, { serverUrl: other, fetchFn })])).toEqual(['AUTHORIZED', 'AUTHORIZED']);
     expect(refreshed).toHaveBeenCalledTimes(4);
+});
+
+verifies('client-auth:refresh:per-request-store', async () => {
+    const { provider, refreshed, authorize } = signedInUser();
+    const tokens = await provider.tokens();
+    const request = new AsyncLocalStorage<{ tokens?: StoredOAuthTokens }>();
+    provider.tokens = () => request.getStore()?.tokens;
+    provider.saveTokens = saved => void Object.assign(request.getStore() ?? {}, { tokens: saved });
+    const stores = [{ tokens }, { tokens }];
+
+    await Promise.all(
+        stores.map(store => request.run(store, authorize, async () => Response.json({ access_token: 'new', token_type: 'Bearer' })))
+    );
+    expect(stores.map(store => store.tokens?.access_token)).toEqual(['new', 'new']);
+
+    await Promise.all([request.run({ tokens }, authorize), request.run({ tokens }, authorize)]);
+    expect(refreshed).toHaveBeenCalledTimes(1);
+});
+
+verifies('client-auth:refresh:first-call-lost', async () => {
+    vi.useFakeTimers();
+    const { refreshed, authorize } = signedInUser();
+    const aborted = authorize(() => Promise.reject(AbortSignal.abort().reason));
+    expect(await Promise.all([aborted, authorize(), authorize()])).toEqual(['REDIRECT', 'AUTHORIZED', 'AUTHORIZED']);
+    expect(refreshed).toHaveBeenCalledTimes(1);
+
+    void authorize(never);
+    const calls = Promise.all([authorize(), after(31_000).then(() => authorize())]);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await calls).toEqual(['AUTHORIZED', 'AUTHORIZED']);
+    expect(refreshed).toHaveBeenCalledTimes(2);
+});
+
+verifies('client-auth:refresh:slow-sign-in', async () => {
+    vi.useFakeTimers();
+    const { provider, authorize } = signedInUser();
+    vi.mocked(provider.redirectToAuthorization).mockImplementation(async () => void (await after(90_000)));
+    const calls = Promise.all([authorize(async () => new Response(null, { status: 502 })), authorize()]);
+
+    await vi.waitFor(() => expect(provider.redirectToAuthorization).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(await calls).toEqual(['REDIRECT', 'REDIRECT']);
+
+    void authorize(async () => new Response(null, { status: 502 }));
+    await vi.waitFor(() => expect(provider.redirectToAuthorization).toHaveBeenCalledTimes(2));
+    expect(await authorize()).toBe('AUTHORIZED');
 });
