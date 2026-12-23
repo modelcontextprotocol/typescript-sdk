@@ -39,7 +39,8 @@ export function splitFrontmatter(markdown: string): SplitSkillMarkdown {
     if (text.codePointAt(0) === 0xfe_ff) text = text.slice(1);
     if (!text.startsWith('---\n')) throw new FrontmatterError('SKILL.md must begin with a "---" line', 1);
     const rest = text.slice(4);
-    const close = /^---[\t ]*$/m.exec(rest);
+    // YAML 1.2 treats U+2028 and U+2029 as content, while multiline regex anchors treat them as line breaks.
+    const close = /(?<=^|\n)---[\t ]*(?=\n|$)/.exec(rest);
     if (close === null) throw new FrontmatterError('frontmatter has no closing "---" line');
     let body = rest.slice(close.index + close[0].length);
     if (body.startsWith('\n')) body = body.slice(1);
