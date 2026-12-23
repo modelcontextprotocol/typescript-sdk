@@ -22,12 +22,14 @@ export const guideSidebar: DefaultTheme.SidebarItem[] = [
             { text: 'Tools', link: '/servers/tools' },
             { text: 'Resources', link: '/servers/resources' },
             { text: 'Skills', link: '/servers/skills' },
+            { text: 'Events', link: '/servers/events' },
             { text: 'Prompts', link: '/servers/prompts' },
             { text: 'Completion', link: '/servers/completion' },
             { text: 'Logging, progress, cancellation', link: '/servers/logging-progress-cancellation' },
             { text: 'Elicitation', link: '/servers/elicitation' },
             { text: 'Sampling (sunset)', link: '/servers/sampling' },
             { text: 'Input required', link: '/servers/input-required' },
+            { text: 'Tasks (extension)', link: '/servers/tasks' },
             { text: 'Notifications', link: '/servers/notifications' },
             { text: 'Errors', link: '/servers/errors' }
         ]
@@ -54,11 +56,13 @@ export const guideSidebar: DefaultTheme.SidebarItem[] = [
             { text: 'Handle server requests', link: '/clients/server-requests' },
             { text: 'Roots (sunset)', link: '/clients/roots' },
             { text: 'Subscriptions', link: '/clients/subscriptions' },
+            { text: 'Tasks (extension)', link: '/clients/tasks' },
             { text: 'OAuth', link: '/clients/oauth' },
             { text: 'Machine auth', link: '/clients/machine-auth' },
             { text: 'Middleware', link: '/clients/middleware' },
             { text: 'Caching', link: '/clients/caching' },
-            { text: 'Skills', link: '/clients/skills' }
+            { text: 'Skills', link: '/clients/skills' },
+            { text: 'Events', link: '/clients/events' }
         ]
     },
     { text: 'Protocol versions', link: '/protocol-versions' },
@@ -68,10 +72,12 @@ export const guideSidebar: DefaultTheme.SidebarItem[] = [
         items: [
             { text: 'Low-level server', link: '/advanced/low-level-server' },
             { text: 'Custom methods', link: '/advanced/custom-methods' },
+            { text: 'Extensions', link: '/advanced/extensions' },
             { text: 'Schema libraries', link: '/advanced/schema-libraries' },
             { text: 'Custom transports', link: '/advanced/custom-transports' },
             { text: 'Wire schemas', link: '/advanced/wire-schemas' },
-            { text: 'Gateway', link: '/advanced/gateway' }
+            { text: 'Gateway', link: '/advanced/gateway' },
+            { text: 'OpenTelemetry', link: '/advanced/opentelemetry' }
         ]
     },
     { text: 'Testing', link: '/testing' },

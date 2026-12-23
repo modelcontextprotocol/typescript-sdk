@@ -1,7 +1,8 @@
 /**
- * Companion example for `docs/clients/skills.md`.
+ * Companion example for `skills/mcp-typescript-sdk-skills/references/client.md`,
+ * which renders as `docs/clients/skills.md`.
  *
- * Every `ts` fence on that page is synced from a `//#region` in this file
+ * Every `ts` fence in that file is synced from a `//#region` in this file
  * (`pnpm sync:snippets --check`). The file also runs (`pnpm docs:examples`)
  * against an in-memory server and prints the output the page quotes.
  *
@@ -37,8 +38,7 @@ description: Process customer refunds.
         'acme/billing/refunds/templates/refund-email.md': 'Your refund is on its way.\n'
     })
 );
-const server = new McpServer({ name: 'team-skills', version: '1.0.0' });
-catalog.attach(server);
+const server = new McpServer({ name: 'team-skills', version: '1.0.0' }, { extensions: [catalog] });
 const client = new Client({ name: 'skills-docs-host', version: '1.0.0' });
 const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 await server.connect(serverTransport);
