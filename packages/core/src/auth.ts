@@ -155,6 +155,25 @@ export const OAuthTokensSchema = z
     .strip();
 
 /**
+ * OAuth 2.1 token response as received over the wire from an authorization server.
+ *
+ * Null-valued optional members (e.g. `"refresh_token": null`) are removed before
+ * {@linkcode OAuthTokensSchema} validates, so they parse as strictly absent.
+ */
+export const OAuthTokenResponseSchema = z.preprocess(value => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        return value;
+    }
+    const normalized: Record<string, unknown> = { ...value };
+    for (const [key, memberSchema] of Object.entries(OAuthTokensSchema.shape)) {
+        if (normalized[key] === null && memberSchema.safeParse(undefined).success) {
+            delete normalized[key];
+        }
+    }
+    return normalized;
+}, OAuthTokensSchema);
+
+/**
  * RFC 8693 §2.2.1 Token Exchange response for ID-JAG tokens.
  *
  * `token_type` is intentionally optional: per RFC 8693 §2.2.1 it is informational when
