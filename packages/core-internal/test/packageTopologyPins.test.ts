@@ -67,6 +67,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
             './ext/events',
             './ext/events/node',
             './ext/tasks',
+            './ext/server-card',
             './validators/ajv',
             './validators/cf-worker',
             './_shims'
