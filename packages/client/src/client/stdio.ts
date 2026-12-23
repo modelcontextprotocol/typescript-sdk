@@ -124,6 +124,7 @@ export class StdioClientTransport implements Transport {
     private _readBuffer: ReadBuffer;
     private _serverParams: StdioServerParameters;
     private _stderrStream: PassThrough | null = null;
+    private _closing?: Promise<void>;
 
     onclose?: () => void;
     onerror?: (error: Error) => void;
@@ -187,6 +188,11 @@ export class StdioClientTransport implements Transport {
 
             this._process.stdout?.on('error', error => {
                 this.onerror?.(error);
+            });
+
+            // A server that closes stdout can never answer again; shut it down so pending requests fail.
+            this._process.stdout?.on('end', () => {
+                this.close().catch(() => {});
             });
 
             if (this._stderrStream && this._process.stderr) {
@@ -290,6 +296,14 @@ export class StdioClientTransport implements Transport {
     }
 
     async close(): Promise<void> {
+        // An automatic close (stdout EOF, buffer overflow) may already be shutting the child down; wait for it.
+        this._closing ??= this._close().finally(() => {
+            this._closing = undefined;
+        });
+        return this._closing;
+    }
+
+    private async _close(): Promise<void> {
         if (this._process) {
             const processToClose = this._process;
             this._process = undefined;
