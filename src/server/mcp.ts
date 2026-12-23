@@ -6,6 +6,7 @@ import {
     SchemaOutput,
     ShapeOutput,
     normalizeObjectSchema,
+    isZ4Schema,
     safeParseAsync,
     getObjectShape,
     objectFromShape,
@@ -63,6 +64,7 @@ import { validateAndWarnToolName } from '../shared/toolNameValidation.js';
 import { ExperimentalMcpServerTasks } from '../experimental/tasks/mcp-server.js';
 import type { ToolTaskHandler } from '../experimental/tasks/interfaces.js';
 import { ZodOptional } from 'zod';
+import { globalRegistry } from 'zod/v4-mini';
 
 // Counts array elements and object members in `value`, stopping once the running total passes `max`.
 function toolInputElementCount(value: unknown, max: number): number {
@@ -211,12 +213,7 @@ export class McpServer {
                             description: tool.description,
                             inputSchema: (() => {
                                 const obj = normalizeObjectSchema(tool.inputSchema);
-                                return obj
-                                    ? (toJsonSchemaCompat(obj, {
-                                          strictUnions: true,
-                                          pipeStrategy: 'input'
-                                      }) as Tool['inputSchema'])
-                                    : EMPTY_OBJECT_JSON_SCHEMA;
+                                return obj ? (toToolJsonSchema(obj, 'input') as Tool['inputSchema']) : EMPTY_OBJECT_JSON_SCHEMA;
                             })(),
                             annotations: tool.annotations,
                             execution: tool.execution,
@@ -226,10 +223,7 @@ export class McpServer {
                         if (tool.outputSchema) {
                             const obj = normalizeObjectSchema(tool.outputSchema);
                             if (obj) {
-                                toolDefinition.outputSchema = toJsonSchemaCompat(obj, {
-                                    strictUnions: true,
-                                    pipeStrategy: 'output'
-                                }) as Tool['outputSchema'];
+                                toolDefinition.outputSchema = toToolJsonSchema(obj, 'output') as Tool['outputSchema'];
                             }
                         }
 
@@ -1404,6 +1398,31 @@ const EMPTY_OBJECT_JSON_SCHEMA = {
     type: 'object' as const,
     properties: {}
 };
+
+function toToolJsonSchema(schema: AnyObjectSchema, io: 'input' | 'output'): Record<string, unknown> {
+    const convert = (target: 'draft-7' | 'draft-2020-12') => toJsonSchemaCompat(schema, { strictUnions: true, pipeStrategy: io, target });
+    const meta = isZ4Schema(schema) ? globalRegistry.get(schema) : undefined;
+    if (typeof meta?.$schema === 'string') {
+        return convert(meta.$schema.includes('2020-12') ? 'draft-2020-12' : 'draft-7');
+    }
+    // Zod 3 ignores the target, but only its tuples differ from 2020-12.
+    const jsonSchema = convert('draft-2020-12');
+    if (hasTuple(jsonSchema) || meta?.$defs) {
+        // Draft-07 validators misread 2020-12 tuples, and Zod's own $defs would overwrite hand-written ones.
+        return convert('draft-7');
+    }
+    // 2020-12 is the default dialect, and naming it would break draft-07 validators.
+    delete jsonSchema.$schema;
+    return jsonSchema;
+}
+
+function hasTuple(node: unknown): boolean {
+    if (typeof node !== 'object' || node === null) {
+        return false;
+    }
+    const { type, prefixItems, items } = node as Record<string, unknown>;
+    return (type === 'array' && Array.isArray(prefixItems ?? items)) || Object.values(node).some(hasTuple);
+}
 
 /**
  * Checks if a value looks like a Zod schema by checking for parse/safeParse methods.

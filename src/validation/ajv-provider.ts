@@ -2,7 +2,7 @@
  * AJV-based JSON Schema validator provider
  */
 
-import Ajv from 'ajv';
+import Ajv, { type ValidateFunction } from 'ajv';
 import _addFormats from 'ajv-formats';
 import type { JsonSchemaType, JsonSchemaValidator, JsonSchemaValidatorResult, jsonSchemaValidator } from './types.js';
 
@@ -35,6 +35,8 @@ function createDefaultAjvInstance(): Ajv {
  */
 export class AjvJsonSchemaValidator implements jsonSchemaValidator {
     private _ajv: Ajv;
+    private readonly _userAjv: boolean;
+    private readonly _compiled = new WeakMap<JsonSchemaType, ValidateFunction>();
 
     /**
      * Create an AJV validator
@@ -58,6 +60,28 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
      */
     constructor(ajv?: Ajv) {
         this._ajv = ajv ?? createDefaultAjvInstance();
+        this._userAjv = this._ajv === ajv;
+    }
+
+    private _compileWithoutId(schema: JsonSchemaType): ValidateFunction {
+        if (this._userAjv) {
+            return this._ajv.compile(schema);
+        }
+        let validate = this._compiled.get(schema);
+        if (!validate) {
+            try {
+                // An engine never frees what it compiles, even after removeSchema(), so use a throwaway one.
+                validate = createDefaultAjvInstance().compile(schema);
+            } catch (error) {
+                // Only the shared engine can resolve a $ref to another schema's $id.
+                if (!(error instanceof Ajv.MissingRefError && error.missingSchema && this._ajv.getSchema(error.missingRef))) {
+                    throw error;
+                }
+                validate = this._ajv.compile(schema);
+            }
+            this._compiled.set(schema, validate);
+        }
+        return validate;
     }
 
     /**
@@ -74,7 +98,7 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
         const ajvValidator =
             '$id' in schema && typeof schema.$id === 'string'
                 ? (this._ajv.getSchema(schema.$id) ?? this._ajv.compile(schema))
-                : this._ajv.compile(schema);
+                : this._compileWithoutId(schema);
 
         return (input: unknown): JsonSchemaValidatorResult<T> => {
             const valid = ajvValidator(input);
