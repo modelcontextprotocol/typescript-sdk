@@ -181,6 +181,9 @@ server.registerTool(
 );
 ```
 
+The generated schemas omit `$schema`, which means 2020-12. A schema with a tuple declares its dialect instead: 2020-12 for a Zod 4 `inputSchema`, and draft-07 otherwise. With Zod 4, keep draft-07 by ending the root object with
+`.meta({ $schema: 'http://json-schema.org/draft-07/schema#' })`.
+
 With the low-level `Server`, you provide JSON Schema directly:
 
 ```typescript
