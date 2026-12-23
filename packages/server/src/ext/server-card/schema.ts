@@ -13,16 +13,18 @@ function hasCredentials(url: string): boolean {
         const { username, password } = new URL(url);
         return username !== '' || password !== '';
     }
-    // A path or template may not parse until it is filled in, so only an @ ahead of its path counts.
-    return url.includes('{') || url.startsWith('/') ? /^(?:[^/:]*:\/+)?[^/?#]*@/.test(url) : url.includes('@');
+    // A template may not parse until it is filled in, so only an @ ahead of its path counts.
+    return url.includes('{') ? /^(?:[^/:]*:\/+)?[^/?#]*@/.test(url) : url.includes('@');
 }
 
 const noCredentials = z.refine<string>(url => !hasCredentials(url), 'Expected a URL with no username or password');
 const UrlSchema = z.url().check(noCredentials);
-const LinkSchema = z
-    .string()
-    .refine(url => !/[\s{]/.test(url) && (URL.canParse(url) || /^\/(?!\/)/.test(url)), 'Expected a URL or a path, not a template')
-    .check(noCredentials);
+export const EndpointSchema = z.object({
+    url: z
+        .string()
+        .refine(url => /^https?:\/\/(?!\/)[^\s{]+$/.test(url) && URL.canParse(url), 'Expected a full URL such as https://example.com/mcp')
+        .check(noCredentials)
+});
 const DataSchema = z.unknown().refine(data => z.json().safeParse(data).success, 'Expected JSON');
 const TextSchema = z.string().regex(/^.{1,100}$/su, 'Expected 1 to 100 characters');
 
@@ -41,7 +43,7 @@ const RemoteSchema = z.object({
     type: z.enum(['streamable-http', 'sse']),
     url: z
         .string()
-        .regex(/^(?:https?:\/\/\S+|\{[a-zA-Z_]\w*\}\S*|\/(?!\/)\S*)$/, 'Expected an HTTP(S) URL or a path')
+        .regex(/^(?:https?:\/\/\S+|\{[a-zA-Z_]\w*\}\S*)$/, 'Expected an HTTP(S) URL or a template')
         .check(noCredentials),
     headers: z.array(InputSchema.extend({ name: z.string(), variables: z.record(z.string(), InputSchema).optional() })).optional(),
     variables: z.record(z.string(), InputSchema).optional(),
@@ -49,7 +51,7 @@ const RemoteSchema = z.object({
     extensionsInfo: z.record(z.string().regex(EXTENSION_ID), JSONObjectSchema).optional()
 });
 
-// Mirrors schema.ts of modelcontextprotocol/ext-server-card at 28db12c, without $schema. A remote's url may also be a path.
+// Mirrors schema.ts of modelcontextprotocol/ext-server-card at 28db12c, without $schema.
 export const CardFieldsSchema = z.object({
     name: z.string().regex(/^(?=.{3,200}$)[a-zA-Z\d.-]+\/[\w.-]+$/, 'Expected a reverse-DNS name such as com.example/weather'),
     version: z
@@ -69,7 +71,7 @@ export const CatalogEntrySchema = z
     .looseObject({
         identifier: z.string().min(1),
         type: z.string().min(1).default(CARD_TYPE),
-        url: LinkSchema.optional(),
+        url: UrlSchema.regex(/^[^\s{]+$/, 'Expected a URL, not a template').optional(),
         data: DataSchema.optional()
     })
     .refine(entry => (entry.url === undefined) !== (entry.data === undefined), 'Expected exactly one of url and data');

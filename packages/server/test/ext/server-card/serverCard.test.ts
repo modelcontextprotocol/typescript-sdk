@@ -17,31 +17,24 @@ test.each([new McpServer(info), new Server(info), info])('the card copies the se
     expect(await response.json()).toEqual({ $schema, ...info, remotes: [{ type: 'streamable-http', url }] });
 });
 
-test.each([
-    [undefined, 'http://example.com', url],
-    [undefined, 'http://localhost:3000', 'http://localhost:3000/mcp'],
-    ['/weather', 'https://example.com', 'https://example.com/weather'],
-    [url, 'http://10.0.0.5:3000', url]
-])('url %s requested at %s is published as %s', async (url, origin, expected) => {
-    const request = new Request(origin, { headers: { 'X-Forwarded-Host': 'other.example' } });
-    const response = await card({ url }).fetch(request);
-    const catalog = await createAiCatalogHandler([card({ url })]).fetch(request);
-    expect(await response.json()).toMatchObject({ remotes: [{ url: expected }] });
-    expect(await catalog.json()).toMatchObject({ entries: [{ identifier: entry.identifier, url: `${expected}/server-card` }] });
-});
-
-test.each([{ name: 'com.example/docs' }, { url: '/docs' }])('the catalog rejects two cards that differ only by %j', options => {
-    expect(() => createAiCatalogHandler([card({}), card(options)])).toThrow('its own');
-});
-
-test('the default URL follows the Host header', async () => {
-    const response = await createServerCardHandler(info).fetch(new Request('http://localhost:3000', { headers: { Host: 'example.com' } }));
+test('the card and catalog publish url, whatever the request says', async () => {
+    const request = new Request('http://10.0.0.5:3000', { headers: { Host: 'other.example' } });
+    const response = await card({}).fetch(request);
+    const catalog = await createAiCatalogHandler([card({})]).fetch(request);
     expect(await response.json()).toMatchObject({ remotes: [{ url }] });
+    expect(await catalog.json()).toMatchObject({ entries: [entry] });
 });
 
-test('without url, the catalog link follows remotes', () => {
-    expect(createServerCardHandler(info, { remotes: [{ type: 'streamable-http', url }] }).entry).toEqual(entry);
+test.each([undefined, '/mcp', 'https:///mcp', 'example.com/mcp', 'https://example.com/{org}/mcp'])('rejects url %s', url => {
+    expect(() => card({ url })).toThrow('full URL');
 });
+
+test.each([{ name: 'com.example/docs' }, { url: 'https://example.com/docs' }])(
+    'the catalog rejects two cards that differ only by %j',
+    options => {
+        expect(() => createAiCatalogHandler([card({}), card(options)])).toThrow('its own');
+    }
+);
 
 test('options add and override card fields', async () => {
     const fields: Partial<ServerCardOptions> = {
@@ -75,9 +68,12 @@ test('the catalog lists linked and inline entries', async () => {
     });
 });
 
-test.each<Partial<AiCatalogEntry>>([{ url: undefined }, { data: {} }, { url: secret }])('the catalog rejects %o', fields => {
-    expect(() => createAiCatalogHandler([{ ...entry, ...fields }])).toThrow('url');
-});
+test.each<Partial<AiCatalogEntry>>([{ url: undefined }, { data: {} }, { url: 'https://example.com/{org}' }, { url: secret }])(
+    'the catalog rejects %o',
+    fields => {
+        expect(() => createAiCatalogHandler([{ ...entry, ...fields }])).toThrow('url');
+    }
+);
 
 test.each([
     'https://u:p@example.com',
@@ -88,6 +84,7 @@ test.each([
     '{scheme}:///u:p@example.com'
 ])('rejects the credentials in %s', url => {
     expect(() => card({ url })).toThrow('password');
+    expect(() => card({ remotes: [{ type: 'sse', url }] })).toThrow('password');
     expect(() => card({ websiteUrl: url })).toThrow('password');
     expect(() => createAiCatalogHandler([{ ...entry, url }])).toThrow('password');
     for (const key of ['documentationUrl', 'logoUrl']) {
@@ -95,12 +92,9 @@ test.each([
     }
 });
 
-test.each(['https://example.com/@acme/mcp', '/@acme/mcp', '{base}/weather@1', 'https://example.com:{port}/@acme'])(
-    'allows the @ in %s',
-    async url => {
-        expect(await card({ url }).fetch(request)).toHaveProperty('status', 200);
-    }
-);
+test.each(['https://example.com/@acme/mcp', '{base}/weather@1', 'https://example.com:{port}/@acme'])('allows the @ in %s', async url => {
+    expect(await card({ remotes: [{ type: 'sse', url }] }).fetch(request)).toHaveProperty('status', 200);
+});
 
 test('the catalog rejects inline data that is not JSON', () => {
     expect(() => createAiCatalogHandler([{ identifier: entry.identifier, data: card({}) }])).toThrow('JSON');

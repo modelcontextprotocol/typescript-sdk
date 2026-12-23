@@ -14,7 +14,7 @@ verifies('server-card:hosting', async () => {
     await once(http, 'listening');
     const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
     const info = { name: 'com.example/weather', version: '1.0.0', description: 'Forecasts' };
-    const card = createServerCardHandler(new McpServer(info));
+    const card = createServerCardHandler(new McpServer(info), { url });
     const serveCard = toNodeHandler(card);
     const serveCatalog = toNodeHandler(createAiCatalogHandler([card]));
     http.on('request', (req, res) => (req.url === '/mcp/server-card' ? serveCard : serveCatalog)(req, res));
