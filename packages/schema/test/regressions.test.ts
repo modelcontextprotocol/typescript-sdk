@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { formats } from '../src/formats.ts';
-import { compile, type Options, type Schema, SchemaError } from '../src/index.ts';
-import { SchemaValidator } from '../src/mcp.ts';
-import { ENGINES, promptly } from './support/helpers.ts';
+import { formats } from '../src/formats';
+import { compile, type Options, type Schema, SchemaError } from '../src/index';
+import { SchemaValidator } from '../src/mcp';
+import { ENGINES, promptly } from './support/helpers';
 
 const DRAFT_07 = 'http://json-schema.org/draft-07/schema#';
 const times = <T>(n: number, item: (i: number) => T) => Array.from({ length: n }, (_, i) => item(i));
@@ -92,7 +92,7 @@ describe.each(ENGINES)('%s', engine => {
         };
 
         it.each(Object.keys(refused))('refuses %s', name => {
-            expect(() => make(refused[name])).toThrow(SchemaError);
+            expect(() => make(refused[name]!)).toThrow(SchemaError);
         });
 
         it('does not count literal parentheses as nesting', () => {
@@ -108,7 +108,7 @@ describe.each(ENGINES)('%s', engine => {
     });
 
     it('matches long names and tags', () => {
-        const [name, a, b] = ['n', 'a', 'b'].map(char => char.repeat(1000));
+        const [name, a, b] = ['n', 'a', 'b'].map(char => char.repeat(1000)) as [string, string, string];
         const branch = (tag: string, additionalProperties: Schema) => ({
             type: 'object',
             properties: { [name]: { const: tag } },
@@ -175,7 +175,7 @@ it('interprets a schema whose generated code would be huge', () => {
 
 describe('the regex format', () => {
     it('is quick on many Unicode properties', () => {
-        expect(promptly(() => formats.regex('\\p{L}'.repeat(200_000)))).toBe(true);
+        expect(promptly(() => formats.regex!('\\p{L}'.repeat(200_000)))).toBe(true);
     });
 
     it.each([
@@ -188,7 +188,7 @@ describe('the regex format', () => {
         ['\\p{L', false],
         ['[a-\\p{L}]', false]
     ])('judges %s', (source, valid) => {
-        expect(formats.regex(source)).toBe(valid);
+        expect(formats.regex!(source)).toBe(valid);
     });
 });
 

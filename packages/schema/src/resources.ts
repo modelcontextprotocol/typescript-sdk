@@ -1,6 +1,8 @@
 // Dialects, `$id`, anchors and reference lookup. Local JSON Pointers need no index and no URL parsing.
-import { equal, isObject, type JsonObject, own, read } from './runtime.ts';
-import { type Dialect, type Options, SchemaError } from './types.ts';
+import type { JsonObject } from './runtime';
+import { equal, isObject, own, read } from './runtime';
+import type { Dialect, Options } from './types';
+import { SchemaError } from './types';
 
 export interface Vocabulary {
     /** 6, 7, 2019 or 2020. */
@@ -82,13 +84,14 @@ export class Resources {
         let resource = address === '' ? from : this.find(join(address, uriOf(from)));
         let schema = resource?.schema;
         if (resource !== undefined && fragment !== '') {
-            if (fragment[0] !== '/') schema = this.anchors(resource).get(fragment);
-            else {
+            if (fragment[0] === '/') {
                 for (const token of fragment.slice(1).split('/')) {
                     const key = token.includes('~') ? token.replaceAll('~1', '/').replaceAll('~0', '~') : token;
                     schema = typeof schema === 'object' && schema ? own(schema as JsonObject, key) : undefined;
                     if (isObject(schema)) resource = this.enter(schema, resource);
                 }
+            } else {
+                schema = this.anchors(resource).get(fragment);
             }
         }
         if (resource === undefined || schema === undefined) {
@@ -155,7 +158,7 @@ export class Resources {
             throw new SchemaError(`different schemas share the $id ${quote(uri)}`);
         }
         this.anchors(resource);
-        resource.children?.forEach(child => this.register(child));
+        if (resource.children) for (const child of resource.children.values()) this.register(child);
     }
 
     private documents(): Map<string, unknown> {
@@ -167,8 +170,11 @@ export class Resources {
         const declared = isObject(schema) ? schema.$schema : undefined;
         let vocabulary: Vocabulary | undefined;
         if (typeof declared === 'string') vocabulary = standard(declared) ?? this.custom(declared);
-        else if (typeof parent !== 'string') vocabulary = parent.vocabulary;
-        else vocabulary = STANDARD[this.options.dialect ?? '2020-12'];
+        else if (typeof parent === 'string') {
+            vocabulary = STANDARD[this.options.dialect ?? '2020-12'];
+        } else {
+            vocabulary = parent.vocabulary;
+        }
         if (vocabulary === undefined) {
             throw new SchemaError(
                 `unsupported dialect ${quote(typeof declared === 'string' ? declared : String(this.options.dialect))} (supported: 2020-12, 2019-09, draft-07, and draft-06)`
@@ -266,12 +272,12 @@ function join(reference: string, base: string): string {
 
 function withoutFragment(uri: string): string {
     const hash = uri.indexOf('#');
-    return hash < 0 ? uri : uri.slice(0, hash);
+    return hash === -1 ? uri : uri.slice(0, hash);
 }
 
 export function fragmentOf(uri: string): string {
     const hash = uri.indexOf('#');
-    const fragment = hash < 0 ? '' : uri.slice(hash + 1);
+    const fragment = hash === -1 ? '' : uri.slice(hash + 1);
     try {
         return fragment.includes('%') ? decodeURIComponent(fragment) : fragment;
     } catch {

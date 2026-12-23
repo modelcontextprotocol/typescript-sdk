@@ -1,5 +1,5 @@
 import { Compile } from 'typebox/schema';
-import type { Check, Explain, Schema } from '../types.ts';
+import type { Check, Explain, Schema } from '../types';
 
 export function check(schema: Schema): Check {
     const validator = Compile(schema);

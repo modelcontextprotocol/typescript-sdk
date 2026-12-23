@@ -55,7 +55,7 @@ export interface NumberRules {
 }
 
 /** The value of an absent `max*` count. A small integer, so V8 stores it unboxed. */
-export const UNBOUNDED = 0x3fffffff;
+export const UNBOUNDED = 0x3f_ff_ff_ff;
 
 export interface StringRules {
     /** In code points. */

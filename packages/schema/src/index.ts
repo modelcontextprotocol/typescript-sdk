@@ -1,10 +1,10 @@
-import { generated, interpreted, tryGenerated } from './engines.ts';
-import { explain, MAX_ERRORS } from './errors.ts';
-import { lower } from './frontend.ts';
-import type { Options, Schema, Validator } from './types.ts';
+import { generated, interpreted, tryGenerated } from './engines';
+import { explain, MAX_ERRORS } from './errors';
+import { lower } from './frontend';
+import type { Options, Schema, Validator } from './types';
 
-export type { Dialect, Engine, Format, Options, Schema, ValidationError, ValidationResult, Validator } from './types.ts';
-export { SchemaError } from './types.ts';
+export type { Dialect, Engine, Format, Options, Schema, ValidationError, ValidationResult, Validator } from './types';
+export { SchemaError } from './types';
 
 /**
  * Compiles a schema into a validator.

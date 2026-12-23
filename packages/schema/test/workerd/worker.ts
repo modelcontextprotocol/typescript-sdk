@@ -1,8 +1,8 @@
 import { compile } from '@modelcontextprotocol/schema';
 import { formats } from '@modelcontextprotocol/schema/formats';
 import { metaschemas } from '@modelcontextprotocol/schema/metaschemas';
-import type { SuiteCase } from '../suite/load.ts';
-import { prepare } from '../suite/run.ts';
+import type { SuiteCase } from '../suite/load';
+import { prepare } from '../suite/run';
 
 /** The official 2020-12 suite as JSON, inlined by the test. */
 declare const SUITE: string;

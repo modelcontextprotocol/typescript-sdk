@@ -5,9 +5,10 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
-import { build } from 'vite';
-import { alias, fetched } from './competitors.ts';
-import type { Job, Metrics } from './types.ts';
+import type { Plugin } from 'esbuild';
+import { build } from 'esbuild';
+import { alias, fetched } from './competitors';
+import type { Job, Metrics } from './types';
 
 export const root = join(import.meta.dirname, '..');
 const work = join(root, 'bench/.work');
@@ -19,27 +20,30 @@ export function installedVersion(name: string): string | undefined {
     return (JSON.parse(readFileSync(file, 'utf8')) as { version: string }).version;
 }
 
+const competitors: Plugin = {
+    name: 'competitors',
+    setup({ onResolve }) {
+        for (const [filter, path] of alias) onResolve({ filter }, () => ({ path }));
+    }
+};
+
 /** Bundles `bench/<entry>.ts` into one file, as a Worker is deployed. */
 export async function bundle(entry: string, minify: boolean): Promise<string> {
+    const outfile = join(work, entry + '.js');
     await build({
-        root,
-        configFile: false,
-        logLevel: 'error',
-        resolve: { alias, mainFields: ['module', 'main'] },
-        build: {
-            outDir: work,
-            emptyOutDir: false,
-            target: 'esnext',
-            minify: false,
-            lib: {
-                entry: join(root, 'bench', `${entry}.ts`),
-                formats: ['es'],
-                fileName: () => `${entry}.js`
-            },
-            rolldownOptions: { external: /^node:/, output: { minify } }
-        }
+        entryPoints: [join(root, 'bench', entry + '.ts')],
+        outfile,
+        bundle: true,
+        format: 'esm',
+        platform: 'neutral',
+        mainFields: ['module', 'main'],
+        external: ['node:*', '@datadog/pprof'],
+        // Ignores the tsconfig's paths, so that workspace packages are measured as built.
+        tsconfigRaw: {},
+        plugins: [competitors],
+        minify
     });
-    return join(work, `${entry}.js`);
+    return outfile;
 }
 
 export function writeJob(job: Job): string {

@@ -32,12 +32,12 @@ pnpm bench:fetch
 | `perf`    | How much time goes to V8's builtins and inline caches? Needs Linux `perf`, or its path in `PERF`. |
 | `workerd` | The same as `cpu`, inside the Workers runtime.                                                    |
 
-| Option       | Values, default first                                                                               |
-| ------------ | --------------------------------------------------------------------------------------------------- |
-| `--lib`      | `schema`, or any other adapter                                                                      |
-| `--suite`    | `github`, any other corpus id, or `all`                                                             |
-| `--workload` | `valid`, `burst`, `invalid`, `errors`, `parse`, `compile`; for SDK providers, `reuse` and `rebuild` |
-| `--phase`    | `startup` or `request`: when `workerd` compiles the schemas                                         |
+| Option       | Values, default first                                                                   |
+| ------------ | --------------------------------------------------------------------------------------- |
+| `--lib`      | `schema`, or any other adapter                                                          |
+| `--suite`    | `github`, any other corpus id, or `all`                                                 |
+| `--workload` | `valid`, `burst`, `invalid`, `errors`, `parse`, `compile`; for SDK providers, `rebuild` |
+| `--phase`    | `startup` or `request`: when `workerd` compiles the schemas                             |
 
 ```sh
 pnpm run profile cpu --lib schema-no-eval --suite all --workload errors

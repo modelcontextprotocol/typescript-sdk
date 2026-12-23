@@ -1,5 +1,5 @@
 // Shared by Node and workerd, so both time the same code.
-import type { Adapter, Case, Check, Explain, Job, Metrics, Schema, Workload } from './types.ts';
+import type { Adapter, Case, Check, Explain, Job, Metrics, Schema, Workload } from './types';
 
 export interface Compiled extends Case {
     check: Check;
@@ -63,7 +63,7 @@ function traffic(cases: Compiled[], kind: 'valid' | 'invalid') {
     for (let i = calls.length - 1, seed = 1; i > 0; i--) {
         seed = (seed * 48271) % 2147483647;
         const j = seed % (i + 1);
-        [calls[i], calls[j]] = [calls[j], calls[i]];
+        [calls[i], calls[j]] = [calls[j]!, calls[i]!];
     }
     return calls;
 }
@@ -89,7 +89,7 @@ export function createPass(workload: Workload, adapter: Adapter, cases: Compiled
         case 'valid':
             return () => {
                 for (let i = 0; i < calls.length; i++) {
-                    const { check, data } = calls[i];
+                    const { check, data } = calls[i]!;
                     if (!check(data)) wrong();
                 }
                 return calls.length;
@@ -97,7 +97,7 @@ export function createPass(workload: Workload, adapter: Adapter, cases: Compiled
         case 'invalid':
             return () => {
                 for (let i = 0; i < calls.length; i++) {
-                    const { check, data } = calls[i];
+                    const { check, data } = calls[i]!;
                     if (check(data)) wrong();
                 }
                 return calls.length;
@@ -105,7 +105,7 @@ export function createPass(workload: Workload, adapter: Adapter, cases: Compiled
         case 'errors':
             return () => {
                 for (let i = 0; i < calls.length; i++) {
-                    const { explain, data } = calls[i];
+                    const { explain, data } = calls[i]!;
                     if ((sink.last = explain(data)) === undefined) wrong();
                 }
                 return calls.length;
@@ -113,7 +113,7 @@ export function createPass(workload: Workload, adapter: Adapter, cases: Compiled
         case 'parse':
             return () => {
                 for (let i = 0; i < calls.length; i++) {
-                    const { check, text } = calls[i];
+                    const { check, text } = calls[i]!;
                     if (!check(JSON.parse(text))) wrong();
                 }
                 return calls.length;
@@ -124,15 +124,15 @@ export function createPass(workload: Workload, adapter: Adapter, cases: Compiled
                 for (const c of cases) sink.last = compilers(adapter).explain(clone(c.schema))(c.valid[0]);
                 return cases.length;
             };
-        default: {
-            // One request to a stateless MCP server: register every tool, then call one.
+        case 'rebuild': {
+            // One request to a handler that declares every tool's schema inline, then calls one tool.
             if (!('provider' in adapter)) throw new Error(`"${workload}" needs an SDK provider`);
+            const provider = adapter.provider();
             let request = 0;
             return () => {
-                const provider = adapter.provider();
-                const tools = cases.map(({ schema }) => provider.getValidator(workload === 'rebuild' ? clone(schema) : schema));
+                const tools = cases.map(({ schema }) => provider.getValidator(clone(schema)));
                 const called = request++ % cases.length;
-                if (!tools[called](cases[called].valid[0]).valid) wrong();
+                if (!tools[called]!(cases[called]!.valid[0]).valid) wrong();
                 return 1;
             };
         }
@@ -146,7 +146,7 @@ export function slice(pass: Pass, ms: number): number {
     while (start === before) start = performance.now();
     let ops = 0;
     let elapsed = 0;
-    for (let batch = 1; elapsed < ms;) {
+    for (let batch = 1; elapsed < ms; ) {
         for (let i = 0; i < batch; i++) ops += pass();
         elapsed = performance.now() - start;
         if (elapsed < 1 && batch < 64) batch *= 2;
@@ -156,7 +156,7 @@ export function slice(pass: Pass, ms: number): number {
 
 export function median(values: number[]): number {
     const sorted = values.toSorted((a, b) => a - b);
-    return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
+    return (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
 }
 
 /** Runs until the last third of the run, at least 250 ms, brings no 2% gain, and takes its median. */

@@ -1,28 +1,16 @@
-// Runs the built package in workerd, the Cloudflare Workers runtime. Needs `pnpm build` first.
-import { fileURLToPath } from 'node:url';
+// Runs the package in workerd, the Cloudflare Workers runtime.
 import { Miniflare } from 'miniflare';
-import { build, type Rolldown } from 'vite';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { sdkAliases } from './support/sdk.ts';
-import { knownFailures } from './suite/known-failures.ts';
-import { loadSuite } from './suite/load.ts';
+import { bundle } from './support/bundle';
+import { knownFailures } from './suite/known-failures';
+import { loadSuite } from './suite/load';
 
 const suite = loadSuite('2020-12');
 
 function useWorker(entry: string, compatibilityDate: string, compatibilityFlags: string[] = []) {
     let worker: Miniflare;
     beforeAll(async () => {
-        const [bundle] = (await build({
-            configFile: false,
-            logLevel: 'error',
-            define: { SUITE: JSON.stringify(JSON.stringify(suite)) },
-            resolve: { conditions: ['workerd', 'worker', 'browser'], alias: sdkAliases('Workerd') },
-            build: {
-                write: false,
-                lib: { entry: fileURLToPath(new URL(entry, import.meta.url)), formats: ['es'] }
-            }
-        })) as Rolldown.RolldownOutput[];
-        const script = bundle.output[0].code;
+        const script = await bundle(entry, { SUITE: JSON.stringify(JSON.stringify(suite)) });
         worker = new Miniflare({
             cf: false,
             modules: true,

@@ -2,7 +2,7 @@ import { Validator } from '@cfworker/json-schema';
 import { Ajv } from 'ajv';
 import addFormats from 'ajv-formats';
 import { Ajv2020 } from 'ajv/dist/2020.js';
-import type { Case } from './index.ts';
+import type { Case } from './index';
 
 type Schema = Case['schema'];
 
@@ -32,7 +32,7 @@ class Random {
     }
 
     pick<T>(items: readonly T[]): T {
-        return items[this.int(0, items.length - 1)];
+        return items[this.int(0, items.length - 1)]!;
     }
 
     shuffle<T>(items: readonly T[]): T[] {

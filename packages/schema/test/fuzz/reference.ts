@@ -1,6 +1,6 @@
 // A slow, literal reading of the specification that shares no code with src/. The fuzzer uses it as
 // its oracle because Ajv gets parts of unevaluated* and $dynamicRef wrong. It ignores $vocabulary.
-import { DIALECTS, type Dialect } from '../suite/load.ts';
+import { DIALECTS, type Dialect } from '../suite/load';
 
 /** The property names or item indexes a passing schema evaluated, or null when it failed. */
 type Outcome = Set<string | number> | null;
@@ -49,7 +49,7 @@ function hasType(data: unknown, type: string): boolean {
 }
 
 function exact(value: number): bigint {
-    const [mantissa, exponent = '0'] = String(value).split('e');
+    const [mantissa = '', exponent = '0'] = String(value).split('e');
     const [whole, fraction = ''] = mantissa.split('.');
     return BigInt(whole + fraction) * 10n ** BigInt(400 + Number(exponent) - fraction.length);
 }
@@ -64,7 +64,7 @@ export function reference(root: unknown, dialect: Dialect, external: Record<stri
         if (Array.isArray(schema)) for (const member of schema) index(member, base);
         if (!isObject(schema)) return;
         if (typeof schema.$id === 'string' && (release > 7 || schema.$ref === undefined)) {
-            const [uri, anchor] = new URL(schema.$id, base).href.split('#');
+            const [uri = '', anchor] = new URL(schema.$id, base).href.split('#');
             named.set(anchor ? `${uri}#${anchor}` : uri, schema);
             base = uri;
         }
@@ -79,7 +79,7 @@ export function reference(root: unknown, dialect: Dialect, external: Record<stri
     }
 
     function resolve(ref: string, base: string): any {
-        const [uri, fragment = ''] = new URL(ref, base).href.split('#');
+        const [uri = '', fragment = ''] = new URL(ref, base).href.split('#');
         const pointer = decodeURIComponent(fragment).split('/');
         let target: any = named.get(pointer[0] ? `${uri}#${pointer[0]}` : uri);
         for (const token of pointer.slice(1)) target = target[token.replaceAll('~1', '/').replaceAll('~0', '~')];

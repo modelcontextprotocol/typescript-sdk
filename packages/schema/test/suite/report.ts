@@ -1,9 +1,9 @@
 import { parseArgs } from 'node:util';
-import { formats } from '../../src/formats.ts';
-import { compile } from '../../src/index.ts';
-import { metaschemas } from '../../src/metaschemas.ts';
-import { dialects, loadSuite, TIERS } from './load.ts';
-import { prepare } from './run.ts';
+import { formats } from '../../src/formats';
+import { compile } from '../../src/index';
+import { metaschemas } from '../../src/metaschemas';
+import { dialects, loadSuite, TIERS } from './load';
+import { prepare } from './run';
 
 const { values } = parseArgs({
     options: { engine: { type: 'string' }, dialect: { type: 'string' } }

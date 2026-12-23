@@ -1,6 +1,6 @@
 import { compile } from '@modelcontextprotocol/schema';
 import { formats } from '@modelcontextprotocol/schema/formats';
-import type { Check, Explain, Schema } from '../types.ts';
+import type { Check, Explain, Schema } from '../types';
 
 export const check = (schema: Schema): Check => compile(schema, { formats }).check;
 

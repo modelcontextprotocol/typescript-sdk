@@ -1,5 +1,5 @@
 import { Validator } from 'ata-validator/edge';
-import type { Check, Explain, Schema } from '../types.ts';
+import type { Check, Explain, Schema } from '../types';
 
 const options = { useDefaults: false, richErrors: false };
 

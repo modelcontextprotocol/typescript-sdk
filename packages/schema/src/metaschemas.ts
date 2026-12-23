@@ -84,6 +84,7 @@ export const metaschemas: Record<string, Record<string, unknown>> = {
             },
             propertyNames: { $dynamicRef: '#meta' },
             if: { $dynamicRef: '#meta' },
+            // eslint-disable-next-line unicorn/no-thenable -- a JSON Schema keyword
             then: { $dynamicRef: '#meta' },
             else: { $dynamicRef: '#meta' },
             allOf: { $ref: '#/$defs/schemaArray' },
@@ -290,6 +291,7 @@ export const metaschemas: Record<string, Record<string, unknown>> = {
             dependentSchemas: { type: 'object', additionalProperties: { $recursiveRef: '#' } },
             propertyNames: { $recursiveRef: '#' },
             if: { $recursiveRef: '#' },
+            // eslint-disable-next-line unicorn/no-thenable -- a JSON Schema keyword
             then: { $recursiveRef: '#' },
             else: { $recursiveRef: '#' },
             allOf: { $ref: '#/$defs/schemaArray' },
@@ -479,6 +481,7 @@ export const metaschemas: Record<string, Record<string, unknown>> = {
             contentMediaType: { type: 'string' },
             contentEncoding: { type: 'string' },
             if: { $ref: '#' },
+            // eslint-disable-next-line unicorn/no-thenable -- a JSON Schema keyword
             then: { $ref: '#' },
             else: { $ref: '#' },
             allOf: { $ref: '#/definitions/schemaArray' },

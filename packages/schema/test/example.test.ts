@@ -1,27 +1,13 @@
-import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { Miniflare } from 'miniflare';
-import { build, type Rolldown } from 'vite';
 import { expect, onTestFinished, test } from 'vitest';
-import { sdkAliases } from './support/sdk.ts';
-
-const path = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
+import { bundle } from './support/bundle';
 
 test('the example Worker validates tool calls in workerd', async () => {
-    const [{ output }] = (await build({
-        configFile: false,
-        logLevel: 'error',
-        resolve: { conditions: ['workerd', 'worker', 'browser'], alias: sdkAliases('Workerd') },
-        build: {
-            write: false,
-            lib: { entry: path('../examples/worker/index.ts'), formats: ['es'] },
-            rolldownOptions: { output: { codeSplitting: false } }
-        }
-    })) as Rolldown.RolldownOutput[];
     const worker = new Miniflare({
         cf: false,
         modules: true,
-        script: output[0].code,
+        script: await bundle('../examples/worker/index.ts'),
         compatibilityDate: '2026-03-01'
     });
     onTestFinished(() => worker.dispose());

@@ -29,5 +29,12 @@ packages/codemod/batch-test/results
 examples/client-quickstart/
 examples/server-quickstart/
 
-# Formatted by oxfmt
-packages/schema/
+# Vendored JSON Schema test suite, and generated benchmark corpus and results
+packages/schema/test/suite/vendor/
+packages/schema/bench/corpus/data/
+packages/schema/bench/results.json
+packages/schema/BENCHMARKS.md
+
+# Benchmark and profiler scratch output
+packages/schema/bench/.work/
+packages/schema/profiles/

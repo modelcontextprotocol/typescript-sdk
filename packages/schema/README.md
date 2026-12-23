@@ -3,7 +3,7 @@
 A fast JSON Schema 2020-12 validator with no dependencies, for Node, Bun and Cloudflare Workers.
 
 > [!WARNING]
-> Experimental. This package is not published, and the SDK does not use it by default.
+> Experimental. This package is not published, the SDK does not use it by default, and its engine and API are being rewritten.
 
 ```ts
 import { compile } from '@modelcontextprotocol/schema';
@@ -30,6 +30,8 @@ Workers allow `new Function` while an isolate starts and forbid it during reques
 
 Eval at startup needs a compatibility date of 2025-06-01 or later, or the [`allow_eval_during_startup`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/) flag. A module first imported during a request cannot eval. `validator.engine` says which engine you got.
 
+Generating code is paid for at startup: for GitHub's 317 schemas it adds about 27 ms to a cold start, and makes repeated calls to one schema twice as fast, but does not help calls spread evenly over all of them. With many schemas or short-lived isolates, pass `engine: "interpreter"`.
+
 ## With the MCP SDK
 
 ```ts
@@ -52,6 +54,28 @@ Keep schemas in global scope if you can, and do not change one after use: valida
 ## Performance
 
 <!-- bench:start -->
+
+469 tool schemas (368 distinct) from 6 MCP servers, with generated payloads, on Node 24.21.0. Lower is better.
+
+|                         |       Valid |     Invalid | Invalid, with errors |  Cold start |      Memory | Memory under load |     Gzipped |
+| :---------------------- | ----------: | ----------: | -------------------: | ----------: | ----------: | ----------------: | ----------: |
+| schema                  | **66.3 ns** | **49.6 ns** |               333 ns |     56.4 ms |     14.9 kB |           39.3 kB |     17.7 kB |
+| Ajv                     |      153 ns |      144 ns |               273 ns |      498 ms |       41 kB |           82.7 kB |     42.3 kB |
+| Ajv (`optimize: false`) |      156 ns |      136 ns |           **270 ns** |      352 ms |     45.7 kB |           87.4 kB |     42.3 kB |
+| ata                     |      125 ns |     90.8 ns |               334 ns |     70.7 ms |     17.4 kB |            187 kB |      164 kB |
+| TypeBox                 |      202 ns |      127 ns |              12.4 µs |     88.8 ms |     26.4 kB |           33.7 kB |     17.3 kB |
+| schema (no eval)        |      118 ns |     84.7 ns |               325 ns | **16.2 ms** |     4.09 kB |            5.7 kB |     17.7 kB |
+| pi-schema (no eval)     |      131 ns |     96.6 ns |              2.17 µs |     24.4 ms |     4.61 kB |           11.3 kB |     15.8 kB |
+| ata (no eval)           |      289 ns |      203 ns |              1.19 µs |     47.8 ms |     17.4 kB |           46.1 kB |     63.3 kB |
+| cfworker (no eval)      |     6.76 µs |     5.33 µs |              6.85 µs |     29.2 ms |     4.91 kB |           5.67 kB | **6.45 kB** |
+| TypeBox (no eval)       |     9.98 µs |     5.16 µs |                17 µs |       37 ms | **2.05 kB** |          **3 kB** |     12.2 kB |
+
+The first three columns are per payload, as the geometric mean over the servers. Cold start is importing the library, then compiling and calling the 317 schemas of GitHub. Memory is per schema, after valid data only and then after sustained mixed traffic.
+
+This package was tuned on this corpus, and it reports fewer errors than Ajv for a failed union. [BENCHMARKS.md](BENCHMARKS.md) has the method, each server, and the results in workerd.
+
+These results were recorded before the package moved to tsdown and the benchmark to esbuild.
+
 <!-- bench:end -->
 
 ## Options
@@ -98,12 +122,12 @@ Check these before switching an existing client or server.
 ## Development
 
 ```sh
-pnpm build        # Vite
-pnpm check        # tsc, oxlint and oxfmt
+pnpm build        # tsdown
+pnpm check        # types, ESLint and Prettier
 pnpm test         # Vitest, including the official suite and workerd
 pnpm conformance  # the table above
 pnpm fuzz         # both engines against a reference validator
 pnpm bench        # rewrites BENCHMARKS.md and the table above
 ```
 
-[bench/README.md](bench/README.md) covers the profilers. The scripts that run TypeScript directly need Node 24.
+[bench/README.md](bench/README.md) covers the profilers. The benchmark and profiler scripts need Node 24.

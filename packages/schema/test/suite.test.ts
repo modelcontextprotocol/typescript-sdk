@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { formats } from '../src/formats.ts';
-import { compile } from '../src/index.ts';
-import { metaschemas } from '../src/metaschemas.ts';
-import { knownFailures } from './suite/known-failures.ts';
-import { dialects, loadSuite, TIERS } from './suite/load.ts';
-import { prepare } from './suite/run.ts';
-import { deepFreeze, ENGINES } from './support/helpers.ts';
+import { formats } from '../src/formats';
+import { compile } from '../src/index';
+import { metaschemas } from '../src/metaschemas';
+import { knownFailures } from './suite/known-failures';
+import { dialects, loadSuite, TIERS } from './suite/load';
+import { prepare } from './suite/run';
+import { deepFreeze, ENGINES } from './support/helpers';
 
 const REQUIRED_TESTS = { '2020-12': 1402, '2019-09': 1372, 'draft-07': 1036, 'draft-06': 942 };
 

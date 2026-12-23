@@ -1,4 +1,4 @@
-// Competitors measured from source. `node bench/competitors.ts` fetches them and runs nothing.
+// Competitors measured from source. `pnpm bench:fetch` fetches them and runs nothing.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,13 +17,13 @@ export const fetched: Record<string, string | undefined> = {
     'ata-validator': ata
 };
 
-export const alias = [
-    { find: '@earendil-works/pi-schema/formats', replacement: join(pi, 'src/formats/index.ts') },
-    { find: '@earendil-works/pi-schema', replacement: join(pi, 'src/index.ts') },
+export const alias: [RegExp, string][] = [
+    [/^@earendil-works\/pi-schema\/formats$/, join(pi, 'src/formats/index.ts')],
+    [/^@earendil-works\/pi-schema$/, join(pi, 'src/index.ts')],
     // What ata's "workerd" and "module" export conditions resolve to, without its native add-on.
-    { find: 'ata-validator/edge', replacement: join(ata, 'index.edge.mjs') },
-    { find: 'ata-validator', replacement: join(ata, 'index.bundle.mjs') },
-    { find: /^.*\/native-load(\.js)?$/, replacement: join(ata, 'lib/native-load.browser.js') }
+    [/^ata-validator\/edge$/, join(ata, 'index.edge.mjs')],
+    [/^ata-validator$/, join(ata, 'index.bundle.mjs')],
+    [/\/native-load(\.js)?$/, join(ata, 'lib/native-load.browser.js')]
 ];
 
 if (import.meta.main) {

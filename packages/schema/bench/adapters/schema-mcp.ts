@@ -1,5 +1,5 @@
 import { SchemaValidator } from '@modelcontextprotocol/schema/mcp';
-import type { Provider } from '../types.ts';
+import type { Provider } from '../types';
 
 export { precompile } from '@modelcontextprotocol/schema/mcp';
 

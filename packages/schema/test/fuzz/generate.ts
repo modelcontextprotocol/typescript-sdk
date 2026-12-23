@@ -1,6 +1,6 @@
 // Names and values come from small pools, so that keywords collide and data lands on boundaries.
-import { DIALECTS, type Dialect } from '../suite/load.ts';
-import { isObject } from './reference.ts';
+import { DIALECTS, type Dialect } from '../suite/load';
+import { isObject } from './reference';
 
 const TYPES = ['null', 'boolean', 'integer', 'number', 'string', 'array', 'object'];
 const KEYS = ['a', 'b', 'c', 'ab', 'kind', 'x1'];
@@ -47,7 +47,7 @@ export function generator(seed: number, dialect: Dialect, portable: boolean) {
     }
     const chance = (p: number) => random() < p;
     const int = (min: number, max: number) => min + Math.floor(random() * (max - min + 1));
-    const pick = <T>(list: readonly T[]): T => list[int(0, list.length - 1)];
+    const pick = <T>(list: readonly T[]): T => list[int(0, list.length - 1)]!;
     const times = <T>(n: number, make: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => make(i));
     const shuffle = <T>(list: T[]): T[] =>
         list
@@ -290,7 +290,7 @@ export function generator(seed: number, dialect: Dialect, portable: boolean) {
         if (entries.length === 0 || chance(0.25))
             entries.push([key(), chance(0.3) && entries[at] ? structuredClone(entries[at][1]) : value(1)]);
         else if (chance(0.3)) entries.splice(at, 1);
-        else entries[at][1] = mutate(entries[at][1]);
+        else entries[at]![1] = mutate(entries[at]![1]);
         return Array.isArray(data) ? entries.map(([, item]) => item) : Object.fromEntries(entries);
     }
 

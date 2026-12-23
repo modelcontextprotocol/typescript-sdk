@@ -1,29 +1,15 @@
 // Checks and optimisations on the IR.
-import {
-    ANY,
-    bare,
-    createNode,
-    EMPTY,
-    isBare,
-    type Node,
-    NULL,
-    OBJECT,
-    SHARED,
-    type Union,
-    ARRAY,
-    CONST,
-    UNEVALUATED_ITEMS,
-    UNEVALUATED_PROPERTIES
-} from './ir.ts';
-import { isInherited } from './runtime.ts';
-import { SchemaError } from './types.ts';
+import type { Node, Union } from './ir';
+import { ANY, ARRAY, bare, CONST, createNode, EMPTY, isBare, NULL, OBJECT, SHARED, UNEVALUATED_ITEMS, UNEVALUATED_PROPERTIES } from './ir';
+import { isInherited } from './runtime';
+import { SchemaError } from './types';
 
 /** The subschemas that a value may or may not have to pass, depending on the value. */
 export function conditionals({ logic, object }: Node): readonly Node[] {
     const nodes = object === null ? [] : object.dependents.map(([, node]) => node);
     if (logic === null) return nodes;
     for (const node of [logic.condition, logic.consequent, logic.alternate]) if (node) nodes.push(node);
-    return nodes.concat(logic.anyOf?.branches ?? EMPTY, logic.oneOf?.branches ?? EMPTY);
+    return [...nodes, ...(logic.anyOf?.branches ?? EMPTY), ...(logic.oneOf?.branches ?? EMPTY)];
 }
 
 /** How many subschemas may apply to a single value. */
@@ -46,7 +32,7 @@ export function checkReferences(targets: readonly Node[]): void {
         weights.set(node, weight);
         return weight;
     };
-    targets.forEach(weigh);
+    for (const target of targets) weigh(target);
 }
 
 /** Turns a union whose branches all have different types, such as "string or null", into one node. */
@@ -66,7 +52,7 @@ export function mergeAnyOf(branches: readonly Node[]): Node | null {
         merged.string ??= branch.string;
         merged.array ??= branch.array;
         merged.object ??= branch.object;
-        if (enumerated !== 0 && branch.types !== 0) merged.values = (merged.values ?? []).concat(branch.values ?? [null]);
+        if (enumerated !== 0 && branch.types !== 0) merged.values = [...(merged.values ?? []), ...(branch.values ?? [null])];
     }
     return merged.flags === 0 && isBare(merged) ? bare(types) : merged;
 }
@@ -131,7 +117,7 @@ function tagValues(nodes: readonly Node[], name: string): unknown[] | null {
         if (object === null || object.names.length + object.required.length > 256) continue;
         required ||= object.required.includes(name);
         const index = object.names.indexOf(name);
-        const property = index < 0 ? null : object.nodes[index]!;
+        const property = index === -1 ? null : object.nodes[index]!;
         if (!property?.values || property.types & (ARRAY | OBJECT)) continue;
         if (values === null || property.values.length < values.length) values = property.values;
     }

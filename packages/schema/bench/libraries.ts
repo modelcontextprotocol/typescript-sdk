@@ -1,4 +1,4 @@
-import type { Job } from './types.ts';
+import type { Job } from './types';
 
 export interface Library {
     /** The file name in `adapters/`. */
@@ -12,23 +12,24 @@ export interface Library {
 }
 
 const both: Job['phase'][] = ['startup', 'request'];
-const request: Job['phase'][] = ['request'];
+const startup: Job['phase'][] = ['startup'];
 const sdk = '@modelcontextprotocol/server';
 
 const rows: [Library['id'], Library['label'], Library['kind'], Library['phases'], string?][] = [
     ['schema', 'schema', 'library', both],
     ['ajv', 'Ajv', 'library', both, 'ajv'],
+    ['ajv-unoptimized', 'Ajv (`optimize: false`)', 'library', startup, 'ajv'],
     ['ata', 'ata', 'library', [], 'ata-validator'],
     ['typebox', 'TypeBox', 'library', both, 'typebox'],
-    ['schema-no-eval', 'schema (no eval)', 'library', []],
-    ['pi-schema', 'pi-schema (no eval)', 'library', request, '@earendil-works/pi-schema'],
-    ['ata-no-eval', 'ata (no eval)', 'library', request, 'ata-validator'],
-    ['cfworker', 'cfworker (no eval)', 'library', request, '@cfworker/json-schema'],
-    ['typebox-no-eval', 'TypeBox (no eval)', 'library', [], 'typebox'],
-    ['schema-mcp', '@modelcontextprotocol/schema/mcp', 'provider', both],
-    ['sdk-ajv', 'SDK Ajv provider', 'provider', request, sdk],
-    ['sdk-cfworker', 'SDK cfworker provider', 'provider', request, sdk],
-    ['none', 'no validation', 'baseline', request]
+    ['schema-no-eval', 'schema (no eval)', 'library', startup],
+    ['pi-schema', 'pi-schema (no eval)', 'library', both, '@earendil-works/pi-schema'],
+    ['ata-no-eval', 'ata (no eval)', 'library', both, 'ata-validator'],
+    ['cfworker', 'cfworker (no eval)', 'library', both, '@cfworker/json-schema'],
+    ['typebox-no-eval', 'TypeBox (no eval)', 'library', startup, 'typebox'],
+    ['schema-mcp', '@modelcontextprotocol/schema/mcp', 'provider', [...both, 'precompile']],
+    ['sdk-ajv', 'SDK Ajv provider', 'provider', both, sdk],
+    ['sdk-cfworker', 'SDK cfworker provider', 'provider', both, sdk],
+    ['none', 'no validation', 'baseline', []]
 ];
 
 export const libraries: Library[] = rows.map(([id, label, kind, phases, name]) => ({

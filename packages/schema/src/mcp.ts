@@ -1,10 +1,10 @@
-import { generated, interpreted, tryGenerated } from './engines.ts';
-import { explain, MAX_ERRORS } from './errors.ts';
-import { formats } from './formats.ts';
-import { lower } from './frontend.ts';
-import { metaschemas } from './metaschemas.ts';
-import { equal, isObject } from './runtime.ts';
-import type { Engine, Options, Schema, ValidationError } from './types.ts';
+import { generated, interpreted, tryGenerated } from './engines';
+import { explain, MAX_ERRORS } from './errors';
+import { formats } from './formats';
+import { lower } from './frontend';
+import { metaschemas } from './metaschemas';
+import { equal, isObject } from './runtime';
+import type { Engine, Options, Schema, ValidationError } from './types';
 
 /** The MCP SDK's `JsonSchemaValidatorResult`. */
 export type McpResult<T> = { valid: true; data: T; errorMessage: undefined } | { valid: false; data: undefined; errorMessage: string };
@@ -153,14 +153,15 @@ function find(bucket: Precompiled[] | undefined, schema: object): McpValidator |
 function fingerprint(schema: { properties?: unknown }): number {
     let hash = 0;
     for (const name in isObject(schema.properties) ? schema.properties : schema) {
-        hash = (hash + name.length * (name.charCodeAt(0) || 0)) & 0xffffff;
+        // eslint-disable-next-line unicorn/prefer-code-point -- reads UTF-16 units
+        hash = (hash + name.length * (name.charCodeAt(0) || 0)) & 0xff_ff_ff;
     }
     return hash;
 }
 
 // Unlike structuredClone this shares the strings, which saves memory and makes them quick to compare.
 function copy(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(copy);
+    if (Array.isArray(value)) return value.map(item => copy(item));
     if (!isObject(value)) return value;
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copy(item)]));
 }

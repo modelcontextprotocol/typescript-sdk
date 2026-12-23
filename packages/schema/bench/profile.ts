@@ -3,11 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { HeapProfiler, Profiler, Runtime } from 'node:inspector';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
-import { loadCorpus } from './corpus/index.ts';
-import { bundle, root, startWorker, writeJob } from './hosts.ts';
-import { type Case, type Job, workloads } from './types.ts';
+import { loadCorpus } from './corpus/index';
+import { bundle, root, startWorker, writeJob } from './hosts';
+import { type Case, type Job, workloads } from './types';
 
 const { values: args, positionals } = parseArgs({
     allowPositionals: true,
@@ -36,13 +36,14 @@ process.chdir(root);
 mkdirSync('profiles', { recursive: true });
 const stem = `profiles/${args.lib}-${args.suite}-${args.workload}`;
 const adapter = await bundle(`adapters/${args.lib}`, false);
+const profiled = await bundle('profiled', false);
 
 function exec([command, ...rest]: string[]): string {
-    return execFileSync(command, rest, { encoding: 'utf8', maxBuffer: 1e9 });
+    return execFileSync(command!, rest, { encoding: 'utf8', maxBuffer: 1e9 });
 }
 
 function node(flags: string[], output = stem): string[] {
-    return [process.execPath, ...flags, join(root, 'bench/profiled.ts'), tool, adapter, writeJob(job), output];
+    return [process.execPath, ...flags, profiled, tool, adapter, writeJob(job), output];
 }
 
 const frame = ({ functionName, url, lineNumber }: Runtime.CallFrame) =>
@@ -138,4 +139,4 @@ async function workerd() {
     }
 }
 
-await tools[tool]();
+await tools[tool]!();

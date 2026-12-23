@@ -1,14 +1,8 @@
 {
+    "extends": "@modelcontextprotocol/tsconfig",
+    "include": ["./"],
+    "exclude": ["node_modules", "dist"],
     "compilerOptions": {
-        "target": "es2022",
-        "lib": ["esnext"],
-        "module": "preserve",
-        "types": ["node"],
-        "strict": true,
-        "allowImportingTsExtensions": true,
-        "resolveJsonModule": true,
-        "skipLibCheck": true,
-        "noEmit": true,
         "paths": {
             "@modelcontextprotocol/schema": ["./src/index.ts"],
             "@modelcontextprotocol/schema/*": ["./src/*.ts"],
@@ -25,6 +19,5 @@
             "@modelcontextprotocol/core-internal/validators/ajv": ["../core-internal/src/validators/ajvProvider.ts"],
             "@modelcontextprotocol/core-internal/validators/cfWorker": ["../core-internal/src/validators/cfWorkerProvider.ts"]
         }
-    },
-    "include": ["src", "test", "bench", "examples", "vite.config.ts"]
+    }
 }

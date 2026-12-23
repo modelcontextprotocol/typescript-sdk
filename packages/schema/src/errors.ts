@@ -1,27 +1,8 @@
 // Explains a failure. This runs only after an engine has said no, so valid data never pays for it.
-import { passes, TEXT } from './interpreter.ts';
-import {
-    ADDITIONAL_PROPERTIES,
-    ARRAY,
-    type ArrayRules,
-    BOOLEAN,
-    CONST,
-    FRACTION,
-    INTEGER,
-    isBare,
-    ITEMS,
-    type Logic,
-    type Node,
-    NULL,
-    type NumberRules,
-    OBJECT,
-    type ObjectRules,
-    STRING,
-    type Step,
-    type StringRules,
-    type Tracked,
-    type Union
-} from './ir.ts';
+import { passes, TEXT } from './interpreter';
+import type { ArrayRules, Logic, Node, NumberRules, ObjectRules, Step, StringRules, Tracked, Union } from './ir';
+import { ADDITIONAL_PROPERTIES, ARRAY, BOOLEAN, CONST, FRACTION, INTEGER, isBare, ITEMS, NULL, OBJECT, STRING } from './ir';
+import type { JsonObject } from './runtime';
 import {
     codePoints,
     findDuplicate,
@@ -30,14 +11,13 @@ import {
     isMultipleOf,
     isObject,
     isStackOverflow,
-    type JsonObject,
     own,
     read,
     segment,
     typeOf
-} from './runtime.ts';
-import type { ValidationError } from './types.ts';
-import { apply, itemEvaluated, propertyEvaluated } from './unevaluated.ts';
+} from './runtime';
+import type { ValidationError } from './types';
+import { apply, itemEvaluated, propertyEvaluated } from './unevaluated';
 
 export const MAX_ERRORS = 50;
 
@@ -46,7 +26,7 @@ export function explain(root: Node, data: unknown, maxErrors: number): Validatio
     const report: Report = {
         errors: null,
         count: 0,
-        max: maxErrors >= 1 ? maxErrors : 1,
+        max: Math.max(maxErrors || 1, 1),
         rechecks: 0
     };
     try {
@@ -90,13 +70,26 @@ function visit(report: Report, node: Node, data: unknown): void {
         if (!includes(node.values, data)) return add(report, node.flags & CONST ? 'const' : 'enum', valuesMessage(node.values));
     } else if (!(node.types & type)) return wrongType(report, node.types);
 
-    if (type === OBJECT) {
-        if (node.object !== null) visitObject(report, node.object, node.flags, data as JsonObject);
-    } else if (type === STRING) {
-        if (node.string !== null) visitString(report, node.string, data as string);
-    } else if (type === ARRAY) {
-        if (node.array !== null) visitArray(report, node.array, node.flags, data as unknown[]);
-    } else if (node.number !== null && typeof data === 'number') visitNumber(report, node.number, data);
+    switch (type) {
+        case OBJECT: {
+            if (node.object !== null) visitObject(report, node.object, node.flags, data as JsonObject);
+
+            break;
+        }
+        case STRING: {
+            if (node.string !== null) visitString(report, node.string, data as string);
+
+            break;
+        }
+        case ARRAY: {
+            if (node.array !== null) visitArray(report, node.array, node.flags, data as unknown[]);
+
+            break;
+        }
+        default: {
+            if (node.number !== null && typeof data === 'number') visitNumber(report, node.number, data);
+        }
+    }
     if (node.logic !== null) visitLogic(report, node.logic, data);
 }
 
@@ -193,8 +186,9 @@ function visitObject(report: Report, rules: ObjectRules, flags: number, data: Js
         if (matched && (rules.nodes[index] !== TEXT || typeof value !== 'string')) {
             const start = report.count;
             visit(report, rules.nodes[index]!, value);
-            if (report.count > start) prefix(report, start, (rules.segments ??= names.map(segment))[index]!);
+            if (report.count > start) prefix(report, start, (rules.segments ??= names.map(name => segment(name)))[index]!);
         }
+        // eslint-disable-next-line unicorn/no-for-loop -- avoids an iterator in a hot loop
         for (let i = 0; i < patterns.length; i++) {
             if (!patterns[i]![0].test(key)) continue;
             matched = true;
@@ -270,6 +264,7 @@ function visitUnion(report: Report, union: Union, keyword: string, data: unknown
     add(report, keyword, keyword === 'anyOf' ? 'must match a schema in anyOf' : 'must match exactly one schema in oneOf');
     const scores = candidates.slice(0, 64).map(branch => resemblance(branch, data));
     report.rechecks++;
+    // eslint-disable-next-line unicorn/no-array-reduce -- spreading into Math.max can overflow the stack
     visitFailure(report, candidates[scores.indexOf(scores.reduce((a, b) => Math.max(a, b)))]!, data);
     report.rechecks--;
 }
@@ -291,6 +286,7 @@ function resemblance(node: Node, data: unknown): number {
     if (node.object === null) return score;
     const { names, nodes, required } = node.object;
     for (const name of required) if (own(data, name) === undefined) score -= 1;
+    // eslint-disable-next-line unicorn/no-for-loop -- avoids an iterator in a hot loop
     for (let i = 0; i < names.length; i++) {
         const value = own(data, names[i]!);
         const { values } = nodes[i]!;

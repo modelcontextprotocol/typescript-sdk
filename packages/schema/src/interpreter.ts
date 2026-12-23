@@ -1,11 +1,11 @@
 // The engine for when eval is unavailable. It walks the IR in place, so it needs no setup and all
 // schemas share the same few functions, which the JIT only has to optimise once.
-import { ARRAY, bare, BOOLEAN, FRACTION, INTEGER, isBare, NULL, OBJECT, OTHER, STRING, UNBOUNDED } from './ir.ts';
-import type { ArrayRules, Check, Logic, Node, NumberRules, ObjectRules, StringRules, Union } from './ir.ts';
-import { codePoints, countProperties, includes, isMultipleOf, isObject, isUnique, own, read, typeOf } from './runtime.ts';
-import type { JsonObject } from './runtime.ts';
-import { checkTracked } from './unevaluated.ts';
-import type { Tracked } from './unevaluated.ts';
+import type { ArrayRules, Check, Logic, Node, NumberRules, ObjectRules, StringRules, Union } from './ir';
+import { ARRAY, bare, BOOLEAN, FRACTION, INTEGER, isBare, NULL, OBJECT, OTHER, STRING, UNBOUNDED } from './ir';
+import type { JsonObject } from './runtime';
+import { codePoints, countProperties, includes, isMultipleOf, isObject, isUnique, own, read, typeOf } from './runtime';
+import type { Tracked } from './unevaluated';
+import { checkTracked } from './unevaluated';
 
 /** By far the commonest schema, and cheaper to recognise than to evaluate. */
 export const TEXT = bare(STRING);
@@ -76,7 +76,7 @@ function passesArray(rules: ArrayRules, data: unknown[]): boolean {
     const { length } = data;
     if (length < rules.minItems || length > rules.maxItems) return false;
     let i = 0;
-    for (; i < prefixItems.length && i < length; i++) if (!passes(prefixItems[i], data[i])) return false;
+    for (; i < prefixItems.length && i < length; i++) if (!passes(prefixItems[i]!, data[i])) return false;
     if (items === TEXT) {
         for (; i < length; i++) if (typeof data[i] !== 'string') return false;
     } else if (items !== null && isBare(items)) {
@@ -115,7 +115,7 @@ function passesObject(rules: ObjectRules, data: JsonObject): boolean {
         while (i < names.length && names[i] !== key) i++;
         let node = rules.additional;
         if (i < names.length) {
-            node = nodes[i];
+            node = nodes[i]!;
             seen |= 1 << i;
             next = i + 1;
         }
@@ -134,8 +134,9 @@ function passesGeneralObject(rules: ObjectRules, data: JsonObject): boolean {
         const count = countProperties(data);
         if (count < minProperties || count > maxProperties) return false;
     }
+    // eslint-disable-next-line unicorn/no-for-loop -- avoids an iterator in a hot loop
     for (let i = 0; i < dependents.length; i++) {
-        const dependent = dependents[i];
+        const dependent = dependents[i]!;
         if (own(data, dependent[0]) !== undefined && !passes(dependent[1], data)) return false;
     }
     return passesProperties(rules, data);
@@ -155,9 +156,10 @@ function passesProperties(rules: ObjectRules, data: JsonObject): boolean {
         const entry = lookup?.get(key) ?? 0;
         found += entry & 1;
         let matched = entry > 1;
-        if (matched && !passes(nodes[(entry >> 1) - 1], value)) return false;
+        if (matched && !passes(nodes[(entry >> 1) - 1]!, value)) return false;
+        // eslint-disable-next-line unicorn/no-for-loop -- avoids an iterator in a hot loop
         for (let i = 0; i < patterns.length; i++) {
-            const pattern = patterns[i];
+            const pattern = patterns[i]!;
             if (!pattern[0].test(key)) continue;
             if (!passes(pattern[1], value)) return false;
             matched = true;
@@ -171,7 +173,7 @@ function passesProperties(rules: ObjectRules, data: JsonObject): boolean {
 /** An entry's low bit means required. The rest is the position in `names` plus one, or 0. */
 function createLookup({ names, required }: ObjectRules): Map<string, number> {
     const lookup = new Map<string, number>();
-    names.forEach((name, i) => lookup.set(name, (i + 1) << 1));
+    for (const [i, name] of names.entries()) lookup.set(name, (i + 1) << 1);
     for (const name of required) lookup.set(name, (lookup.get(name) ?? 0) | 1);
     return lookup;
 }
@@ -185,7 +187,7 @@ function findRequiredBits(rules: ObjectRules): number {
     let bits = 0;
     for (const name of required) {
         const index = names.indexOf(name);
-        if (index < 0) return GENERAL;
+        if (index === -1) return GENERAL;
         bits |= 1 << index;
     }
     return bits;
@@ -193,7 +195,7 @@ function findRequiredBits(rules: ObjectRules): number {
 
 function passesLogic(logic: Logic, data: unknown): boolean {
     const { allOf, anyOf, oneOf, not, condition, tracked } = logic;
-    for (let i = 0; i < allOf.length; i++) if (!passes(allOf[i], data)) return false;
+    for (let i = 0; i < allOf.length; i++) if (!passes(allOf[i]!, data)) return false;
     if (anyOf !== null && !passesUnion(anyOf, data, false)) return false;
     if (oneOf !== null && !passesUnion(oneOf, data, true)) return false;
     if (not !== null && passes(not, data)) return false;
@@ -210,8 +212,9 @@ function passesUnion({ branches, tag, cases }: Union, data: unknown, exclusive: 
         return branch !== undefined && passes(branch, data);
     }
     let found = false;
+    // eslint-disable-next-line unicorn/no-for-loop -- avoids an iterator in a hot loop
     for (let i = 0; i < branches.length; i++) {
-        if (!passes(branches[i], data)) continue;
+        if (!passes(branches[i]!, data)) continue;
         if (!exclusive) return true;
         if (found) return false;
         found = true;
@@ -223,6 +226,6 @@ const trackedChecks = new WeakMap<Tracked, Check[]>();
 
 function passesTracked(tracked: Tracked, data: unknown): boolean {
     let checks = trackedChecks.get(tracked);
-    if (checks === undefined) trackedChecks.set(tracked, (checks = tracked.nodes.map(interpret)));
+    if (checks === undefined) trackedChecks.set(tracked, (checks = tracked.nodes.map(node => interpret(node))));
     return checkTracked(tracked, checks, data);
 }

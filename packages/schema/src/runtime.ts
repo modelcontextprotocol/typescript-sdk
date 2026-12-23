@@ -1,5 +1,5 @@
 // Helpers shared by the engines and the error reporter, so that they cannot disagree.
-import { ARRAY, BOOLEAN, FRACTION, INTEGER, NULL, OBJECT, OTHER, STRING } from './ir.ts';
+import { ARRAY, BOOLEAN, FRACTION, INTEGER, NULL, OBJECT, OTHER, STRING } from './ir';
 
 export type JsonObject = Record<string, unknown>;
 
@@ -41,7 +41,8 @@ export function countProperties(object: JsonObject): number {
 export function codePoints(text: string): number {
     let count = text.length;
     for (let i = 0; i < text.length - 1; i++) {
-        if ((text.charCodeAt(i) & 0xfc00) === 0xd800 && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+        // eslint-disable-next-line unicorn/prefer-code-point -- reads UTF-16 units
+        if ((text.charCodeAt(i) & 0xfc_00) === 0xd8_00 && (text.charCodeAt(i + 1) & 0xfc_00) === 0xdc_00) {
             count--;
             i++;
         }
@@ -121,6 +122,7 @@ export function findDuplicate(items: readonly unknown[]): number {
     }
     const primitives = new Set<unknown>();
     const composites: Seen = new Map();
+    // eslint-disable-next-line unicorn/no-for-loop -- avoids an iterator in a hot loop
     for (let i = 0; i < items.length; i++) {
         const item = items[i];
         if (typeof item === 'object' && item !== null) {
@@ -168,6 +170,7 @@ function canonical(value: unknown, depth: number): string {
 /** "/" and the key, escaped for a JSON Pointer. */
 export function segment(key: string): string {
     for (let i = 0; i < key.length; i++) {
+        // eslint-disable-next-line unicorn/prefer-code-point -- reads UTF-16 units
         const code = key.charCodeAt(i);
         if (code === 0x2f || code === 0x7e) return '/' + key.replaceAll('~', '~0').replaceAll('/', '~1');
     }

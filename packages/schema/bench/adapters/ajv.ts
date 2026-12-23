@@ -1,9 +1,9 @@
 import { Ajv, type Options } from 'ajv';
 import ajvFormats from 'ajv-formats';
 import { Ajv2020 } from 'ajv/dist/2020.js';
-import type { Check, Explain, Schema } from '../types.ts';
+import type { Check, Explain, Schema } from '../types';
 
-// Ajv at its cheapest: shared instances, no meta-schemas and no schema validation.
+// Shared instances, no meta-schemas and no schema validation.
 const base: Options = {
     strict: false,
     meta: false,
@@ -12,7 +12,7 @@ const base: Options = {
     logger: false
 };
 
-function compiler(options: Options) {
+export function compiler(options: Options) {
     const create = (Class: typeof Ajv | typeof Ajv2020) => ajvFormats(new Class({ ...base, ...options }));
     let legacy: Ajv | undefined;
     let modern: typeof legacy;

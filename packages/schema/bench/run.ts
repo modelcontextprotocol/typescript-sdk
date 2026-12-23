@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { loadCorpus } from './corpus/index.ts';
-import { bundle, inNode, installedVersion, root, startWorker } from './hosts.ts';
-import { libraries } from './libraries.ts';
-import { publish, report } from './report.ts';
-import type { Case, Job, Metrics, Results, Workload } from './types.ts';
+import { loadCorpus } from './corpus/index';
+import { bundle, inNode, installedVersion, root, startWorker } from './hosts';
+import { libraries } from './libraries';
+import { publish, report } from './report';
+import type { Case, Job, Metrics, Results, Workload } from './types';
 
 const { values: args } = parseArgs({
     options: {
@@ -29,9 +29,10 @@ if (!corpus.length || !selected.length) throw new Error('no such suite or librar
 
 const results: Results = {
     date: new Date().toISOString().slice(0, 10),
-    machine: `${cpus()[0].model.trim()}, ${cpus().length} cores, ${process.platform}`,
+    machine: `${cpus()[0]!.model.trim()}, ${cpus().length} cores, ${process.platform}`,
     rounds,
-    focus: (corpus.find(s => s.id === 'github') ?? corpus[0]).id,
+    focus: (corpus.find(s => s.id === 'github') ?? corpus[0]!).id,
+    distinct: 0,
     versions: { node: process.versions.node, workerd: installedVersion('workerd')! },
     suites: [],
     libraries: [],
@@ -86,10 +87,12 @@ function record(key: string, metrics: Metrics) {
 async function inWorker(key: string, file: string, job: Job) {
     const worker = await startWorker(file, job);
     try {
-        const start = performance.now();
+        const launched = performance.now() - worker.startupMs;
         const metrics = await worker.run();
-        const first = (performance.now() - start) * 1e6;
-        record(key, job.workloads.length ? metrics : { startup: worker.startupMs * 1e6, first });
+        if (job.workloads.length) return record(key, metrics);
+        const coldOne = (performance.now() - launched) * 1e6;
+        await worker.run();
+        record(key, { coldOne, coldAll: (performance.now() - launched) * 1e6 });
     } catch (error) {
         if (key.includes('/schema') || !String(error).includes('EvalError')) throw error;
         results.failures[key] = 'EvalError';
@@ -107,7 +110,10 @@ const cold: Job = {
 const tools = results.suites.flatMap(s => (s.tools || results.suites.length === 1 ? casesOf(s.id) : []));
 const distinct = [...new Map(tools.map(c => [JSON.stringify(c.schema), c])).values()];
 const verdicts: Workload[] = ['burst', 'valid', 'invalid', 'errors'];
-const sdk: Workload[] = ['valid', 'errors', 'reuse', 'rebuild'];
+const sdk: Workload[] = ['valid', 'errors'];
+// GitHub has the most schemas, which favours some designs, so workerd also runs a small server.
+const small = casesOf('playwright');
+results.distinct = distinct.length;
 
 // Libraries take turns within each scenario, so that a noisy minute hits all of them.
 for (let round = 1; round <= rounds; round++) {
@@ -123,21 +129,24 @@ for (let round = 1; round <= rounds; round++) {
     for (const { id, kind, phases, file } of contenders) {
         if (kind === 'baseline') {
             record(`node:${results.focus}/${id}`, inNode('speed', file, { cases, workloads: ['parse'] }));
-            record(`sdk-node/${id}`, inNode('speed', file, { cases, workloads: sdk.slice(2) }));
-            await inWorker(`sdk-request/${id}`, file, { cases, workloads: sdk.slice(2) });
-            for (let i = 0; i < 3; i++) await inWorker(`workerd-request/${id}`, file, cold);
+            record(`sdk-node/${id}`, inNode('speed', file, { cases, workloads: ['rebuild'] }));
+            await inWorker(`sdk-request/${id}`, file, { cases, workloads: ['rebuild'] });
+            for (let i = 0; i < 3; i++) await inWorker(`workerd/${id}`, file, cold);
             continue;
         }
         for (let i = 0; i < 3; i++) record(`setup/${id}`, inNode('cold', file, cold));
         record(`setup/${id}`, inNode('setup', file, { cases: distinct, workloads: [] }));
-        if (kind === 'provider') record(`sdk-node/${id}`, inNode('speed', file, { cases, workloads: sdk }));
+        if (kind === 'provider') record(`sdk-node/${id}`, inNode('speed', file, { cases, workloads: [...sdk, 'rebuild'] }));
         for (const phase of phases) {
-            if (kind === 'provider') await inWorker(`sdk-${phase}/${id}`, file, { cases, workloads: sdk, phase });
-            else {
-                const key = `workerd-${phase}/${id}`;
-                await inWorker(key, file, { cases, workloads: verdicts, phase });
-                for (let i = 0; i < 3; i++) await inWorker(key, file, { ...cold, phase });
+            const key = `${kind === 'provider' ? 'sdk' : 'workerd'}-${phase}/${id}`;
+            if (kind === 'provider' && phase !== 'startup') {
+                await inWorker(key, file, { cases, workloads: ['rebuild'], phase });
+                continue;
             }
+            await inWorker(key, file, { cases, workloads: kind === 'provider' ? sdk : verdicts, phase });
+            for (let i = 0; i < 3; i++) await inWorker(key, file, { ...cold, phase });
+            if (kind === 'library' && small.length)
+                await inWorker(`small-${phase}/${id}`, file, { cases: small, workloads: verdicts, phase });
         }
     }
 }

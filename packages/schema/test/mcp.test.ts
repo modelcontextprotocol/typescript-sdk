@@ -1,7 +1,7 @@
 import type { jsonSchemaValidator } from '@modelcontextprotocol/server';
 import { afterEach, expect, test, vi } from 'vitest';
-import { SchemaError } from '../src/index.ts';
-import { SchemaValidator, precompile } from '../src/mcp.ts';
+import { SchemaError } from '../src/index';
+import { SchemaValidator, precompile } from '../src/mcp';
 
 const tool = (name: string, property: object = { type: 'string' }) => ({
     type: 'object',
@@ -87,7 +87,7 @@ test.each([
 
 test('a hot validator keeps working when eval is refused', async () => {
     vi.resetModules();
-    const fresh = await import('../src/mcp.ts');
+    const fresh = await import('../src/mcp');
     const validate = new fresh.SchemaValidator().getValidator(tool('a'));
     let attempts = 0;
     vi.stubGlobal('Function', function () {
@@ -102,7 +102,7 @@ test('a hot validator keeps working when eval is refused', async () => {
 test('generates code straight away in Workers', async () => {
     vi.resetModules();
     vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
-    const fresh = await import('../src/mcp.ts');
+    const fresh = await import('../src/mcp');
     expect(new fresh.SchemaValidator().getValidator(tool('a')).engine).toBe('codegen');
 });
 

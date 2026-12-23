@@ -1,10 +1,10 @@
 import { Ajv } from 'ajv';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
-import { metaschemas } from '../src/metaschemas.ts';
-import { fuzz, type FuzzOptions } from './fuzz/compare.ts';
-import { reference } from './fuzz/reference.ts';
-import { dialects, loadSuite } from './suite/load.ts';
+import { metaschemas } from '../src/metaschemas';
+import { fuzz, type FuzzOptions } from './fuzz/compare';
+import { reference } from './fuzz/reference';
+import { dialects, loadSuite } from './suite/load';
 
 function expectAgreement(options: FuzzOptions): void {
     const { valid, invalid, failures } = fuzz(options);

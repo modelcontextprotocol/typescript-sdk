@@ -1,5 +1,6 @@
 // Lowers a schema in any supported dialect to the IR.
-import { checkReferences, findTag, mergeAnyOf } from './analysis.ts';
+import { checkReferences, findTag, mergeAnyOf } from './analysis';
+import type { Node } from './ir';
 import {
     ADDITIONAL_PROPERTIES,
     ANY,
@@ -11,30 +12,33 @@ import {
     CONTAINS,
     createNode,
     EMPTY,
+    FRACTION,
     INTEGER,
     isBare,
     ITEMS,
     logicRules,
-    type Node,
     NULL,
     NUMBER,
     numberRules,
     OBJECT,
     objectRules,
+    OTHER,
     PENDING,
     SHARED,
     STRING,
     stringRules,
     UNBOUNDED,
     UNEVALUATED_ITEMS,
-    UNEVALUATED_PROPERTIES,
-    FRACTION,
-    OTHER
-} from './ir.ts';
-import { fragmentOf, type Location, quote, type Resource, Resources } from './resources.ts';
-import { includes, isObject, isStackOverflow, isUnique, type JsonObject, own, read, segment, typeOf } from './runtime.ts';
-import { type Format, type Options, SchemaError } from './types.ts';
-import { lowerUnevaluated, type Unevaluated } from './unevaluated.ts';
+    UNEVALUATED_PROPERTIES
+} from './ir';
+import type { Location, Resource } from './resources';
+import { fragmentOf, quote, Resources } from './resources';
+import type { JsonObject } from './runtime';
+import { includes, isObject, isStackOverflow, isUnique, own, read, segment, typeOf } from './runtime';
+import type { Format, Options } from './types';
+import { SchemaError } from './types';
+import type { Unevaluated } from './unevaluated';
+import { lowerUnevaluated } from './unevaluated';
 
 export interface Program {
     root: Node;
@@ -105,8 +109,8 @@ class Lowering {
     }
 
     finish(root: Node): Program {
-        if (this.targets !== null) checkReferences([root].concat(this.targets, this.applicators ?? EMPTY));
-        this.unions?.forEach(findTag);
+        if (this.targets !== null) checkReferences([root, ...this.targets, ...(this.applicators ?? EMPTY)]);
+        if (this.unions) for (const union of this.unions) findTag(union);
         if (this.unevaluated !== null) lowerUnevaluated(this.unevaluated, cost => this.spend(cost));
         return { root, unbounded: this.unbounded || this.spent > SHALLOW };
     }
@@ -174,100 +178,131 @@ class Lowering {
     private keyword(node: Node, key: string, value: unknown, schema: JsonObject, resource: Resource, scope: Scope): unknown {
         const { draft } = resource.vocabulary;
         switch (key) {
-            case 'properties':
+            case 'properties': {
                 return this.properties(node, object(value), resource, scope);
-            case 'required':
+            }
+            case 'required': {
                 return (objectRules(node).required = this.names(value));
-            case 'additionalProperties':
+            }
+            case 'additionalProperties': {
                 node.flags |= ADDITIONAL_PROPERTIES;
                 return (objectRules(node).additional = constraint(this.schema(value, resource, scope)));
-            case 'enum':
+            }
+            case 'enum': {
                 return this.restrict(node, array(value));
-            case 'const':
+            }
+            case 'const': {
                 node.flags |= CONST;
                 return this.restrict(node, [value]);
+            }
             case 'title':
             case 'default':
-            case '$schema':
+            case '$schema': {
                 return;
-            case 'items':
+            }
+            case 'items': {
                 if (draft < 2020 && Array.isArray(value)) {
                     return (arrayRules(node).prefixItems = this.list(value, resource, scope));
                 }
                 node.flags |= ITEMS;
                 return (arrayRules(node).items = constraint(this.schema(value, resource, scope)));
-            case 'additionalItems':
+            }
+            case 'additionalItems': {
                 if (draft === 2020 || !Array.isArray(schema.items)) return;
                 node.flags |= ITEMS;
                 return (arrayRules(node).items = constraint(this.schema(value, resource, scope)));
-            case 'prefixItems':
+            }
+            case 'prefixItems': {
                 return draft === 2020 && (arrayRules(node).prefixItems = this.list(value, resource, scope));
-            case '$ref':
+            }
+            case '$ref': {
                 return conjoin(node, [this.target(this.resources.resolve(string(value), resource), scope)]);
+            }
             case 'minimum':
             case 'maximum':
             case 'exclusiveMinimum':
-            case 'exclusiveMaximum':
+            case 'exclusiveMaximum': {
                 if (typeof value !== 'number' || Number.isNaN(value)) throw expected('a number');
                 return (numberRules(node)[key] = value);
-            case 'multipleOf':
+            }
+            case 'multipleOf': {
                 if (typeof value !== 'number' || !(value > 0 && value < Infinity)) throw expected('a positive number');
                 return (numberRules(node).multipleOf = value);
+            }
             case 'minLength':
-            case 'maxLength':
+            case 'maxLength': {
                 return (stringRules(node)[key] = count(value));
-            case 'pattern':
+            }
+            case 'pattern': {
                 return (stringRules(node).pattern = this.regex(string(value)));
-            case 'format':
+            }
+            case 'format': {
                 return this.format(node, string(value), resource);
-            case 'allOf':
+            }
+            case 'allOf': {
                 return conjoin(node, this.list(value, resource, scope));
+            }
             case 'anyOf':
-            case 'oneOf':
+            case 'oneOf': {
                 (this.unions ??= []).push(node);
                 return (logicRules(node)[key] = {
                     branches: this.list(value, resource, scope),
                     tag: null,
                     cases: null
                 });
-            case 'not':
+            }
+            case 'not': {
                 return (logicRules(node).not = this.schema(value, resource, scope));
-            case 'if':
+            }
+            case 'if': {
                 return draft >= 7 && (logicRules(node).condition = this.schema(value, resource, scope));
+            }
             case 'then':
-            case 'else':
+            case 'else': {
                 if (draft < 7 || schema.if === undefined) return;
                 return (logicRules(node)[key === 'then' ? 'consequent' : 'alternate'] = this.schema(value, resource, scope));
+            }
             case 'minItems':
-            case 'maxItems':
+            case 'maxItems': {
                 return (arrayRules(node)[key] = count(value));
-            case 'uniqueItems':
+            }
+            case 'uniqueItems': {
                 if (typeof value !== 'boolean') throw expected('a boolean');
                 return (arrayRules(node).uniqueItems = value);
-            case 'contains':
+            }
+            case 'contains': {
                 if (draft === 2020) node.flags |= CONTAINS;
                 return (arrayRules(node).contains = this.schema(value, resource, scope));
+            }
             case 'minContains':
-            case 'maxContains':
+            case 'maxContains': {
                 return draft >= 2019 && (arrayRules(node)[key] = count(value));
+            }
             case 'minProperties':
-            case 'maxProperties':
+            case 'maxProperties': {
                 return (objectRules(node)[key] = count(value));
-            case 'propertyNames':
+            }
+            case 'propertyNames': {
                 return (objectRules(node).propertyNames = constraint(this.schema(value, resource, scope), STRING));
-            case 'patternProperties':
+            }
+            case 'patternProperties': {
                 return this.patterns(node, value, resource, scope);
+            }
             case 'dependencies':
             case 'dependentRequired':
-            case 'dependentSchemas':
+            case 'dependentSchemas': {
                 return (draft >= 2019 || key === 'dependencies') && this.dependents(node, key, value, resource, scope);
+            }
             case 'unevaluatedProperties':
-            case 'unevaluatedItems':
+            case 'unevaluatedItems': {
                 return draft >= 2019 && this.leftover(node, key, this.schema(value, resource, scope));
-            case '$dynamicRef':
+            }
+            case '$dynamicRef': {
                 return draft === 2020 && this.dynamicRef(node, string(value), resource, scope);
-            case '$recursiveRef':
+            }
+            case '$recursiveRef': {
                 return draft === 2019 && this.dynamicRef(node, string(value), resource, scope);
+            }
         }
         return;
     }
@@ -293,7 +328,7 @@ class Lowering {
             return [name, this.member(name, isList ? { required: entry } : entry, resource, scope)];
         });
         const rules = objectRules(node);
-        rules.dependents = rules.dependents.concat(dependents);
+        rules.dependents = [...rules.dependents, ...dependents];
     }
 
     private names(value: unknown): readonly string[] {
@@ -301,7 +336,7 @@ class Lowering {
         if (names.length === 0) return EMPTY;
         this.spend(names.length >> 3);
         for (const name of names) string(name);
-        return (isUnique(names) ? names.slice() : [...new Set(names)]) as string[];
+        return (isUnique(names) ? [...names] : [...new Set(names)]) as string[];
     }
 
     private restrict(node: Node, values: unknown[]): void {
@@ -340,8 +375,8 @@ class Lowering {
             this.unbounded = true;
             try {
                 this.regexes.set(source, (regex = new RegExp(source, 'u')));
-            } catch (cause) {
-                throw new SchemaError(`invalid regular expression ${quote(source)}`, { cause });
+            } catch (error) {
+                throw new SchemaError(`invalid regular expression ${quote(source)}`, { cause: error });
             }
         }
         return regex;
@@ -465,7 +500,7 @@ function itemTypes(node: Node): number {
 
 function conjoin(node: Node, nodes: Node[]): void {
     const logic = logicRules(node);
-    logic.allOf = logic.allOf.length === 0 ? nodes : logic.allOf.concat(nodes);
+    logic.allOf = logic.allOf.length === 0 ? nodes : [...logic.allOf, ...nodes];
 }
 
 /** Null when the node accepts every value of the given types. */
@@ -491,20 +526,27 @@ function patternCost(source: string): number {
 
 function type(name: unknown): number {
     switch (name) {
-        case 'string':
+        case 'string': {
             return STRING;
-        case 'object':
+        }
+        case 'object': {
             return OBJECT;
-        case 'number':
+        }
+        case 'number': {
             return NUMBER;
-        case 'integer':
+        }
+        case 'integer': {
             return INTEGER;
-        case 'boolean':
+        }
+        case 'boolean': {
             return BOOLEAN;
-        case 'array':
+        }
+        case 'array': {
             return ARRAY;
-        case 'null':
+        }
+        case 'null': {
             return NULL;
+        }
     }
     throw new SchemaError(`unknown type ${quote(string(name))}`);
 }
@@ -518,6 +560,7 @@ function keys(map: JsonObject): string[] {
 
 function count(value: unknown): number {
     if (!Number.isInteger(value) || (value as number) < 0) throw expected('a non-negative integer');
+    // eslint-disable-next-line unicorn/prefer-math-trunc -- keeps it a small integer in V8
     return Math.min(value as number, UNBOUNDED) | 0;
 }
 

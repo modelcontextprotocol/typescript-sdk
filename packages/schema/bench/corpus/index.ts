@@ -28,7 +28,7 @@ export function withDefs(schema: Case['schema'], all: StoredSuite['$defs']): Cas
     const $defs: Record<string, unknown> = {};
     const queue: unknown[] = [schema];
     for (const next of queue) {
-        for (const [, name] of JSON.stringify(next).matchAll(/"\$ref":"#\/\$defs\/([^"/]+)"/g)) {
+        for (const [, name = ''] of JSON.stringify(next).matchAll(/"\$ref":"#\/\$defs\/([^"/]+)"/g)) {
             if (!Object.hasOwn($defs, name)) queue.push(($defs[name] = all[name]));
         }
     }

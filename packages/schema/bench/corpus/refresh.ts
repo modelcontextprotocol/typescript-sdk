@@ -1,11 +1,11 @@
-// Usage: node bench/corpus/refresh.ts [--offline] [suite...]
+// Usage: pnpm corpus [--offline] [suite...]
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { dataDir, type StoredSuite, withDefs } from './index.ts';
-import { payloads } from './payloads.ts';
-import { sources } from './sources.ts';
+import { dataDir, type StoredSuite, withDefs } from './index';
+import { payloads } from './payloads';
+import { sources } from './sources';
 
 const { values, positionals } = parseArgs({
     options: { offline: { type: 'boolean' } },
@@ -15,7 +15,7 @@ const { values, positionals } = parseArgs({
 async function download(id: string): Promise<StoredSuite> {
     const dir = mkdtempSync(join(tmpdir(), 'schema-corpus-'));
     try {
-        return await sources[id](id, dir);
+        return await sources[id]!(id, dir);
     } finally {
         rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     }

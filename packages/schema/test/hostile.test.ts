@@ -1,9 +1,9 @@
 // An MCP client compiles whatever schema a server sends, and a server validates whatever a client sends.
 import { afterEach, describe, expect, it } from 'vitest';
-import { formats } from '../src/formats.ts';
-import { compile, SchemaError } from '../src/index.ts';
-import { reference } from './fuzz/reference.ts';
-import { ENGINES, promptly } from './support/helpers.ts';
+import { formats } from '../src/formats';
+import { compile, SchemaError } from '../src/index';
+import { reference } from './fuzz/reference';
+import { ENGINES, promptly } from './support/helpers';
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 const nest = (n: number, leaf: unknown, wrap: (inner: unknown) => unknown) => range(n).reduce(wrap, leaf);

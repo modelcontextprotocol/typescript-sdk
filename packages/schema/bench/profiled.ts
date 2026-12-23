@@ -2,14 +2,14 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
 import { pathToFileURL } from 'node:url';
-import type { Adapter, Job } from './types.ts';
-import { compileAll, createPass, sink, slice, steadyState } from './workloads.ts';
+import type { Adapter, Job } from './types';
+import { compileAll, createPass, sink, slice, steadyState } from './workloads';
 
-const [tool, bundle, file, output] = process.argv.slice(2);
+const [tool, bundle, file, output] = process.argv.slice(2) as [string, string, string, string];
 const job = JSON.parse(readFileSync(file, 'utf8')) as Job;
 const adapter = (await import(pathToFileURL(bundle).href)) as Adapter;
 
-const pass = createPass(job.workloads[0], adapter, compileAll(adapter, job.cases));
+const pass = createPass(job.workloads[0]!, adapter, compileAll(adapter, job.cases));
 const run = () => console.error(`${slice(pass, 3000).toFixed(1)} ns per operation`);
 steadyState(pass);
 

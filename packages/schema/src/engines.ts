@@ -1,9 +1,9 @@
-import { generate } from './codegen.ts';
-import type { Program } from './frontend.ts';
-import { interpret } from './interpreter.ts';
-import type { Check } from './ir.ts';
-import { isStackOverflow } from './runtime.ts';
-import { SchemaError } from './types.ts';
+import { generate } from './codegen';
+import type { Program } from './frontend';
+import { interpret } from './interpreter';
+import type { Check } from './ir';
+import { isStackOverflow } from './runtime';
+import { SchemaError } from './types';
 
 // Workers allow eval only until startup ends, so one refusal holds for the rest of the isolate's life.
 let evalRefused = false;
@@ -34,7 +34,6 @@ export function tryGenerated(program: Program): Check | null {
 
 function canEval(): boolean {
     try {
-        // oxlint-disable-next-line typescript/no-implied-eval
         return typeof new Function('') === 'function';
     } catch {
         return false;

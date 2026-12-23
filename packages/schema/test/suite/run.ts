@@ -1,6 +1,6 @@
 // Imports types only, so the Workers test can run it against the built package.
-import type { compile } from '../../src/index.ts';
-import type { Dialect, SuiteCase } from './load.ts';
+import type { compile } from '../../src/index';
+import type { Dialect, SuiteCase } from './load';
 
 type Options = NonNullable<Parameters<typeof compile>[1]>;
 

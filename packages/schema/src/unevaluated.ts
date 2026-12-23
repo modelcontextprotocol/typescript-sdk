@@ -1,31 +1,25 @@
 // `unevaluatedProperties` and `unevaluatedItems`, for both engines.
-import { conditionals } from './analysis.ts';
+import { conditionals } from './analysis';
+import type { Check, Node, Step, Tracked, Union } from './ir';
 import {
     ADDITIONAL_PROPERTIES,
     ANY,
     ARRAY,
     arrayRules,
     bare,
-    type Check,
     CONTAINS,
     createNode,
     EMPTY,
     isBare,
     ITEMS,
     logicRules,
-    type Node,
     OBJECT,
     objectRules,
     SHARED,
-    type Step,
-    type Tracked,
     UNEVALUATED_ITEMS,
-    UNEVALUATED_PROPERTIES,
-    type Union
-} from './ir.ts';
-import { indexOf, isObject, own, read } from './runtime.ts';
-
-export type { Tracked };
+    UNEVALUATED_PROPERTIES
+} from './ir';
+import { indexOf, isObject, own, read } from './runtime';
 
 export interface Unevaluated {
     properties: Node | null;
@@ -43,15 +37,16 @@ export function lowerUnevaluated(pending: Map<Node, Unevaluated>, spend: Spend):
         const always = new Set([node]);
         for (const { logic } of always) {
             spend(logic?.allOf.length ?? 0);
-            logic?.allOf.forEach(child => always.add(child));
+            for (const child of logic?.allOf ?? EMPTY) always.add(child);
         }
         const sometimes = new Set<Node>();
+        // eslint-disable-next-line unicorn/consistent-function-scoping -- uses the enclosing scope
         const reach = (children: readonly Node[]): void => {
             spend(children.length);
             for (const child of children) if (!always.has(child)) sometimes.add(child);
         };
         for (const member of always) reach(conditionals(member));
-        for (const member of sometimes) reach(conditionals(member).concat(member.logic?.allOf ?? EMPTY));
+        for (const member of sometimes) reach([...conditionals(member), ...(member.logic?.allOf ?? EMPTY)]);
         always.delete(node);
 
         if (rest.properties && fixProperties(node, rest.properties, [...always], [...sometimes], spend)) rest.properties = null;
@@ -97,6 +92,7 @@ function fixItems(node: Node, rest: Node, always: Node[], sometimes: Node[], spe
     if (!(node.types & ARRAY) || node.flags & ITEMS || rest === bare(ANY)) return true;
     if (always.some(({ flags }) => flags & ALL_ITEMS)) return true;
     if (node.flags & CONTAINS || always.some(({ flags }) => flags & CONTAINS)) return false;
+    // eslint-disable-next-line unicorn/no-array-reduce -- spreading into Math.max can overflow the stack
     const length = always.reduce((most, member) => Math.max(most, prefixLength(member)), prefixLength(node));
     if (sometimes.some(member => member.flags & (ALL_ITEMS | CONTAINS) || prefixLength(member) > length)) return false;
     spend(length >> 3);
@@ -138,9 +134,9 @@ function plan(root: Node, pending: Map<Node, Unevaluated>, locals: Map<Node, Nod
             contains: node.flags & CONTAINS ? index(node.array?.contains) : -1,
             properties: index(rest?.properties),
             items: index(rest?.items),
-            allOf: logic?.allOf.map(step) ?? EMPTY,
-            anyOf: logic?.anyOf?.branches.map(step) ?? null,
-            oneOf: logic?.oneOf?.branches.map(step) ?? null,
+            allOf: logic?.allOf.map(child => step(child)) ?? EMPTY,
+            anyOf: logic?.anyOf?.branches.map(child => step(child)) ?? null,
+            oneOf: logic?.oneOf?.branches.map(child => step(child)) ?? null,
             condition: logic?.condition ? step(logic.condition) : null,
             consequent: logic?.consequent ? step(logic.consequent) : null,
             alternate: logic?.alternate ? step(logic.alternate) : null,
@@ -207,6 +203,7 @@ function checkRest(step: Step, checks: readonly Check[], data: unknown, passed: 
     if (typeof data !== 'object' || data === null) return true;
     if (Array.isArray(data)) {
         if (step.items < 0) return true;
+        // eslint-disable-next-line unicorn/no-for-loop -- avoids an iterator in a hot loop
         for (let i = 0; i < data.length; i++) {
             if (!itemEvaluated(passed, start, checks, i, data[i]) && !checks[step.items]!(data[i])) return false;
         }
@@ -239,3 +236,5 @@ export function itemEvaluated(passed: readonly Step[], start: number, checks: re
     }
     return false;
 }
+
+export { type Tracked } from './ir';

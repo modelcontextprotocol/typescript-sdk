@@ -1,4 +1,4 @@
-import type { SuiteCase } from './load.ts';
+import type { SuiteCase } from './load';
 
 const KNOWN = new Set([
     // JSON.parse has rounded these numbers before the validator sees them.

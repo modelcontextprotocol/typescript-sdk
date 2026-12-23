@@ -1,11 +1,11 @@
 // The eval engine: turns the IR into JavaScript source and compiles it with `new Function`.
 // Schemas are untrusted, so everything taken from one must enter the source through `literal`.
-import { ANY, ARRAY, BOOLEAN, FRACTION, INTEGER, NULL, NUMBER, OBJECT, SHARED, STRING, UNBOUNDED, isBare } from './ir.ts';
-import type { ArrayRules, Check, Logic, Node, NumberRules, ObjectRules, StringRules, Union } from './ir.ts';
-import { codePoints, includes, isInherited, isMultipleOf, isUnique, own, read } from './runtime.ts';
-import type { JsonObject } from './runtime.ts';
-import { SchemaError } from './types.ts';
-import { checkTracked } from './unevaluated.ts';
+import type { ArrayRules, Check, Logic, Node, NumberRules, ObjectRules, StringRules, Union } from './ir';
+import { ANY, ARRAY, BOOLEAN, FRACTION, INTEGER, isBare, NULL, NUMBER, OBJECT, SHARED, STRING, UNBOUNDED } from './ir';
+import type { JsonObject } from './runtime';
+import { codePoints, includes, isInherited, isMultipleOf, isUnique, own, read } from './runtime';
+import { SchemaError } from './types';
+import { checkTracked } from './unevaluated';
 
 // The lengths past which a hash lookup beats a chain of comparisons.
 const MAX_VALUES = 16;
@@ -42,13 +42,14 @@ class Layouts {
         let hash = 0;
         let keys = 0;
         for (const key in object) {
-            hash = (hash * 131 + key.length * 29 + key.charCodeAt(0)) & 0x7fffff;
+            // eslint-disable-next-line unicorn/prefer-code-point -- reads UTF-16 units
+            hash = (hash * 131 + key.length * 29 + key.charCodeAt(0)) & 0x7f_ff_ff;
             keys++;
         }
         // Sample ever more rarely, and stop if a loop would mostly visit undeclared keys.
         this.wait = keys > this.maxKeys ? UNBOUNDED : this.samples++ >> 3;
         if (keys > this.maxKeys || this.seen.includes(hash)) return false;
-        this.seen = this.seen.concat(hash);
+        this.seen = [...this.seen, hash];
         return (this.varied = this.seen.length > 4);
     }
 }
@@ -73,7 +74,6 @@ class Generator {
         }
         // The parentheses make V8 compile the root now rather than parse it twice.
         const source = `"use strict";const f0=(function${main});${this.declarations}return f0`;
-        // oxlint-disable-next-line typescript/no-implied-eval
         const factory = new Function('C', source) as (constants: unknown[]) => Check;
         return factory([...this.constants.keys()]);
     }
@@ -171,9 +171,9 @@ class Generator {
     array(rules: ArrayRules): string {
         const { prefixItems, items, contains, minContains, maxContains } = rules;
         let code = this.range('d.length', rules.minItems, rules.maxItems);
-        prefixItems.forEach((node, i) => {
+        for (const [i, node] of prefixItems.entries()) {
             code += demand(`d.length<=${i}||(v=d[${i}],${this.test(node, 'v')})`);
-        });
+        }
         if (items) code += eachItem(prefixItems.length, demand(this.test(items, 'v')));
         if (contains) {
             const enough = this.literal(maxContains < UNBOUNDED ? maxContains + 1 : minContains);
@@ -262,13 +262,14 @@ class Generator {
         if (cases.length === 0) return fallback;
         const indexes = cases.length > MAX_CASES && new Map(cases.map(([label], i) => [label, i]));
         let code = `switch(${indexes ? `${this.literal(indexes)}.get(${subject})` : subject}){`;
-        cases.forEach(([label, body], i) => {
+        for (const [i, [label, body]] of cases.entries()) {
             code += `case ${indexes ? i : this.literal(label)}:${body}break;`;
-        });
+        }
         return `${code}default:${fallback}}`;
     }
 
     logic({ allOf, anyOf, oneOf, not, condition, consequent, alternate, tracked }: Logic): string {
+        // eslint-disable-next-line unicorn/consistent-function-scoping -- uses the enclosing scope
         const test = (node: Node | null): string => (node ? this.test(node, 'd') : 'true');
         let code = allOf.map(node => demand(test(node))).join('');
         if (anyOf) code += this.union(anyOf, false);
@@ -278,7 +279,7 @@ class Generator {
         if (!tracked) return code;
         const list = `l${this.lists++}`;
         const checks = tracked.nodes.map(node => this.reference(node));
-        this.declarations += `const ${list}=[${checks.join()}];`;
+        this.declarations += `const ${list}=[${checks.join(',')}];`;
         return code + demand(`${this.literal(checkTracked)}(${this.literal(tracked)},${list},d)`);
     }
 
@@ -305,7 +306,7 @@ interface Field {
 function listFields({ names, nodes, required }: ObjectRules): Field[] {
     const fields = new Map<string, Field>();
     for (const name of required) fields.set(name, { name, node: null, required: true });
-    names.forEach((name, i) => fields.set(name, { name, node: nodes[i]!, required: fields.has(name) }));
+    for (const [i, name] of names.entries()) fields.set(name, { name, node: nodes[i]!, required: fields.has(name) });
     return [...fields.values()];
 }
 

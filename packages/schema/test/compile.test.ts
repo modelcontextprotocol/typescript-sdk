@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { compile, SchemaError, type Options, type Schema } from '../src/index.ts';
-import { ENGINES, promptly } from './support/helpers.ts';
+import { compile, SchemaError, type Options, type Schema } from '../src/index';
+import { ENGINES, promptly } from './support/helpers';
 
 describe('choosing an engine', () => {
     it('generates code where eval is allowed', () => {
@@ -10,10 +10,10 @@ describe('choosing an engine', () => {
 
     it('falls back to the interpreter where it is not', () => {
         const script = `
-      import { compile } from ${JSON.stringify(new URL('../dist/index.js', import.meta.url))};
+      import { compile } from ${JSON.stringify(new URL('../src/index.ts', import.meta.url))};
       const { engine, check } = compile({ required: ["a"] });
       process.stdout.write([engine, check({ a: 1 }), check({})].join());`;
-        const args = ['--disallow-code-generation-from-strings', '--input-type=module', '--eval', script];
+        const args = ['--disallow-code-generation-from-strings', '--import=tsx', '--input-type=module', '--eval', script];
         expect(execFileSync(process.execPath, args, { encoding: 'utf8' })).toBe('interpreter,true,false');
     });
 });

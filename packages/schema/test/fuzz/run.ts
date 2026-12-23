@@ -1,7 +1,7 @@
 // A longer fuzzing session than the tests run: pnpm fuzz [--schemas 20000] [--seed 1]
 import { parseArgs } from 'node:util';
-import { dialects } from '../suite/load.ts';
-import { fuzz } from './compare.ts';
+import { dialects } from '../suite/load';
+import { fuzz } from './compare';
 
 const { values } = parseArgs({
     options: {

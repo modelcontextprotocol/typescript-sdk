@@ -1,5 +1,5 @@
 import { Validator } from '@cfworker/json-schema';
-import type { Check, Explain, Schema } from '../types.ts';
+import type { Check, Explain, Schema } from '../types';
 
 const draft = (schema: Schema) => (/draft-0[67]/.test(String(schema.$schema)) ? '7' : '2020-12');
 

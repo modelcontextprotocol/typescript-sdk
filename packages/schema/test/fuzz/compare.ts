@@ -1,9 +1,9 @@
 import { inspect, isDeepStrictEqual } from 'node:util';
-import { compile, type Validator } from '../../src/index.ts';
-import type { Dialect } from '../suite/load.ts';
-import { deepFreeze, ENGINES } from '../support/helpers.ts';
-import { generator } from './generate.ts';
-import { reference } from './reference.ts';
+import { compile, type Validator } from '../../src/index';
+import type { Dialect } from '../suite/load';
+import { deepFreeze, ENGINES } from '../support/helpers';
+import { generator } from './generate';
+import { reference } from './reference';
 
 export type Oracle = (schema: any, dialect: Dialect) => (data: unknown) => boolean;
 

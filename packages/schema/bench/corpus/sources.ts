@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
-import type { Case, StoredSuite } from './index.ts';
+import type { Case, StoredSuite } from './index';
 
 /** Downloads one suite's schemas, using the empty directory `dir` as scratch space. */
 type Source = (id: string, dir: string) => StoredSuite | Promise<StoredSuite>;
@@ -79,7 +79,7 @@ function npm(name: string, pkg: string, options: { args?: string[]; env?: Record
         const root = join(dir, 'node_modules', pkg);
         const { version, license, bin } = readJson(root, 'package.json');
         keepLicense(id, root);
-        const main = join(root, Object.values<string>(bin)[0]);
+        const main = join(root, Object.values<string>(bin)[0]!);
         const cases = toCases(await listTools(dir, [main, ...(options.args ?? [])], options.env));
         const url = `https://www.npmjs.com/package/${pkg}`;
         return {
@@ -130,13 +130,15 @@ export const sources: Record<string, Source> = {
         const origin = clone(id, dir, 'https://github.com/modelcontextprotocol/modelcontextprotocol');
         const root = join(dir, 'schema', PROTOCOL_REVISION);
         const { $schema, $defs } = readJson(root, 'schema.json');
-        const cases = list(root, 'examples').map((name): Case => ({
-            name,
-            kind: 'protocol',
-            schema: { $schema, $ref: `#/$defs/${name}` },
-            valid: list(root, 'examples', name).map(file => readJson(root, 'examples', name, file)),
-            invalid: []
-        }));
+        const cases = list(root, 'examples').map(
+            (name): Case => ({
+                name,
+                kind: 'protocol',
+                schema: { $schema, $ref: `#/$defs/${name}` },
+                valid: list(root, 'examples', name).map(file => readJson(root, 'examples', name, file)),
+                invalid: []
+            })
+        );
         const method = `schema and examples of revision ${PROTOCOL_REVISION}`;
         return {
             id,
