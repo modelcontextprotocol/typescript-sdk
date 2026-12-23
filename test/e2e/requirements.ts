@@ -2425,6 +2425,50 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'This exercises the HTTP hosting/auth layer and OAuth client; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
+    'client-auth:refresh:concurrent': {
+        source: 'sdk',
+        behavior: 'Requests that get a 401 together cause one refresh and all succeed, also across clients that share a provider object.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:late-401': {
+        source: 'sdk',
+        behavior:
+            'A 401 for an access token that has already been replaced is retried with the stored token and causes no second refresh, on both HTTP transports and withOAuth.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:slow-store': {
+        source: 'sdk',
+        behavior: 'auth() does not refresh again when another refresh finishes while the provider is still answering tokens().',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:shared-failure': {
+        source: 'sdk',
+        behavior: 'Calls that share a refresh also share its error or its one sign-in redirect, and the next call tries again.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:stalled': {
+        source: 'sdk',
+        behavior: 'A call that arrives once a refresh has run for 30 seconds starts a new one, which later calls share.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:wait-limit': {
+        source: 'sdk',
+        behavior: 'A call that has waited 60 seconds for a shared refresh rejects with SdkErrorCode.RequestTimeout.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:not-shared': {
+        source: 'sdk',
+        behavior:
+            'A running refresh is not shared with a code exchange, a forced reauthorization, or another user of the same provider object.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
     'client-auth:refresh:no-scope-by-default': {
         source: 'sdk',
         behavior:

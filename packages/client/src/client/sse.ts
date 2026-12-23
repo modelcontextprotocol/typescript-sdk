@@ -30,6 +30,7 @@ import type { IssuerMismatchError } from './authErrors';
 import { markAuthSeamEscape } from './authSeam';
 import type { Middleware } from './middleware';
 import { withDpopFromProvider } from './middleware';
+import { sentTokens } from './sharedRefresh';
 
 export class SseError extends Error {
     static {
@@ -245,6 +246,7 @@ export class SSEClientTransport implements Transport {
         }
         if (token) {
             headers.set('Authorization', `Bearer ${token}`);
+            sentTokens.set(headers, token);
         }
         if (this._protocolVersion) {
             headers.set('mcp-protocol-version', this._protocolVersion);
@@ -272,6 +274,7 @@ export class SSEClientTransport implements Transport {
 
                     if (response.status === 401) {
                         this._last401Response = response;
+                        sentTokens.set(response, sentTokens.get(headers));
                         if (response.headers.has('www-authenticate')) {
                             const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
                             this._resourceMetadataUrl = resourceMetadataUrl;
@@ -454,6 +457,7 @@ export class SSEClientTransport implements Transport {
             const response = await this._redirects(this._fetch ?? fetch)(this._endpoint, init);
             if (!response.ok) {
                 if (response.status === 401 && this._authProvider) {
+                    sentTokens.set(response, sentTokens.get(headers));
                     if (response.headers.has('www-authenticate')) {
                         const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
                         this._resourceMetadataUrl = resourceMetadataUrl;

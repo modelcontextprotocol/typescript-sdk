@@ -41,6 +41,7 @@ import type { IssuerMismatchError } from './authErrors';
 import { InsufficientScopeError } from './authErrors';
 import { markAuthSeamEscape } from './authSeam';
 import { withDpopFromProvider } from './middleware';
+import { sentTokens } from './sharedRefresh';
 
 /** Default cap on step-up re-authorization retries within a single send/stream-open. */
 const DEFAULT_MAX_STEP_UP_RETRIES = 1;
@@ -513,6 +514,7 @@ export class StreamableHTTPClientTransport implements Transport {
         }
         if (token) {
             headers.set('Authorization', `Bearer ${token}`);
+            sentTokens.set(headers, token);
         }
         if (this._sessionId) {
             headers.set('mcp-session-id', this._sessionId);
@@ -612,6 +614,7 @@ export class StreamableHTTPClientTransport implements Transport {
 
             if (!response.ok) {
                 if (response.status === 401 && this._authProvider) {
+                    sentTokens.set(response, sentTokens.get(headers));
                     if (response.headers.has('www-authenticate')) {
                         const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
                         this._resourceMetadataUrl = resourceMetadataUrl;
@@ -1078,6 +1081,7 @@ export class StreamableHTTPClientTransport implements Transport {
 
             if (!response.ok) {
                 if (response.status === 401 && this._authProvider) {
+                    sentTokens.set(response, sentTokens.get(headers));
                     // Store WWW-Authenticate params for interactive finishAuth() path
                     if (response.headers.has('www-authenticate')) {
                         const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);

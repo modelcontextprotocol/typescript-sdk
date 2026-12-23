@@ -169,6 +169,12 @@ class PinnedResourceProvider extends MyOAuthProvider {
 
 `PinnedResourceProvider` sends the server's own URL as `resource` on every leg of the flow and refuses metadata that names a different one. `checkResourceAllowed` and `resourceUrlFromServerUrl` are exported for exactly this override.
 
+## Send requests in parallel
+
+Requests that hit an expired access token together share one refresh: the first refreshes, and the others wait and retry with the token it saves. If that refresh fails, they all get its outcome.
+
+Sharing is per provider object, so pass the same one to every transport that uses the same tokens. Separate provider objects or processes can still send the same refresh token twice, and an authorization server that rotates refresh tokens may then sign the user out.
+
 ## Send scope on refresh
 
 A refresh request carries no `scope` by default, which asks for the scope already granted (RFC 6749 §6). Some authorization servers reject that — Microsoft Entra ID answers `AADSTS90009` when the client and the resource are the same app registration. Implement `scopeForRefresh` to send one.

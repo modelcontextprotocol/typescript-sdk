@@ -37,6 +37,7 @@ import { AuthorizationServerMismatchError, InsecureTokenEndpointError, IssuerMis
 import type { DpopSession } from './dpop';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced in JSDoc {@linkcode}
 import type { withDpopFromProvider, withOAuth } from './middleware';
+import { sentTokens, shareRefresh } from './sharedRefresh';
 
 // Re-exported for back-compat — the canonical home is ./authErrors.js.
 export { AuthorizationServerMismatchError, InsecureTokenEndpointError, IssuerMismatchError, RegistrationRejectedError } from './authErrors';
@@ -191,13 +192,15 @@ export async function handleOAuthUnauthorized(
     extraAuthOptions?: Pick<AuthOptions, 'skipIssuerMetadataValidation'>
 ): Promise<void> {
     const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(ctx.response);
-    const result = await auth(provider, {
+    const options: InternalAuthOptions = {
         serverUrl: ctx.serverUrl,
         resourceMetadataUrl,
         scope,
         fetchFn: ctx.fetchFn,
+        rejectedAccessToken: sentTokens.get(ctx.response),
         ...extraAuthOptions
-    });
+    };
+    const result = await auth(provider, options);
     if (result !== 'AUTHORIZED') {
         throw new UnauthorizedError();
     }
@@ -1071,6 +1074,9 @@ export interface AuthOptions {
     forceReauthorization?: boolean;
 }
 
+// Only the SDK's own 401 handlers know which access token the server rejected.
+export type InternalAuthOptions = AuthOptions & { rejectedAccessToken?: string };
+
 /**
  * Recovering from a recoverable OAuth error discards stored credentials and silently starts a
  * fresh authorization. On a headless client whose `redirectToAuthorization()` is a no-op that
@@ -1099,8 +1105,17 @@ function warnCredentialInvalidation(provider: OAuthClientProvider, error: OAuthE
  *
  * This can be used as a single entry point for all authorization functionality,
  * instead of linking together the other lower-level functions in this module.
+ *
+ * Overlapping calls on one provider object share a single token refresh and its outcome.
  */
 export async function auth(provider: OAuthClientProvider, options: AuthOptions): Promise<AuthResult> {
+    const authorize = () => authWithRecovery(provider, options);
+    // A code exchange and a forced sign-in never send the refresh token.
+    if (options.authorizationCode !== undefined || options.forceReauthorization) return authorize();
+    return shareRefresh(provider, (options as InternalAuthOptions).rejectedAccessToken, authorize);
+}
+
+async function authWithRecovery(provider: OAuthClientProvider, options: AuthOptions): Promise<AuthResult> {
     try {
         return await authInternal(provider, options);
     } catch (error) {
