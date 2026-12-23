@@ -1,7 +1,7 @@
 import type { FetchLike } from '@modelcontextprotocol/core-internal';
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- AuthProvider referenced in JSDoc {@linkcode}
-import type { AuthProvider, OAuthClientProvider } from './auth';
+import type { AuthProvider, InternalAuthOptions, OAuthClientProvider } from './auth';
 import { auth, extractWWWAuthenticateParams, UnauthorizedError } from './auth';
 import { markAuthSeamEscape } from './authSeam';
 import type { DpopSession } from './dpop';
@@ -52,11 +52,13 @@ export const withOAuth =
         const next = provider.dpop ? withDpopFromProvider(provider)(baseNext) : baseNext;
 
         return async (input, init) => {
+            let sentToken: string | undefined;
             const makeRequest = async (): Promise<Response> => {
                 const headers = new Headers(init?.headers);
 
                 // Add authorization header if tokens are available
                 const tokens = await provider.tokens();
+                sentToken = tokens?.access_token;
                 if (tokens) {
                     headers.set('Authorization', `Bearer ${tokens.access_token}`);
                 }
@@ -74,12 +76,14 @@ export const withOAuth =
                     // Use provided baseUrl or extract from request URL
                     const serverUrl = baseUrl || (typeof input === 'string' ? new URL(input).origin : input.origin);
 
-                    const result = await auth(provider, {
+                    const options: InternalAuthOptions = {
                         serverUrl,
                         resourceMetadataUrl,
                         scope,
-                        fetchFn: baseNext
-                    });
+                        fetchFn: baseNext,
+                        rejectedAccessToken: sentToken
+                    };
+                    const result = await auth(provider, options);
 
                     if (result === 'REDIRECT') {
                         throw new UnauthorizedError('Authentication requires user authorization - redirect initiated');

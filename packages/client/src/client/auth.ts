@@ -37,6 +37,8 @@ import { AuthorizationServerMismatchError, InsecureTokenEndpointError, IssuerMis
 import type { DpopSession } from './dpop';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced in JSDoc {@linkcode}
 import type { withDpopFromProvider, withOAuth } from './middleware';
+import type { AuthRun } from './sharedRefresh';
+import { sentTokens, shareRefresh } from './sharedRefresh';
 
 // Re-exported for back-compat — the canonical home is ./authErrors.js.
 export { AuthorizationServerMismatchError, InsecureTokenEndpointError, IssuerMismatchError, RegistrationRejectedError } from './authErrors';
@@ -191,13 +193,15 @@ export async function handleOAuthUnauthorized(
     extraAuthOptions?: Pick<AuthOptions, 'skipIssuerMetadataValidation'>
 ): Promise<void> {
     const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(ctx.response);
-    const result = await auth(provider, {
+    const options: InternalAuthOptions = {
         serverUrl: ctx.serverUrl,
         resourceMetadataUrl,
         scope,
         fetchFn: ctx.fetchFn,
+        rejectedAccessToken: sentTokens.get(ctx.response),
         ...extraAuthOptions
-    });
+    };
+    const result = await auth(provider, options);
     if (result !== 'AUTHORIZED') {
         throw new UnauthorizedError();
     }
@@ -1071,6 +1075,9 @@ export interface AuthOptions {
     forceReauthorization?: boolean;
 }
 
+// Only the SDK's own 401 handlers know which access token the server rejected.
+export type InternalAuthOptions = AuthOptions & { rejectedAccessToken?: string };
+
 /**
  * Recovering from a recoverable OAuth error discards stored credentials and silently starts a
  * fresh authorization. On a headless client whose `redirectToAuthorization()` is a no-op that
@@ -1099,13 +1106,21 @@ function warnCredentialInvalidation(provider: OAuthClientProvider, error: OAuthE
  *
  * This can be used as a single entry point for all authorization functionality,
  * instead of linking together the other lower-level functions in this module.
+ *
+ * A call that needs a token refresh while one is running for the same provider object and
+ * resource waits for it instead of sending the refresh token again.
  */
 export async function auth(provider: OAuthClientProvider, options: AuthOptions): Promise<AuthResult> {
+    const run: AuthRun = { fetchFn: options.fetchFn, result: authWithRecovery(provider, options, () => run) };
+    return run.result;
+}
+
+async function authWithRecovery(provider: OAuthClientProvider, options: AuthOptions, run: () => AuthRun): Promise<AuthResult> {
     try {
-        return await authInternal(provider, options);
+        return await authInternal(provider, options, run);
     } catch (error) {
         // Handle recoverable error types by invalidating credentials and retrying
-        if (error instanceof OAuthError) {
+        if (error instanceof OAuthError && !run().failureIsShared) {
             if (error.code === OAuthErrorCode.InvalidClient || error.code === OAuthErrorCode.UnauthorizedClient) {
                 warnCredentialInvalidation(provider, error, 'client credentials and tokens');
                 // Not 'all' — preserve discoveryState so the callback-leg gate on retry doesn't
@@ -1113,7 +1128,7 @@ export async function auth(provider: OAuthClientProvider, options: AuthOptions):
                 // real invalid_client.
                 await provider.invalidateCredentials?.('client');
                 await provider.invalidateCredentials?.('tokens');
-                return await authInternal(provider, options);
+                return await authInternal(provider, options, run);
             } else if (error.code === OAuthErrorCode.InvalidGrant || error.code === OAuthErrorCode.InvalidDpopProof) {
                 // invalid_dpop_proof on refresh typically means the stored refresh token is bound
                 // (RFC 9449 §5) to a DPoP key this process no longer holds — e.g. a non-extractable
@@ -1121,7 +1136,7 @@ export async function auth(provider: OAuthClientProvider, options: AuthOptions):
                 // drop it and fall through to a fresh authorization.
                 warnCredentialInvalidation(provider, error, 'tokens');
                 await provider.invalidateCredentials?.('tokens');
-                return await authInternal(provider, options);
+                return await authInternal(provider, options, run);
             }
         }
 
@@ -1174,8 +1189,10 @@ async function authInternal(
         resourceMetadataUrl,
         fetchFn,
         skipIssuerMetadataValidation,
-        forceReauthorization
-    }: AuthOptions
+        forceReauthorization,
+        rejectedAccessToken
+    }: InternalAuthOptions,
+    run: () => AuthRun
 ): Promise<AuthResult> {
     const logger = guardLogger(provider.sdkLogger);
     // SEP-837 / SEP-2207: resolve spec defaults for the DCR body. determineScope()
@@ -1414,7 +1431,30 @@ async function authInternal(
 
     // SEP-2352: a refresh_token stamped for a different authorization server reads back
     // as `undefined`, so it is never POSTed to this AS's token endpoint.
-    let tokens = discardIfIssuerMismatch(await provider.tokens(infoCtx), issuer, { logger });
+    const readTokens = async () => discardIfIssuerMismatch(await provider.tokens(infoCtx), issuer, { logger });
+    const flow = { authorizationServerUrl, metadata, clientInformation, resource, resolvedScope, infoCtx, fetchFn, forceReauthorization };
+    const authorize = (tokens: StoredOAuthTokens | undefined) => refreshOrSignIn(provider, tokens, flow, run());
+    // A forced sign-in never sends the refresh token.
+    if (forceReauthorization) return authorize(await readTokens());
+    return shareRefresh(provider, { target: `${issuer} ${resource}`, rejectedAccessToken, run: run(), readTokens, authorize });
+}
+
+async function refreshOrSignIn(
+    provider: OAuthClientProvider,
+    tokens: StoredOAuthTokens | undefined,
+    flow: Pick<AuthOptions, 'fetchFn' | 'forceReauthorization'> & {
+        authorizationServerUrl: string | URL;
+        metadata: AuthorizationServerMetadata | undefined;
+        clientInformation: OAuthClientInformationMixed;
+        resource: string | URL | undefined;
+        resolvedScope: string | undefined;
+        infoCtx: OAuthClientInformationContext;
+    },
+    run: AuthRun
+): Promise<AuthResult> {
+    const { authorizationServerUrl, metadata, clientInformation, resource, resolvedScope, infoCtx, fetchFn, forceReauthorization } = flow;
+    const { issuer } = infoCtx;
+    const logger = guardLogger(provider.sdkLogger);
     if (tokens && tokens.issuer === undefined) {
         // SEP-2352 back-stamp: bind a legacy unstamped token set to the first-resolved AS
         // so the stamp check is effective from the next call onward.
@@ -1442,6 +1482,7 @@ async function authInternal(
                 fetchFn
             });
         } catch (error) {
+            if (!(error instanceof OAuthError || error instanceof TypeError)) run.onAborted?.();
             // A non-TLS token endpoint is a configuration error — re-authorizing cannot
             // fix it. Surface it so the consumer sees the misconfiguration instead of an
             // unexplained re-auth prompt.
@@ -1470,6 +1511,7 @@ async function authInternal(
         // token, so silently dropping the new tokens would leave the client
         // with credentials that are already invalid server-side.
         if (newTokens) {
+            run.rotated = newTokens.refresh_token !== tokens.refresh_token;
             await provider.saveTokens({ ...newTokens, issuer }, infoCtx);
             return 'AUTHORIZED';
         }
@@ -1482,13 +1524,14 @@ async function authInternal(
         metadata,
         clientInformation,
         state,
-        redirectUrl: provider.redirectUrl,
+        redirectUrl: provider.redirectUrl!,
         scope: resolvedScope,
         resource,
         skipOfflineAccessConsentPrompt: provider.skipOfflineAccessConsentPrompt
     });
 
     await provider.saveCodeVerifier(codeVerifier);
+    run.signingIn = true;
     await provider.redirectToAuthorization(authorizationUrl);
     return 'REDIRECT';
 }
