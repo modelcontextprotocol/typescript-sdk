@@ -2,7 +2,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from 'no
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { auth, type OAuthClientProvider } from '../../src/client/auth';
+import { auth, type OAuthClientProvider, type OAuthDiscoveryState } from '../../src/client/auth';
 
 const servers: Server[] = [];
 
@@ -32,7 +32,7 @@ async function closeServers(): Promise<void> {
     );
 }
 
-function createProvider(): OAuthClientProvider {
+function createProvider(discoveryState?: OAuthDiscoveryState): OAuthClientProvider {
     return {
         get redirectUrl() {
             return 'http://127.0.0.1/callback';
@@ -46,7 +46,8 @@ function createProvider(): OAuthClientProvider {
         saveTokens: async () => {},
         redirectToAuthorization: async () => {},
         saveCodeVerifier: async () => {},
-        codeVerifier: async () => 'verifier'
+        codeVerifier: async () => 'verifier',
+        discoveryState: async () => discoveryState
     };
 }
 
@@ -55,10 +56,27 @@ describe('auth protected resource metadata validation', () => {
         await closeServers();
     });
 
-    it.each([
-        ['schema validation failures', JSON.stringify({ authorization_servers: ['http://127.0.0.1:1'] })],
-        ['malformed JSON', '{"resource":']
-    ])('surfaces %s from HTTP 200 protected resource metadata', async (_, body) => {
+    const malformedBodies = {
+        'schema-invalid': JSON.stringify({ authorization_servers: ['http://127.0.0.1:1'] }),
+        'invalid JSON': '{"resource":'
+    };
+    const discoveryStates: Record<string, OAuthDiscoveryState | undefined> = {
+        'fresh discovery': undefined,
+        'cached authorization server': {
+            authorizationServerUrl: 'http://127.0.0.1:1',
+            authorizationServerMetadata: {
+                issuer: 'http://127.0.0.1:1',
+                authorization_endpoint: 'http://127.0.0.1:1/authorize',
+                token_endpoint: 'http://127.0.0.1:1/token',
+                response_types_supported: ['code']
+            }
+        }
+    };
+    const cases = Object.entries(malformedBodies).flatMap(([bodyKind, body]) =>
+        Object.entries(discoveryStates).map(([entry, discoveryState]) => [bodyKind, entry, body, discoveryState] as const)
+    );
+
+    it.each(cases)('surfaces %s HTTP 200 protected resource metadata through %s', async (_bodyKind, _entry, body, discoveryState) => {
         const server = http.createServer((request: IncomingMessage, response: ServerResponse) => {
             if (request.url === '/.well-known/oauth-protected-resource') {
                 response.writeHead(200, { 'content-type': 'application/json' });
@@ -72,7 +90,7 @@ describe('auth protected resource metadata validation', () => {
 
         const port = await listen(server);
 
-        await expect(auth(createProvider(), { serverUrl: `http://127.0.0.1:${port}` })).rejects.toThrow(
+        await expect(auth(createProvider(discoveryState), { serverUrl: `http://127.0.0.1:${port}` })).rejects.toThrow(
             /Invalid OAuth protected resource metadata/
         );
     });
