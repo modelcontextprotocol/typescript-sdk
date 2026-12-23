@@ -896,7 +896,9 @@ export abstract class Protocol<ContextT extends BaseContext> {
             try {
                 _onclose?.();
             } finally {
-                this._onclose();
+                if (this._transport === transport) {
+                    this._onclose();
+                }
             }
         };
 
