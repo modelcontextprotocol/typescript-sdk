@@ -369,7 +369,7 @@ export abstract class Protocol<SendRequestT extends Request, SendNotificationT e
         });
 
         this.setNotificationHandler(ProgressNotificationSchema, notification => {
-            this._onprogress(notification as unknown as ProgressNotification);
+            return this._onprogress(notification as unknown as ProgressNotification);
         });
 
         this.setRequestHandler(
@@ -912,7 +912,8 @@ export abstract class Protocol<SendRequestT extends Request, SendNotificationT e
             }
         }
 
-        handler(params);
+        // Returned so an async callback's rejection reaches onerror, like a synchronous throw.
+        return handler(params);
     }
 
     private _onresponse(response: JSONRPCResponse | JSONRPCErrorResponse): void {
@@ -954,7 +955,8 @@ export abstract class Protocol<SendRequestT extends Request, SendNotificationT e
         }
 
         if (!isTaskResponse) {
-            this._progressHandlers.delete(messageId);
+            // Deferred so progress notifications received before this response, still queued on microtasks, reach the handler.
+            void Promise.resolve().then(() => this._progressHandlers.delete(messageId));
         }
 
         if (isJSONRPCResultResponse(response)) {
