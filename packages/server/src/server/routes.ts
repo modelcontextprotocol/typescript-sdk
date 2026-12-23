@@ -1,6 +1,6 @@
 import type { Server } from './server';
 
-type RouteHandler = (request: Request) => Promise<Response>;
+export type RouteHandler = (request: Request) => Promise<Response>;
 
 const reserved: RegExp[] = [];
 const routes = new WeakMap<Server, Map<string, RouteHandler>>();
