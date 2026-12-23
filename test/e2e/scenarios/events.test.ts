@@ -576,6 +576,24 @@ verifies('events:push:active-first', async ({ transport }: TestArgs) => {
     await subscription.cancel();
 });
 
+verifies('extensions:middleware:events-stream', async ({ transport }: TestArgs) => {
+    const { events, note } = noteEvents();
+    const { client, clientEvents } = eventsClient();
+    const ended = vi.fn();
+    client.useOutgoing('events/stream', (request, _ctx, next) => next(request).finally(ended));
+    client.useNotification('notifications/events/event', (event, _ctx, next) =>
+        next({ ...event, params: { ...event.params, data: { text: 'redacted' }, _meta: {} } })
+    );
+    await using _ = await wire(transport, serving(events), client, EVENTS_WIRE);
+
+    const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push' });
+    await note.emit({ data: { text: 'secret' } });
+    expect(ended).not.toHaveBeenCalled();
+    expect(await take(subscription, 1)).toEqual([{ text: 'redacted' }]);
+    await subscription.cancel();
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+});
+
 verifies('events:push:heartbeat-grant', async ({ transport }: TestArgs) => {
     const GRANT = 150;
     const events = new EventsExtension({ heartbeatMs: GRANT, checkIntervalMs: 50 });

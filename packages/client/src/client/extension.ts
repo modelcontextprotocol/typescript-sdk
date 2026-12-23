@@ -4,14 +4,21 @@ import type {
     ClientOutgoingMethod,
     InferHandlerResult,
     JSONObject,
+    Notification,
+    NotificationMethod,
+    NotificationMiddleware,
+    OutgoingMiddleware,
     OutgoingRequestMiddleware,
     RequestMethod,
     RequestMiddleware,
     StandardSchemaV1
 } from '@modelcontextprotocol/core-internal';
 import {
+    assertSendable,
     installExtensions,
+    requireCoreCapability,
     requireExtension,
+    setExtensionNotificationHandler,
     setExtensionRequestHandler,
     useAsExtension,
     writeExtensionCapability
@@ -63,6 +70,8 @@ export interface ClientExtension {
 export interface ClientExtensionContext {
     /** The client the extension is set up on. */
     readonly client: Client;
+    /** The ids of every extension on this client, in `extensions` order, including those not set up yet. */
+    readonly extensionIds: readonly string[];
     /**
      * Sets what the client advertises under `capabilities.extensions[id]`:
      * in `initialize` on a legacy connection, and in every request's
@@ -79,6 +88,8 @@ export interface ClientExtensionContext {
      * optional, check in code instead and carry on without it.
      */
     require(extensionId: `${string}/${string}`): void;
+    /** Declares that this extension needs a core capability of this client. `connect` rejects, naming both, when it isn't enabled by then. */
+    requireCapability(name: 'elicitation' | 'roots' | 'sampling'): void;
     /**
      * Middleware around a core request only a client sends, such as
      * `tools/call`. Runs outside middleware the application adds, and inside
@@ -96,6 +107,16 @@ export interface ClientExtensionContext {
      * extensions earlier in `extensions`. See `Protocol.use`.
      */
     use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): void;
+    /** Middleware around each `method` request this client sends: inside all `use` middleware, outside `client.useOutgoing`. See `Protocol.useOutgoing`. */
+    useOutgoing(method: RequestMethod | (string & {}), middleware: OutgoingMiddleware): void;
+    /** Middleware around each `method` notification this client sends or receives, outside the application's. See `Protocol.useNotification`. */
+    useNotification(method: NotificationMethod | (string & {}), middleware: NotificationMiddleware): void;
+    /** Registers the handler for a custom notification. Throws when `name` is a core method or already has a handler. */
+    setNotificationHandler<P extends StandardSchemaV1>(
+        name: string,
+        schemas: { params: P },
+        handler: (params: StandardSchemaV1.InferOutput<P>, notification: Notification) => void | Promise<void>
+    ): void;
     /**
      * Registers the handler for a custom server-to-client request, like
      * `Client.setRequestHandler` with schemas, but checked: throws when `name`
@@ -135,15 +156,30 @@ export function installClientExtensions(
 function contextFor(client: Client, id: string, installed: ReadonlySet<string>): ClientExtensionContext {
     return {
         client,
+        extensionIds: [...installed],
         capability(settings) {
             writeExtensionCapability(client, id, settings, capabilities => client.registerCapabilities(capabilities));
         },
         require(extensionId) {
             requireExtension('client', installed, id, extensionId);
         },
+        requireCapability(name) {
+            requireCoreCapability(client, id, name, () => client['_capabilities'][name] !== undefined);
+        },
         use(method: string, middleware: unknown) {
             useAsExtension(client, method, middleware as RequestMiddleware<ClientContext>);
             client['_cache'].keepLocal(method);
+        },
+        useOutgoing(method, middleware) {
+            assertSendable('client', method);
+            client['_wireMiddleware'].add('useOutgoing', method, middleware, 'extension');
+            client['_cache'].keepLocal(method);
+        },
+        useNotification(method, middleware) {
+            client['_wireMiddleware'].add('useNotification', method, middleware, 'extension');
+        },
+        setNotificationHandler(name, schemas, handler) {
+            setExtensionNotificationHandler(client, id, name, schemas, handler);
         },
         setRequestHandler(name, schemas, handler) {
             setExtensionRequestHandler(client, id, name, schemas, handler);

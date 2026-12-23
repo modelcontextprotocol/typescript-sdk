@@ -63,7 +63,7 @@ import {
 } from '@modelcontextprotocol/core-internal';
 
 import { invoke } from './invoke';
-import { createListenRouter, DEFAULT_MAX_SUBSCRIPTIONS } from './listenRouter';
+import { createListenRouter, DEFAULT_MAX_SUBSCRIPTIONS, hasListenMiddleware } from './listenRouter';
 import { McpServer } from './mcp';
 import { paramHeaderSchemaFor } from './paramHeaderSources';
 import type { PerRequestResponseMode } from './perRequestTransport';
@@ -833,7 +833,11 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
         // Authorization the consumer performs inside the factory therefore DOES
         // see listen requests, although token verification still belongs at the
         // middleware layer mounted in front of this entry.
-        if (route.messageKind === 'request' && route.message.method === 'subscriptions/listen') {
+        const wrappedListen = route.message.method === 'subscriptions/listen' && hasListenMiddleware(server);
+        if (wrappedListen) {
+            // With middleware on the stream, the instance serves it like any other request.
+            listenRouter.serveOn(server, serverIdentityOf(server));
+        } else if (route.messageKind === 'request' && route.message.method === 'subscriptions/listen') {
             const capabilities = server.getCapabilities();
             const serverInfo = serverIdentityOf(server);
             void product.close().catch(reportError);
@@ -926,11 +930,11 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
 
         // A method the instance marks as streaming (`events/stream`) upgrades to SSE even under 'json'.
         const streaming = isStreamingMethod(server, route.message.method);
-        const exchangeMode = responseMode === 'json' && streaming ? 'auto' : responseMode;
+        const exchangeMode = wrappedListen || (responseMode === 'json' && streaming) ? 'auto' : responseMode;
         // Its own heartbeat notifications keep a marked stream alive, so it gets no SSE comment keepalive (SEP-3415 §Push).
         const keepAliveMs = streaming ? 0 : options.keepAliveMs;
         // A marked stream keeps its Request while open, so the bodies nobody reads (the Request's own beside `parsedBody`, the forward clone) are cancelled.
-        if (streaming) {
+        if (streaming || wrappedListen) {
             cancelUnreadBody(request);
             cancelUnreadBody(forwardRequest);
         }

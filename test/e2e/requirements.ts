@@ -135,7 +135,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'extensions:registration:refused-method-names': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
-            'ctx.setRequestHandler refuses core request and notification names; use() and ctx.use throw a TypeError for a method they could never wrap: a notification, subscriptions/listen, the handshake on a client, or a core request a server is never sent.',
+            'ctx.setRequestHandler refuses core request and notification names; use() and ctx.use throw a TypeError for a method they could never wrap: a notification, subscriptions/listen or the handshake on a client, or a core request a server is never sent.',
         transports: ['inMemory'],
         note: 'local API; the transport plays no part'
     },
@@ -155,7 +155,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'typescript:extensions:middleware:outgoing:input-required': {
         source: 'sdk',
         behavior:
-            'Client middleware runs once around all the rounds of a multi-round-trip call; input_required reaches only a caller that allowed it.',
+            'use() runs once around all the rounds of a multi-round-trip call and useOutgoing() once per round; input_required reaches only a caller that allowed it.',
         addedInSpecVersion: '2026-07-28',
         transports: ['entryModern'],
         note: 'input_required exists on 2026-07-28 only'
@@ -174,6 +174,78 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         addedInSpecVersion: '2026-07-28',
         transports: ['entryModern'],
         note: 'cache hints exist on 2026-07-28 only'
+    },
+    'extensions:registration:ids': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'ctx.extensionIds lists every installed extension, including those not set up yet.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'extensions:registration:require-capability': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'connect rejects, naming both, until the core capability an extension requires is enabled.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'extensions:registration:notification-names': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'An extension cannot reuse a core or registered method name, as a request or as a notification.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'extensions:middleware:meta-reaches-tool': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Changes that server middleware makes to _meta reach the tool callback.'
+    },
+    'extensions:middleware:outgoing:custom': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'useOutgoing layers rewrite or answer a custom request in order; errors pass through and results are validated.'
+    },
+    'extensions:middleware:outgoing:handshake': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'useOutgoing wraps the initialize or server/discover request that connect sends.'
+    },
+    'extensions:middleware:outgoing:server': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'useOutgoing wraps a request the server sends.',
+        transports: ['inMemory'],
+        note: 'needs a server-to-client request channel'
+    },
+    'extensions:middleware:outgoing:cancel': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Cancelling ends useOutgoing middleware and reaches the handler; a request still held is never sent.',
+        transports: ['inMemory', 'stdio', 'entryModern'],
+        note: 'covers cancelling by notification and by closing the stream'
+    },
+    'extensions:middleware:notifications': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'useNotification rewrites or drops notifications in both directions, in order, without ending the request.'
+    },
+    'typescript:extensions:middleware:outgoing:close': {
+        source: 'sdk',
+        behavior: 'A result still inside useOutgoing middleware reaches the caller when the connection drops, but not after close().',
+        transports: ['inMemory', 'streamableHttp', 'entryModern'],
+        note: 'needs a client transport that reports its own close, which the in-process stdio one does not'
+    },
+    'typescript:extensions:middleware:notification-errors': {
+        source: 'sdk',
+        behavior: 'Calling next after an await is an error, and a handler error reaches onerror once.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'extensions:middleware:listen': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Middleware can refuse subscriptions/listen and filter its stream, and ends when either side closes it.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['stdio', 'entryModern'],
+        note: 'the body hosts serveStdio or createMcpHandler itself, to publish changes'
+    },
+    'extensions:middleware:events-stream': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Client middleware wraps events/stream and each event on it.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Events exists on 2026-07-28 only'
     },
     'extensions:setup:async-failure-fails-connect': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',

@@ -1324,7 +1324,7 @@ export class McpServer {
      */
     sendResourceListChanged() {
         if (this.isConnected()) {
-            this.server.sendResourceListChanged();
+            Promise.resolve(this.server.sendResourceListChanged()).catch(error => this.server.onerror?.(error));
         }
     }
 
@@ -1333,7 +1333,7 @@ export class McpServer {
      */
     sendToolListChanged() {
         if (this.isConnected()) {
-            this.server.sendToolListChanged();
+            Promise.resolve(this.server.sendToolListChanged()).catch(error => this.server.onerror?.(error));
         }
     }
 
@@ -1342,7 +1342,7 @@ export class McpServer {
      */
     sendPromptListChanged() {
         if (this.isConnected()) {
-            this.server.sendPromptListChanged();
+            Promise.resolve(this.server.sendPromptListChanged()).catch(error => this.server.onerror?.(error));
         }
     }
 }

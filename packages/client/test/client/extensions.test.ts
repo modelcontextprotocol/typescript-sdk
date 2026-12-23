@@ -396,10 +396,13 @@ describe('middleware direction on a client', () => {
 describe('methods middleware can never wrap', () => {
     const cinfo = { name: 'c', version: '1' };
     const cases: [string, string][] = [
-        ['notifications/progress', 'use: "notifications/progress" is a notification; use() wraps requests'],
-        ['initialize', 'use: this client sends "initialize" without running middleware'],
-        ['server/discover', 'use: this client sends "server/discover" without running middleware'],
-        ['subscriptions/listen', 'use: this client sends "subscriptions/listen" without running middleware']
+        [
+            'notifications/progress',
+            'use: "notifications/progress" is a notification; use() wraps requests, useNotification() wraps notifications'
+        ],
+        ['initialize', 'use: this client sends "initialize"; wrap it with useOutgoing()'],
+        ['server/discover', 'use: this client sends "server/discover"; wrap it with useOutgoing()'],
+        ['subscriptions/listen', 'use: this client sends "subscriptions/listen"; wrap it with useOutgoing()']
     ];
 
     it.each(cases)('use(%s) throws a TypeError', (method, message) => {

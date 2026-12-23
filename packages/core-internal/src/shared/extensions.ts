@@ -4,6 +4,7 @@
  * `Client` set extensions up with these, so both sides refuse the same things
  * with the same messages.
  */
+import type { Notification } from '../types/index';
 import type { JSONObject } from '../types/spec.types.2026-07-28';
 import type { StandardSchemaV1 } from '../util/standardSchema';
 import { isCoreRequestReceivedBy, isExtensionReusedRequestMethod, isSpecNotificationMethod, isSpecRequestMethod } from '../wire/codec';
@@ -15,6 +16,8 @@ interface ExtensionState {
     readonly owned: ReadonlySet<string>;
     /** The installed extensions, including those whose `setup` has not run yet. */
     readonly extensions: readonly { readonly id: string }[];
+    /** The `ctx.requireCapability` checks, run before any message is processed. */
+    readonly requirements: Array<() => void>;
     /** Pending while a `setup` is unfinished, and kept when one fails; `connect` waits for it. */
     ready?: Promise<void>;
     /** The extension whose capability entry is being written. */
@@ -28,10 +31,22 @@ export function extensionStateOf(protocol: object): Readonly<ExtensionState> | u
     return states.get(protocol);
 }
 
-/** Settles once every extension `setup` on `protocol` has finished; rejects if one failed. */
+/** Settles once every extension `setup` on `protocol` has finished; rejects if one failed or lacks a capability it requires. */
 export async function extensionsSettled(protocol: object): Promise<void> {
     const ready = states.get(protocol)?.ready;
     if (ready !== undefined) await ready;
+    assertExtensionRequirements(protocol);
+}
+
+export function assertExtensionRequirements(protocol: object): void {
+    for (const check of states.get(protocol)?.requirements ?? []) check();
+}
+
+// Deferred to `connect`, because the application may enable the capability after construction.
+export function requireCoreCapability(protocol: object, extension: string, capability: string, enabled: () => boolean): void {
+    states.get(protocol)?.requirements.push(() => {
+        if (!enabled()) throw new Error(`Extension "${extension}" requires the "${capability}" capability, which is not enabled`);
+    });
 }
 
 /** Throws when `capabilities.extensions` sets an installed extension's entry from outside that extension. */
@@ -86,23 +101,25 @@ export function isClientOutgoingMethod(method: string): boolean {
 
 /**
  * Throws a `TypeError` for a method `use()` and `ctx.use` could never wrap on
- * this side: a core notification, `subscriptions/listen` on a server (the HTTP
- * and stdio entries answer it), or a core request this side neither receives
+ * this side: a core notification, or a core request this side neither receives
  * nor sends through middleware.
  */
 export function assertWrappable(side: 'server' | 'client', method: string): void {
-    if (side === 'server' && method === 'subscriptions/listen') {
-        throw new TypeError('use: subscriptions/listen is answered by the HTTP and stdio entries before middleware runs');
-    }
     if (isSpecNotificationMethod(method)) {
-        throw new TypeError(`use: "${method}" is a notification; use() wraps requests`);
+        throw new TypeError(`use: "${method}" is a notification; use() wraps requests, useNotification() wraps notifications`);
     }
     if (isSpecRequestMethod(method) && !isCoreRequestReceivedBy(side, method)) {
         if (side === 'client') {
             if (isClientOutgoingMethod(method)) return;
-            throw new TypeError(`use: this client sends "${method}" without running middleware`);
+            throw new TypeError(`use: this client sends "${method}"; wrap it with useOutgoing()`);
         }
         throw new TypeError(`use: this ${side} never receives "${method}"; use() wraps requests this ${side} receives`);
+    }
+}
+
+export function assertSendable(side: 'server' | 'client', method: string): void {
+    if (isSpecRequestMethod(method) && !isCoreRequestReceivedBy(side === 'server' ? 'client' : 'server', method)) {
+        throw new TypeError(`useOutgoing: this ${side} never sends "${method}"; wrap it with use()`);
     }
 }
 
@@ -132,7 +149,7 @@ export function installExtensions<E extends { readonly id: string; setup(ctx: C)
     }
     if (ids.size === 0) return;
 
-    const state: ExtensionState = { owned: ids, extensions: [...extensions] };
+    const state: ExtensionState = { owned: ids, extensions: [...extensions], requirements: [] };
     states.set(protocol, state);
     const setUp = (extension: E): void | PromiseLike<void> => {
         writeExtensionCapability(protocol, extension.id, {}, register);
@@ -209,16 +226,34 @@ export function setExtensionRequestHandler<
     schemas: { params: P; result?: R },
     handler: (params: StandardSchemaV1.InferOutput<P>, ctx: ContextT) => InferHandlerResult<R> | Promise<InferHandlerResult<R>>
 ): void {
+    assertMethodUnclaimed(protocol, extension, name, 'request');
+    protocol.setRequestHandler(name, schemas, handler);
+}
+
+export function setExtensionNotificationHandler<ContextT extends BaseContext, P extends StandardSchemaV1>(
+    protocol: Protocol<ContextT>,
+    extension: string,
+    name: string,
+    schemas: { params: P },
+    handler: (params: StandardSchemaV1.InferOutput<P>, notification: Notification) => void | Promise<void>
+): void {
+    assertMethodUnclaimed(protocol, extension, name, 'notification');
+    protocol.setNotificationHandler(name, schemas, handler);
+}
+
+function assertMethodUnclaimed<ContextT extends BaseContext>(
+    protocol: Protocol<ContextT>,
+    extension: string,
+    name: string,
+    kind: 'request' | 'notification'
+): void {
     if (isSpecNotificationMethod(name)) {
         throw new Error(`Extension "${extension}" cannot register "${name}": it is a core notification`);
     }
-    if (isSpecRequestMethod(name) && !isExtensionReusedRequestMethod(name)) {
+    if (isSpecRequestMethod(name) && !(kind === 'request' && isExtensionReusedRequestMethod(name))) {
         throw new Error(`Extension "${extension}" cannot register "${name}": it is a core method; wrap it with use() instead`);
     }
-    try {
-        protocol.assertCanSetRequestHandler(name);
-    } catch {
+    if (protocol['_requestHandlers'].has(name) || protocol['_notificationHandlers'].has(name)) {
         throw new Error(`Extension "${extension}" cannot register "${name}": another handler already serves it`);
     }
-    protocol.setRequestHandler(name, schemas, handler);
 }
