@@ -201,7 +201,11 @@ export const OAuthClientInformationSchema = z
 /**
  * RFC 7591 OAuth 2.0 Dynamic Client Registration full response (client information plus metadata)
  */
-export const OAuthClientInformationFullSchema = OAuthClientMetadataSchema.merge(OAuthClientInformationSchema);
+export const OAuthClientInformationFullSchema = OAuthClientMetadataSchema.merge(OAuthClientInformationSchema).extend({
+    redirect_uris: OAuthClientMetadataSchema.shape.redirect_uris.default(() => []),
+    registration_access_token: z.string().optional().catch(undefined),
+    registration_client_uri: SafeUrlSchema.optional().catch(undefined)
+});
 
 /**
  * RFC 7591 OAuth 2.0 Dynamic Client Registration error response
