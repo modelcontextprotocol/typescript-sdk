@@ -5,10 +5,17 @@
  * for common machine-to-machine authentication scenarios.
  */
 
-import type { FetchLike, OAuthClientInformation, OAuthClientMetadata, OAuthTokens } from '@modelcontextprotocol/core';
+import type {
+    FetchLike,
+    OAuthClientMetadata,
+    SdkLogger,
+    StoredOAuthClientInformation,
+    StoredOAuthTokens
+} from '@modelcontextprotocol/core-internal';
+import { guardLogger } from '@modelcontextprotocol/core-internal';
 import type { CryptoKey, JWK } from 'jose';
 
-import type { AddClientAuthentication, OAuthClientProvider } from './auth.js';
+import type { AddClientAuthentication, OAuthClientProvider } from './auth';
 
 /**
  * Helper to produce a `private_key_jwt` client authentication function.
@@ -95,6 +102,23 @@ export function createPrivateKeyJwtAuth(options: {
 }
 
 /**
+ * The `issuer` stamp for constructor-supplied client information. Omitting `expectedIssuer` is
+ * deprecated: nothing else says which authorization server such credentials belong to.
+ */
+function checkedExpectedIssuer(expectedIssuer: string | undefined, logger: SdkLogger): string | undefined {
+    if (expectedIssuer === undefined) {
+        logger.warn?.(
+            '[mcp-sdk] Omitting `expectedIssuer` is deprecated. Without it, the MCP server decides which authorization ' +
+                "server receives this client's credentials; pass your authorization server's issuer URL as " +
+                '`expectedIssuer` so they are only sent there.'
+        );
+    } else if (typeof expectedIssuer !== 'string' || !expectedIssuer) {
+        throw new Error("expectedIssuer must be the authorization server's issuer URL");
+    }
+    return expectedIssuer;
+}
+
+/**
  * Options for creating a {@linkcode ClientCredentialsProvider}.
  */
 export interface ClientCredentialsProviderOptions {
@@ -117,6 +141,22 @@ export interface ClientCredentialsProviderOptions {
      * Space-separated scopes values requested by the client.
      */
     scope?: string;
+
+    /**
+     * The authorization server's `issuer` identifier these credentials were registered with.
+     * Stamped onto the stored client information so `auth()`'s SEP-2352 issuer check
+     * refuses to send the credential to any other authorization server.
+     *
+     * Omitting it is deprecated: the credential then goes to whichever authorization server
+     * the MCP server advertises.
+     */
+    expectedIssuer?: string;
+
+    /**
+     * Console-compatible sink for SDK warnings about this provider, including those `auth()`
+     * prints while using it. Defaults to `console`.
+     */
+    logger?: SdkLogger;
 }
 
 /**
@@ -129,7 +169,8 @@ export interface ClientCredentialsProviderOptions {
  * ```ts source="./authExtensions.examples.ts#ClientCredentialsProvider_basicUsage"
  * const provider = new ClientCredentialsProvider({
  *     clientId: 'my-client',
- *     clientSecret: 'my-secret'
+ *     clientSecret: 'my-secret',
+ *     expectedIssuer: 'https://auth.example.com'
  * });
  *
  * const transport = new StreamableHTTPClientTransport(serverUrl, {
@@ -138,14 +179,20 @@ export interface ClientCredentialsProviderOptions {
  * ```
  */
 export class ClientCredentialsProvider implements OAuthClientProvider {
-    private _tokens?: OAuthTokens;
-    private _clientInfo: OAuthClientInformation;
+    readonly sdkLogger?: SdkLogger;
+    private _tokens?: StoredOAuthTokens;
+    private _clientInfo: StoredOAuthClientInformation;
     private _clientMetadata: OAuthClientMetadata;
 
+    constructor(options: ClientCredentialsProviderOptions & { expectedIssuer: string });
+    /** @deprecated Pass `expectedIssuer` so the credentials are only sent to that authorization server. */
+    constructor(options: ClientCredentialsProviderOptions);
     constructor(options: ClientCredentialsProviderOptions) {
+        this.sdkLogger = options.logger;
         this._clientInfo = {
             client_id: options.clientId,
-            client_secret: options.clientSecret
+            client_secret: options.clientSecret,
+            issuer: checkedExpectedIssuer(options.expectedIssuer, guardLogger(options.logger))
         };
         this._clientMetadata = {
             client_name: options.clientName ?? 'client-credentials-client',
@@ -164,19 +211,20 @@ export class ClientCredentialsProvider implements OAuthClientProvider {
         return this._clientMetadata;
     }
 
-    clientInformation(): OAuthClientInformation {
+    clientInformation(): StoredOAuthClientInformation {
         return this._clientInfo;
     }
 
-    saveClientInformation(info: OAuthClientInformation): void {
-        this._clientInfo = info;
-    }
+    // No saveClientInformation: credentials are constructor-supplied and bound to a single
+    // authorization server. When `expectedIssuer` is set and the resolved AS differs, the
+    // SEP-2352 stamp check discards `clientInformation()` and auth() throws
+    // AuthorizationServerMismatchError(expectedIssuer, resolved) rather than sending the credential.
 
-    tokens(): OAuthTokens | undefined {
+    tokens(): StoredOAuthTokens | undefined {
         return this._tokens;
     }
 
-    saveTokens(tokens: OAuthTokens): void {
+    saveTokens(tokens: StoredOAuthTokens): void {
         this._tokens = tokens;
     }
 
@@ -233,6 +281,28 @@ export interface PrivateKeyJwtProviderOptions {
      * Space-separated scopes values requested by the client.
      */
     scope?: string;
+
+    /**
+     * Optional custom claims to include in the JWT assertion.
+     * These are merged with the standard claims (`iss`, `sub`, `aud`, `exp`, `iat`, `jti`),
+     * with custom claims taking precedence for any overlapping keys.
+     *
+     * Useful for including additional claims that help scope the access token
+     * with finer granularity than what scopes alone allow.
+     */
+    claims?: Record<string, unknown>;
+
+    /**
+     * The authorization server's `issuer` identifier these credentials were registered with.
+     * Seeds the SEP-2352 issuer stamp — see {@linkcode ClientCredentialsProviderOptions.expectedIssuer}.
+     */
+    expectedIssuer?: string;
+
+    /**
+     * Console-compatible sink for SDK warnings about this provider, including those `auth()`
+     * prints while using it. Defaults to `console`.
+     */
+    logger?: SdkLogger;
 }
 
 /**
@@ -247,7 +317,8 @@ export interface PrivateKeyJwtProviderOptions {
  * const provider = new PrivateKeyJwtProvider({
  *     clientId: 'my-client',
  *     privateKey: pemEncodedPrivateKey,
- *     algorithm: 'RS256'
+ *     algorithm: 'RS256',
+ *     expectedIssuer: 'https://auth.example.com'
  * });
  *
  * const transport = new StreamableHTTPClientTransport(serverUrl, {
@@ -256,14 +327,20 @@ export interface PrivateKeyJwtProviderOptions {
  * ```
  */
 export class PrivateKeyJwtProvider implements OAuthClientProvider {
-    private _tokens?: OAuthTokens;
-    private _clientInfo: OAuthClientInformation;
+    readonly sdkLogger?: SdkLogger;
+    private _tokens?: StoredOAuthTokens;
+    private _clientInfo: StoredOAuthClientInformation;
     private _clientMetadata: OAuthClientMetadata;
     addClientAuthentication: AddClientAuthentication;
 
+    constructor(options: PrivateKeyJwtProviderOptions & { expectedIssuer: string });
+    /** @deprecated Pass `expectedIssuer` so the credentials are only sent to that authorization server. */
+    constructor(options: PrivateKeyJwtProviderOptions);
     constructor(options: PrivateKeyJwtProviderOptions) {
+        this.sdkLogger = options.logger;
         this._clientInfo = {
-            client_id: options.clientId
+            client_id: options.clientId,
+            issuer: checkedExpectedIssuer(options.expectedIssuer, guardLogger(options.logger))
         };
         this._clientMetadata = {
             client_name: options.clientName ?? 'private-key-jwt-client',
@@ -277,7 +354,8 @@ export class PrivateKeyJwtProvider implements OAuthClientProvider {
             subject: options.clientId,
             privateKey: options.privateKey,
             alg: options.algorithm,
-            lifetimeSeconds: options.jwtLifetimeSeconds
+            lifetimeSeconds: options.jwtLifetimeSeconds,
+            claims: options.claims
         });
     }
 
@@ -289,19 +367,19 @@ export class PrivateKeyJwtProvider implements OAuthClientProvider {
         return this._clientMetadata;
     }
 
-    clientInformation(): OAuthClientInformation {
+    clientInformation(): StoredOAuthClientInformation {
         return this._clientInfo;
     }
 
-    saveClientInformation(info: OAuthClientInformation): void {
-        this._clientInfo = info;
-    }
+    // No saveClientInformation: credentials are constructor-supplied; the SEP-2352 stamp
+    // check enforces `expectedIssuer` and auth() throws
+    // AuthorizationServerMismatchError(expectedIssuer, resolved) on mismatch.
 
-    tokens(): OAuthTokens | undefined {
+    tokens(): StoredOAuthTokens | undefined {
         return this._tokens;
     }
 
-    saveTokens(tokens: OAuthTokens): void {
+    saveTokens(tokens: StoredOAuthTokens): void {
         this._tokens = tokens;
     }
 
@@ -350,6 +428,18 @@ export interface StaticPrivateKeyJwtProviderOptions {
      * Space-separated scopes values requested by the client.
      */
     scope?: string;
+
+    /**
+     * The authorization server's `issuer` identifier this assertion was minted for.
+     * Seeds the SEP-2352 issuer stamp — see {@linkcode ClientCredentialsProviderOptions.expectedIssuer}.
+     */
+    expectedIssuer?: string;
+
+    /**
+     * Console-compatible sink for SDK warnings about this provider, including those `auth()`
+     * prints while using it. Defaults to `console`.
+     */
+    logger?: SdkLogger;
 }
 
 /**
@@ -360,14 +450,20 @@ export interface StaticPrivateKeyJwtProviderOptions {
  * uses it directly for authentication.
  */
 export class StaticPrivateKeyJwtProvider implements OAuthClientProvider {
-    private _tokens?: OAuthTokens;
-    private _clientInfo: OAuthClientInformation;
+    readonly sdkLogger?: SdkLogger;
+    private _tokens?: StoredOAuthTokens;
+    private _clientInfo: StoredOAuthClientInformation;
     private _clientMetadata: OAuthClientMetadata;
     addClientAuthentication: AddClientAuthentication;
 
+    constructor(options: StaticPrivateKeyJwtProviderOptions & { expectedIssuer: string });
+    /** @deprecated Pass `expectedIssuer` so the credentials are only sent to that authorization server. */
+    constructor(options: StaticPrivateKeyJwtProviderOptions);
     constructor(options: StaticPrivateKeyJwtProviderOptions) {
+        this.sdkLogger = options.logger;
         this._clientInfo = {
-            client_id: options.clientId
+            client_id: options.clientId,
+            issuer: checkedExpectedIssuer(options.expectedIssuer, guardLogger(options.logger))
         };
         this._clientMetadata = {
             client_name: options.clientName ?? 'static-private-key-jwt-client',
@@ -392,19 +488,19 @@ export class StaticPrivateKeyJwtProvider implements OAuthClientProvider {
         return this._clientMetadata;
     }
 
-    clientInformation(): OAuthClientInformation {
+    clientInformation(): StoredOAuthClientInformation {
         return this._clientInfo;
     }
 
-    saveClientInformation(info: OAuthClientInformation): void {
-        this._clientInfo = info;
-    }
+    // No saveClientInformation: credentials are constructor-supplied; the SEP-2352 stamp
+    // check enforces `expectedIssuer` and auth() throws
+    // AuthorizationServerMismatchError(expectedIssuer, resolved) on mismatch.
 
-    tokens(): OAuthTokens | undefined {
+    tokens(): StoredOAuthTokens | undefined {
         return this._tokens;
     }
 
-    saveTokens(tokens: OAuthTokens): void {
+    saveTokens(tokens: StoredOAuthTokens): void {
         this._tokens = tokens;
     }
 
@@ -516,6 +612,18 @@ export interface CrossAppAccessProviderOptions {
      * Custom fetch implementation. Defaults to global fetch.
      */
     fetchFn?: FetchLike;
+
+    /**
+     * The MCP authorization server's `issuer` identifier these credentials were registered with.
+     * Seeds the SEP-2352 issuer stamp — see {@linkcode ClientCredentialsProviderOptions.expectedIssuer}.
+     */
+    expectedIssuer?: string;
+
+    /**
+     * Console-compatible sink for SDK warnings about this provider, including those `auth()`
+     * prints while using it. Defaults to `console`.
+     */
+    logger?: SdkLogger;
 }
 
 /**
@@ -530,7 +638,7 @@ export interface CrossAppAccessProviderOptions {
  * a callback function that you provide. This allows flexibility in how you obtain and
  * cache ID Tokens from the IdP.
  *
- * @see https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/draft/enterprise-managed-authorization.mdx
+ * @see https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/stable/enterprise-managed-authorization.mdx
  *
  * @example
  * ```ts
@@ -549,7 +657,8 @@ export interface CrossAppAccessProviderOptions {
  *         return result.jwtAuthGrant;
  *     },
  *     clientId: 'my-mcp-client',
- *     clientSecret: 'my-mcp-secret'
+ *     clientSecret: 'my-mcp-secret',
+ *     expectedIssuer: 'https://auth.example.com'
  * });
  *
  * const transport = new StreamableHTTPClientTransport(serverUrl, {
@@ -558,8 +667,9 @@ export interface CrossAppAccessProviderOptions {
  * ```
  */
 export class CrossAppAccessProvider implements OAuthClientProvider {
-    private _tokens?: OAuthTokens;
-    private _clientInfo: OAuthClientInformation;
+    readonly sdkLogger?: SdkLogger;
+    private _tokens?: StoredOAuthTokens;
+    private _clientInfo: StoredOAuthClientInformation;
     private _clientMetadata: OAuthClientMetadata;
     private _assertionCallback: AssertionCallback;
     private _fetchFn: FetchLike;
@@ -567,10 +677,15 @@ export class CrossAppAccessProvider implements OAuthClientProvider {
     private _resourceUrl?: string;
     private _scope?: string;
 
+    constructor(options: CrossAppAccessProviderOptions & { expectedIssuer: string });
+    /** @deprecated Pass `expectedIssuer` so the credentials are only sent to that authorization server. */
+    constructor(options: CrossAppAccessProviderOptions);
     constructor(options: CrossAppAccessProviderOptions) {
+        this.sdkLogger = options.logger;
         this._clientInfo = {
             client_id: options.clientId,
-            client_secret: options.clientSecret
+            client_secret: options.clientSecret,
+            issuer: checkedExpectedIssuer(options.expectedIssuer, guardLogger(options.logger))
         };
         this._clientMetadata = {
             client_name: options.clientName ?? 'cross-app-access-client',
@@ -590,19 +705,19 @@ export class CrossAppAccessProvider implements OAuthClientProvider {
         return this._clientMetadata;
     }
 
-    clientInformation(): OAuthClientInformation {
+    clientInformation(): StoredOAuthClientInformation {
         return this._clientInfo;
     }
 
-    saveClientInformation(info: OAuthClientInformation): void {
-        this._clientInfo = info;
-    }
+    // No saveClientInformation: credentials are constructor-supplied; the SEP-2352 stamp
+    // check enforces `expectedIssuer` and auth() throws
+    // AuthorizationServerMismatchError(expectedIssuer, resolved) on mismatch.
 
-    tokens(): OAuthTokens | undefined {
+    tokens(): StoredOAuthTokens | undefined {
         return this._tokens;
     }
 
-    saveTokens(tokens: OAuthTokens): void {
+    saveTokens(tokens: StoredOAuthTokens): void {
         this._tokens = tokens;
     }
 
@@ -622,14 +737,14 @@ export class CrossAppAccessProvider implements OAuthClientProvider {
      * Saves the authorization server URL discovered during OAuth flow.
      * This is called by the auth() function after RFC 9728 discovery.
      */
-    saveAuthorizationServerUrl?(authorizationServerUrl: string): void {
+    saveAuthorizationServerUrl(authorizationServerUrl: string): void {
         this._authorizationServerUrl = authorizationServerUrl;
     }
 
     /**
      * Returns the cached authorization server URL if available.
      */
-    authorizationServerUrl?(): string | undefined {
+    authorizationServerUrl(): string | undefined {
         return this._authorizationServerUrl;
     }
 
