@@ -47,6 +47,7 @@
             "@modelcontextprotocol/server/ext/events": ["./node_modules/@modelcontextprotocol/server/src/ext/events/index.ts"],
             "@modelcontextprotocol/server/ext/events/node": ["./node_modules/@modelcontextprotocol/server/src/ext/events/node.ts"],
             "@modelcontextprotocol/server/ext/tasks": ["./node_modules/@modelcontextprotocol/server/src/ext/tasks/index.ts"],
+            "@modelcontextprotocol/server/ext/server-card": ["./node_modules/@modelcontextprotocol/server/src/ext/server-card/index.ts"],
             "@modelcontextprotocol/server-legacy": ["./node_modules/@modelcontextprotocol/server-legacy/src/index.ts"],
             "@modelcontextprotocol/server-legacy/sse": ["./node_modules/@modelcontextprotocol/server-legacy/src/sse/index.ts"],
             "@modelcontextprotocol/express": ["./node_modules/@modelcontextprotocol/express/src/index.ts"],

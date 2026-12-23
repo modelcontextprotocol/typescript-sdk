@@ -31,6 +31,13 @@ const EVENTS_CELLS = {
 } as const;
 
 export const REQUIREMENTS: Record<string, Requirement> = {
+    'server-card:hosting': {
+        source: 'https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c/docs/discovery.md',
+        behavior: 'Without credentials, the AI Catalog leads to the Server Card, and a matching ETag answers 304.',
+        transports: ['streamableHttp'],
+        note: 'The card is plain HTTP, so the test hosts its own server.'
+    },
+
     // Tasks extension (io.modelcontextprotocol/tasks)
     'tasks:create:handle-then-completed': {
         source: TASKS_SPEC,
