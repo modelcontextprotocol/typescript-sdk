@@ -1023,7 +1023,13 @@ export class StreamableHTTPClientTransport implements Transport {
                     replayMessageId: isJSONRPCRequest(message) ? message.id : undefined,
                     requestSignal: options?.requestSignal,
                     onRequestStreamEnd: options?.onRequestStreamEnd
-                }).catch(error => this.onerror?.(error));
+                }).catch(() => {
+                    // `_startOrAuthSse` has already reported the error. The
+                    // resumed stream never opened and nothing retries it, so
+                    // let the caller settle, unless it is a deliberate abort.
+                    if (this._abortController?.signal.aborted || options?.requestSignal?.aborted) return;
+                    options?.onRequestStreamEnd?.();
+                });
                 return;
             }
 

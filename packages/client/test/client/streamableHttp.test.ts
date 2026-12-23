@@ -1860,6 +1860,51 @@ describe('StreamableHTTPClientTransport', () => {
             expect(onStreamEnd).toHaveBeenCalledTimes(1);
         });
 
+        it.each([
+            ['a 503', () => Promise.resolve({ ok: false, status: 503, headers: new Headers(), text: async () => '' })],
+            ['a network error', () => Promise.reject(new TypeError('fetch failed'))]
+        ])('onRequestStreamEnd fires when a request resumed with a saved token hits %s', async (_name, respond) => {
+            transport = new StreamableHTTPClientTransport(new URL('http://localhost:1234/mcp'));
+            (globalThis.fetch as Mock).mockImplementationOnce(respond);
+
+            const onStreamEnd = vi.fn();
+            const onError = vi.fn();
+            transport.onerror = onError;
+            await transport.start();
+            await transport.send(
+                { jsonrpc: '2.0', method: 'tools/call', id: 'resumed-1', params: {} },
+                { resumptionToken: 'ev-1', onRequestStreamEnd: onStreamEnd }
+            );
+            await vi.advanceTimersByTimeAsync(5);
+
+            expect(onStreamEnd).toHaveBeenCalledTimes(1);
+            expect(onError).toHaveBeenCalledTimes(1);
+        });
+
+        it('onRequestStreamEnd does not fire when a request resumed with a saved token is aborted', async () => {
+            transport = new StreamableHTTPClientTransport(new URL('http://localhost:1234/mcp'));
+            (globalThis.fetch as Mock).mockImplementationOnce(
+                (_url: URL, init: RequestInit) =>
+                    new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
+            );
+
+            const onStreamEnd = vi.fn();
+            const onError = vi.fn();
+            transport.onerror = onError;
+            const request = new AbortController();
+            await transport.start();
+            await transport.send(
+                { jsonrpc: '2.0', method: 'tools/call', id: 'resumed-1', params: {} },
+                { resumptionToken: 'ev-1', requestSignal: request.signal, onRequestStreamEnd: onStreamEnd }
+            );
+            await vi.advanceTimersByTimeAsync(5);
+            request.abort();
+            await vi.advanceTimersByTimeAsync(5);
+
+            expect(onStreamEnd).not.toHaveBeenCalled();
+            expect(onError).not.toHaveBeenCalled();
+        });
+
         it('onRequestStreamEnd fires when a primed POST→GET resume hits 405 (non-resumable terminal)', async () => {
             // R1 regression: against a server that stamps SSE event ids on the
             // listen POST stream but returns 405 on the GET resume,
