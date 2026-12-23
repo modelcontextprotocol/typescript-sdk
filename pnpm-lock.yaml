@@ -1991,6 +1991,9 @@ importers:
       arktype:
         specifier: catalog:devTools
         version: 2.2.0
+      esbuild:
+        specifier: ^0.27.7
+        version: 0.27.7
       eslint:
         specifier: catalog:devTools
         version: 9.39.4

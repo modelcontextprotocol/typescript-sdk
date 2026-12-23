@@ -71,8 +71,11 @@ import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/server/_shims'
 
 import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimOptions } from './legacyInputRequiredShim';
 import { legacyAdvertisedCapabilities } from './modernOnlyExtensions';
-import { defaultInstrumentation } from './openTelemetry';
+import { defaultInstrumentation, warnOpenTelemetryRemoved } from './openTelemetry';
 import { perRequestClassificationOf } from './perRequestTransport';
+
+// Set by the application's bundler; undeclared otherwise.
+declare const MCP_NO_OTEL: boolean | undefined;
 
 /**
  * The request methods whose 2026-07-28 result vocabulary includes
@@ -326,7 +329,11 @@ export class Server extends Protocol<ServerContext> {
         options?: ServerOptions
     ) {
         super(options);
-        if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
+        if (options?.openTelemetry === true) {
+            // Keep this check inline: bundlers drop OpenTelemetry only if they can see the `else` is dead.
+            if (typeof MCP_NO_OTEL === 'boolean' && MCP_NO_OTEL) warnOpenTelemetryRemoved();
+            else setProtocolInstrumentation(this, defaultInstrumentation());
+        }
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._instructions = options?.instructions;
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
