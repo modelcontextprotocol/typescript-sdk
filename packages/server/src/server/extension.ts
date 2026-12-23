@@ -1,6 +1,8 @@
 import type {
+    ExtensionMiddlewareHooks,
     InferHandlerResult,
     JSONObject,
+    Notification,
     RequestMethod,
     RequestMiddleware,
     ServerContext,
@@ -8,7 +10,9 @@ import type {
 } from '@modelcontextprotocol/core-internal';
 import {
     installExtensions,
+    requireCoreCapability,
     requireExtension,
+    setExtensionNotificationHandler,
     setExtensionRequestHandler,
     useAsExtension,
     writeExtensionCapability
@@ -57,9 +61,11 @@ export interface ServerExtension {
  *
  * @experimental
  */
-export interface ServerExtensionContext {
+export interface ServerExtensionContext extends ExtensionMiddlewareHooks<ServerContext> {
     /** The server the extension is set up on: `registerTool`, `registerResource`, `ResourceTemplate`. */
     readonly mcp: McpServer;
+    /** The ids of every extension on this server, in `extensions` order, including those not set up yet. */
+    readonly extensionIds: readonly string[];
     /**
      * Sets what the server advertises under `capabilities.extensions[id]`.
      * Without a call, the server advertises `{}`. The entry belongs to the
@@ -74,6 +80,8 @@ export interface ServerExtensionContext {
      * optional, check in code instead and carry on without it.
      */
     require(extensionId: `${string}/${string}`): void;
+    /** Declares that this extension needs a core capability of this server. `connect` rejects, naming both, when it isn't enabled by then. */
+    requireCapability(name: 'completions' | 'logging' | 'prompts' | 'resources' | 'tools'): void;
     /**
      * Middleware around whatever handler serves `method`, a request this server
      * receives, including a core method or another extension's: it may answer,
@@ -81,12 +89,20 @@ export interface ServerExtensionContext {
      * outside middleware the application adds with `mcp.server.use`, and
      * inside middleware from extensions earlier in `extensions`. See
      * `Protocol.use` for how middleware composes.
+     *
+     * @deprecated Use `useIncoming`.
      */
     use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ServerContext>): void;
+    /** Registers the handler for a custom notification. Throws when `name` is a core method or already has a handler. */
+    setNotificationHandler<P extends StandardSchemaV1>(
+        name: string,
+        schemas: { params: P },
+        handler: (params: StandardSchemaV1.InferOutput<P>, notification: Notification) => void | Promise<void>
+    ): void;
     /**
      * Registers the handler for a custom request method, like
      * `Server.setRequestHandler` with schemas, but checked: throws when `name`
-     * is a core request (wrap those with `use` instead) or notification, or when a handler
+     * is a core request (wrap those with `useIncoming` instead) or notification, or when a handler
      * already serves it, such as another extension's.
      */
     setRequestHandler<P extends StandardSchemaV1, R extends StandardSchemaV1 | undefined = undefined>(
@@ -113,14 +129,27 @@ function contextFor(mcp: McpServer, id: string, installed: ReadonlySet<string>):
     const server = mcp.server;
     return {
         mcp,
+        extensionIds: [...installed],
         capability(settings) {
             writeExtensionCapability(server, id, settings, capabilities => server.registerCapabilities(capabilities));
         },
         require(extensionId) {
             requireExtension('server', installed, id, extensionId);
         },
+        requireCapability(name) {
+            requireCoreCapability(server, id, name, () => server.getCapabilities()[name] !== undefined);
+        },
         use(method, middleware) {
             useAsExtension(server, method, middleware);
+        },
+        useIncoming(method: string, middleware: unknown) {
+            server['_useIncoming'](method, middleware, 'extension');
+        },
+        useOutgoing(method: string, middleware: unknown) {
+            server['_useOutgoing'](method, middleware, 'extension');
+        },
+        setNotificationHandler(name, schemas, handler) {
+            setExtensionNotificationHandler(server, id, name, schemas, handler);
         },
         setRequestHandler(name, schemas, handler) {
             setExtensionRequestHandler(server, id, name, schemas, handler);

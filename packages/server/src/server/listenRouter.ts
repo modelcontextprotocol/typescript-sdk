@@ -9,7 +9,8 @@
  * and is closed immediately after the capabilities read. Token verification
  * and any per-request authorization still belong at the middleware layer
  * mounted in front of `createMcpHandler` (the entry's documented authz
- * posture).
+ * posture). An instance with middleware on the stream is connected instead,
+ * and serves it through `serveOn`.
  *
  * Per the spec at protocol revision 2026-07-28:
  * - The acknowledged notification is the FIRST message on the stream and
@@ -30,8 +31,15 @@ import type {
     ServerCapabilities,
     SubscriptionFilter
 } from '@modelcontextprotocol/core-internal';
-import { codecForVersion, MODERN_WIRE_REVISION, SERVER_INFO_META_KEY, SUBSCRIPTION_ID_META_KEY } from '@modelcontextprotocol/core-internal';
+import {
+    codecForVersion,
+    MODERN_WIRE_REVISION,
+    ProtocolError,
+    SERVER_INFO_META_KEY,
+    SUBSCRIPTION_ID_META_KEY
+} from '@modelcontextprotocol/core-internal';
 
+import type { Server } from './server';
 import type { ServerEventBus } from './serverEventBus';
 import { honoredSubset, listenFilterAccepts, serverEventToNotification } from './serverEventBus';
 import { armSseKeepAlive, DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
@@ -91,6 +99,28 @@ export function parseListenFilter(message: JSONRPCRequest): SubscriptionFilter |
     return outcome.ok ? outcome.value.params?.notifications : undefined;
 }
 
+const ACKNOWLEDGED = 'notifications/subscriptions/acknowledged';
+
+// Whether `server` wraps the listen request or a notification its stream carries.
+export function hasListenMiddleware(server: Server, ...received: string[]): boolean {
+    // An instance from an older copy of the SDK has none.
+    if (server['_wireMiddleware'] === undefined) return false;
+    return (
+        server['_middlewareFor']('subscriptions/listen').length > 0 ||
+        [ACKNOWLEDGED, ...CHANGE_NOTIFICATION_METHODS].some(method => server['_wireMiddleware'].has('outgoing', method)) ||
+        received.some(method => server['_wireMiddleware'].has('incoming', method))
+    );
+}
+
+// Resolves when the subscription ends; rejects if its acknowledgement fails first.
+function whileOpen(acknowledged: Promise<void>, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        acknowledged.catch(reject);
+        if (signal.aborted) resolve();
+        signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+}
+
 /**
  * The HTTP listen router: holds the set of open subscriptions and serves
  * each listen request as an SSE response.
@@ -109,6 +139,8 @@ export interface ListenRouter {
      * extends `ResultMetaObject`, so the serverInfo SHOULD applies there too).
      */
     serve(message: JSONRPCRequest, signal: AbortSignal | undefined, capabilities: ServerCapabilities, serverInfo: Implementation): Response;
+    // Makes `server` answer `subscriptions/listen` itself, so its middleware runs.
+    serveOn(server: Server, serverInfo: Implementation): void;
     /**
      * Gracefully close every open subscription stream: emits the empty
      * `subscriptions/listen` JSON-RPC result (the spec's graceful-close
@@ -259,8 +291,41 @@ export function createListenRouter(options: ListenRouterOptions): ListenRouter {
         });
     }
 
+    const report = (error: unknown) => onerror?.(error instanceof Error ? error : new Error(String(error)));
+
+    function serveOn(server: Server, serverInfo: Implementation): void {
+        server.setRequestHandler('subscriptions/listen', async ({ params }, { mcpReq: { id, signal, notify } }) => {
+            signal.throwIfAborted();
+            if (open.size >= maxSubscriptions) {
+                onerror?.(new Error(`subscriptions/listen refused: subscription limit reached (${maxSubscriptions})`));
+                throw new ProtocolError(-32_603, 'Subscription limit reached');
+            }
+            const honored = honoredSubset(params.notifications, server.getCapabilities());
+            const result = { _meta: { [SUBSCRIPTION_ID_META_KEY]: id, [SERVER_INFO_META_KEY]: serverInfo } };
+            const acknowledged = notify(stampSubscriptionId({ method: ACKNOWLEDGED, params: { notifications: honored } }, id));
+            if (Object.keys(honored).length === 0) return acknowledged.then(() => result);
+
+            // Written past the middleware, so it can't hold up shutdown.
+            const teardown = () =>
+                void server.transport?.send({ jsonrpc: '2.0', id, result: { resultType: 'complete', ...result } }).catch(report);
+            const unsubscribe = bus.subscribe(event => {
+                if (!signal.aborted && listenFilterAccepts(honored, event))
+                    notify(stampSubscriptionId(serverEventToNotification(event), id)).catch(report);
+            });
+            open.add(teardown);
+            try {
+                await whileOpen(acknowledged, signal);
+                return result;
+            } finally {
+                open.delete(teardown);
+                unsubscribe();
+            }
+        });
+    }
+
     return {
         serve,
+        serveOn,
         closeAll() {
             for (const teardown of open) teardown(true);
         },
@@ -302,6 +367,8 @@ const CHANGE_NOTIFICATION_METHODS: ReadonlySet<string> = new Set([
 export class StdioListenRouter {
     /** Active subscriptions, keyed by the listen request's JSON-RPC id verbatim. */
     private readonly _subs = new Map<RequestId, SubscriptionFilter>();
+    // Lets `cancel` end the request of a subscription an instance serves, whatever the instance does with the notification.
+    private readonly _requests = new WeakMap<SubscriptionFilter, AbortController | undefined>();
     /**
      * The serving instance's declared capabilities. Filled in by the entry
      * once the modern instance is constructed (the router is created before
@@ -374,13 +441,33 @@ export class StdioListenRouter {
         return stampSubscriptionId({ method: 'notifications/subscriptions/acknowledged', params: { notifications: honored } }, message.id);
     }
 
+    // Makes `server` answer `subscriptions/listen` itself, so its middleware runs.
+    serveOn(server: Server): void {
+        server.setRequestHandler('subscriptions/listen', async (request, { mcpReq: { id, signal, notify } }) => {
+            signal.throwIfAborted();
+            const reply = this.serve({ ...request, jsonrpc: '2.0', id });
+            if ('error' in reply) throw new ProtocolError(reply.error.code, reply.error.message);
+            const filter = this._subs.get(id)!;
+            this._requests.set(filter, server['_requestHandlerAbortControllers'].get(id));
+            try {
+                await whileOpen(notify(reply), signal);
+                return { _meta: { [SUBSCRIPTION_ID_META_KEY]: id } };
+            } finally {
+                if (this._subs.get(id) === filter) this._subs.delete(id);
+            }
+        });
+    }
+
     /**
      * Tear down one subscription (inbound `notifications/cancelled`). Returns
      * `true` when a subscription was removed. After this call NOTHING further
      * is delivered for that subscription id (the post-cancel hardening).
      */
     cancel(id: RequestId): boolean {
-        return this._subs.delete(id);
+        const filter = this._subs.get(id);
+        const removed = this._subs.delete(id);
+        if (filter !== undefined) this._requests.get(filter)?.abort();
+        return removed;
     }
 
     /**

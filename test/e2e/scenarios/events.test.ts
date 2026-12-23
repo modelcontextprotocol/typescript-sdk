@@ -576,6 +576,81 @@ verifies('events:push:active-first', async ({ transport }: TestArgs) => {
     await subscription.cancel();
 });
 
+verifies('extensions:middleware:events-stream', async ({ transport }: TestArgs) => {
+    const { events, note } = noteEvents();
+    const { client, clientEvents } = eventsClient();
+    const ended = vi.fn();
+    client.useOutgoing('events/stream', (request, _ctx, next) => next(request).finally(ended));
+    client.useIncoming('notifications/events/event', (event, _ctx, next) =>
+        next({ ...event, params: { ...event.params, data: { text: 'redacted' }, _meta: {} } })
+    );
+    await using _ = await wire(transport, serving(events), client, EVENTS_WIRE);
+
+    const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push' });
+    await note.emit({ data: { text: 'secret' } });
+    expect(ended).not.toHaveBeenCalled();
+    expect(await take(subscription, 1)).toEqual([{ text: 'redacted' }]);
+    await subscription.cancel();
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+});
+
+verifies('typescript:extensions:middleware:events-error', async ({ transport }: TestArgs) => {
+    const errors: string[] = [];
+    const { events, note } = noteEvents({ onerror: error => errors.push(error.message) });
+    const { client, clientEvents } = eventsClient();
+    const makeServer = () => {
+        const server = serving(events)();
+        server.server.useOutgoing('notifications/events/event', (event, _ctx, next) => {
+            if ((event.params?.data as Note).text === 'bad') throw new Error('middleware failed');
+            return next(event);
+        });
+        return server;
+    };
+    await using _ = await wire(transport, makeServer, client, EVENTS_WIRE);
+
+    const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push' });
+    for (const text of ['bad', 'good']) await note.emit({ data: { text } });
+    await vi.waitFor(() => expect(errors).toEqual(['middleware failed']));
+    expect(await take(subscription, 1)).toEqual([{ text: 'good' }]);
+    await subscription.cancel();
+});
+
+verifies('typescript:extensions:middleware:events-active-error', async ({ transport }: TestArgs) => {
+    const errors: string[] = [];
+    const { events } = noteEvents({ onerror: error => errors.push(error.message) });
+    const { client, clientEvents } = eventsClient();
+    const makeServer = () => {
+        const server = serving(events)();
+        server.server.useOutgoing('notifications/events/active', () => Promise.reject(new Error('middleware failed')));
+        return server;
+    };
+    await using _ = await wire(transport, makeServer, client, EVENTS_WIRE);
+
+    await expect(clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push' })).rejects.toThrow('ended before its first valid');
+    expect(errors).toEqual(['middleware failed']);
+});
+
+verifies('typescript:extensions:middleware:events-dropped', async ({ transport }: TestArgs) => {
+    const { events, note } = noteEvents({ heartbeatMs: 150 });
+    const { client, clientEvents } = eventsClient();
+    const heartbeat = vi.fn();
+    client.useIncoming('notifications/events/heartbeat', (message, _ctx, next) => next(message).finally(heartbeat));
+    const makeServer = () => {
+        const server = serving(events)();
+        server.server.useOutgoing('notifications/events/event', () => {});
+        return server;
+    };
+    await using _ = await wire(transport, makeServer, client, EVENTS_WIRE);
+
+    const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push' });
+    const emitUntilHeartbeat = async () => {
+        await note.emit({ data: { text: 'dropped' } });
+        expect(heartbeat).toHaveBeenCalled();
+    };
+    await vi.waitFor(emitUntilHeartbeat, { interval: 20 });
+    await subscription.cancel();
+});
+
 verifies('events:push:heartbeat-grant', async ({ transport }: TestArgs) => {
     const GRANT = 150;
     const events = new EventsExtension({ heartbeatMs: GRANT, checkIntervalMs: 50 });

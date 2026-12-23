@@ -330,7 +330,7 @@ describe('auto-fulfilment (default on)', () => {
                 {
                     id: 'com.example/audit',
                     setup: ctx =>
-                        ctx.use('elicitation/create', async (request, requestCtx, next) => {
+                        ctx.useIncoming('elicitation/create', async (request, requestCtx, next) => {
                             log.push('in');
                             const result = await next(request, requestCtx);
                             log.push('out');

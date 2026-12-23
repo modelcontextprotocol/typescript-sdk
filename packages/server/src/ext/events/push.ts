@@ -12,7 +12,7 @@ import {
     EVENTS_TERMINATED_NOTIFICATION
 } from '@modelcontextprotocol/core/ext/events';
 import type { RequestId, ServerContext } from '@modelcontextprotocol/core-internal';
-import { ProtocolErrorCode, SUBSCRIPTION_ID_META_KEY } from '@modelcontextprotocol/core-internal';
+import { middlewareErrors, ProtocolErrorCode, SUBSCRIPTION_ID_META_KEY } from '@modelcontextprotocol/core-internal';
 import type { EventsErrorKind } from '@modelcontextprotocol/core-internal/ext/events';
 import { EventsError } from '@modelcontextprotocol/core-internal/ext/events';
 
@@ -63,6 +63,8 @@ interface PushStream {
     fullSince?: number;
     // The stream ended by the client's cancellation or an abandon, so its queued events and heartbeats are not written.
     dropping: boolean;
+    // Middleware may drop this stream's events, so they don't hold its heartbeat back.
+    filtered?: boolean;
     // Ends the current wait for room, and the drain epoch the stream already waits on, so a wait that times out leaves nothing behind.
     wake?: () => void;
     epoch?: Promise<void>;
@@ -234,11 +236,12 @@ export class StreamSet implements SubscriptionSource {
     }
 
     // `flow` paces the writes to the response stream, on a transport that can tell how far the client has read.
-    async open(params: StreamEventsRequestParams, ctx: ServerContext, flow?: ResponseFlow): Promise<StreamEventsResult> {
+    async open(params: StreamEventsRequestParams, ctx: ServerContext, flow?: ResponseFlow, filtered = false): Promise<StreamEventsResult> {
         const floor = floorOf(params.cursor, params.maxAgeMs);
         const { entry, principal, args } = await this.#deps.validator.validate('push', params, ctx);
         this.#deps.validator.assertCapacity(principal);
         const stream = this.#create(entry, principal, args, params, ctx, flow, entry.kind === 'check' ? floor : undefined);
+        stream.filtered = filtered;
         const result = { _meta: { [SUBSCRIPTION_ID_META_KEY]: ctx.mcpReq.id } };
         // A termination meanwhile answers as itself, not as the abort it may cause in a hook that honours `ctx.signal`.
         try {
@@ -445,11 +448,16 @@ export class StreamSet implements SubscriptionSource {
                     stream.writingSince = Date.now();
                     try {
                         await stream.notify({ method, params: { ...resolved, _meta } });
+                    } catch (error) {
+                        // Middleware that throws costs this frame, and the stream only when the client is waiting for `active`.
+                        if (!middlewareErrors.has(error as Error)) throw error;
+                        this.#deps.report(error);
+                        if (method === EVENTS_ACTIVE_NOTIFICATION) throw error;
                     } finally {
                         stream.writingSince = undefined;
                     }
                     if ((flow?.backlog() ?? 0) > MAX_STREAM_BACKLOG_BYTES) stream.overSince ??= Date.now();
-                    this.#armHeartbeat(stream);
+                    if (method !== EVENTS_EVENT_NOTIFICATION || !stream.filtered) this.#armHeartbeat(stream);
                 } finally {
                     if (event) {
                         stream.waiting -= 1;

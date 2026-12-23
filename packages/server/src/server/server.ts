@@ -25,6 +25,7 @@ import type {
     LoggingLevel,
     LoggingMessageNotification,
     MessageExtraInfo,
+    MiddlewareHook,
     NotificationMethod,
     NotificationOptions,
     ProtocolOptions,
@@ -889,8 +890,8 @@ export class Server extends Protocol<ServerContext> {
         }
     }
 
-    protected override assertMiddlewareMethod(method: string): void {
-        assertWrappable('server', method);
+    protected override assertMiddlewareMethod(method: string, hook?: MiddlewareHook): void {
+        assertWrappable('server', method, hook);
     }
 
     protected assertRequestHandlerCapability(method: string): void {

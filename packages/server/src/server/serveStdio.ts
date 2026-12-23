@@ -76,7 +76,7 @@ import {
 } from '@modelcontextprotocol/core-internal';
 
 import type { McpServerFactory } from './createMcpHandler';
-import { DEFAULT_MAX_SUBSCRIPTIONS, StdioListenRouter } from './listenRouter';
+import { DEFAULT_MAX_SUBSCRIPTIONS, hasListenMiddleware, StdioListenRouter } from './listenRouter';
 import { McpServer } from './mcp';
 import type { Server } from './server';
 import { installModernOnlyHandlers, serverIdentityOf } from './server';
@@ -196,6 +196,10 @@ class StdioConnectionChannel implements Transport {
     setProtocolVersion = (version: string): void => {
         this._wire.setProtocolVersion?.(version);
     };
+
+    isPending(id: RequestId): boolean {
+        return this._pendingRequests.has(id);
+    }
 
     /** Forwards one inbound message to the connected instance. */
     deliver(message: JSONRPCMessage, extra?: MessageExtraInfo): void {
@@ -435,7 +439,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
      * Returns `true` when the message was served at the entry and must NOT
      * be delivered to the pinned instance.
      */
-    const tryServeListen = async (message: JSONRPCMessage): Promise<boolean> => {
+    const tryServeListen = async (message: JSONRPCMessage, { product, channel }: ConnectedInstance): Promise<boolean> => {
         if (isJSONRPCRequest(message) && message.method === 'subscriptions/listen') {
             // Entry-handled listen is its own request-handling subsystem; it
             // applies the same per-request envelope rung the instance's
@@ -449,6 +453,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                 ? (meta === undefined ? [] : validateEnvelopeMeta(meta))[0]
                 : { key: '_meta', problem: 'the per-request envelope is required on protocol revision 2026-07-28' };
             const claimedVersion = envelopeClaimVersion(message.params);
+            const server = product instanceof McpServer ? product.server : product;
             let reply;
             if (issue !== undefined) {
                 reply = {
@@ -462,6 +467,9 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                     requested: claimedVersion ?? 'unknown'
                 });
                 reply = { jsonrpc: '2.0' as const, id: message.id, error: { code: error.code, message: error.message, data: error.data } };
+            } else if (hasListenMiddleware(server, 'notifications/cancelled')) {
+                listenRouter.serveOn(server);
+                return false;
             } else {
                 reply = listenRouter.serve(message);
             }
@@ -473,11 +481,11 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
         if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
             const cancelledId = (message.params as CancelledNotificationParams | undefined)?.requestId;
             // Inbound cancel of a parked listen: tear the subscription down
-            // and DO NOT deliver to the instance (it never saw the listen
+            // and DO NOT deliver to the instance (unless it is serving the listen
             // request). After this point nothing further is delivered for
             // that subscription id (post-cancel hardening).
             if (cancelledId !== undefined && listenRouter.cancel(cancelledId)) {
-                return true;
+                return !channel.isPending(cancelledId);
             }
         }
         return false;
@@ -598,7 +606,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                 await answerLegacyRejection(message, 'initialize', requestedVersion);
                 return;
             }
-            if (state.era === 'modern' && (await tryServeListen(message))) {
+            if (state.era === 'modern' && (await tryServeListen(message, state.instance))) {
                 return;
             }
             if (isTornDown()) {
@@ -697,7 +705,7 @@ export function serveStdio(factory: McpServerFactory, options: ServeStdioOptions
                     }
                     state = { phase: 'pinned', era: 'modern', instance };
                 }
-                if (await tryServeListen(message)) {
+                if (await tryServeListen(message, state.instance)) {
                     return;
                 }
                 if (isTornDown()) {

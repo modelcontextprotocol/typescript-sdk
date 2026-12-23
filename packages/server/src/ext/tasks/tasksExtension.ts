@@ -245,7 +245,7 @@ export class TasksExtension implements ServerExtension {
         });
 
         // Refuses task handles minted outside `create` to a client that cannot consume them, cancelling the task first.
-        ctx.use('tools/call', async (request: JSONRPCRequest, requestCtx, next): Promise<Result> => {
+        ctx.useIncoming('tools/call', async (request: JSONRPCRequest, requestCtx, next): Promise<Result> => {
             const result = await next(request, requestCtx);
             const handle = result as { resultType?: unknown; taskId?: unknown };
             if (handle.resultType !== 'task') return result;

@@ -6,14 +6,21 @@
  * which registers handlers for server-to-client requests, middleware,
  * capability settings, dependencies and accepted result kinds.
  */
-import type { ClientContext, JSONRPCMessage, RequestMethod, RequestMiddleware } from '@modelcontextprotocol/core-internal';
+import type {
+    CallToolResult,
+    ClientContext,
+    InputRequiredResult,
+    JSONRPCMessage,
+    RequestMethod,
+    RequestMiddleware
+} from '@modelcontextprotocol/core-internal';
 import {
     CLIENT_CAPABILITIES_META_KEY,
     InMemoryTransport,
     LATEST_PROTOCOL_VERSION,
     SdkErrorCode
 } from '@modelcontextprotocol/core-internal';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, onTestFinished, vi } from 'vitest';
 import * as z from 'zod/v4';
 
 import { Client } from '../../src/client/client';
@@ -119,7 +126,7 @@ describe('ClientOptions.extensions', () => {
         });
         for (const name of ['tools/call', 'elicitation/create', 'sampling/createMessage', 'roots/list']) {
             expect(() => new Client({ name: 'c', version: '1' }, { extensions: [claims('com.example/a', name)] })).toThrow(
-                `Extension "com.example/a" cannot register "${name}": it is a core method; wrap it with use() instead`
+                `Extension "com.example/a" cannot register "${name}": it is a core method; wrap it with useIncoming() or useOutgoing() instead`
             );
         }
         expect(
@@ -276,15 +283,15 @@ describe.each(['modern', 'legacy'] as const)('middleware on requests the client 
         const tier = (id: string): ClientExtension => ({
             id: 'com.example/' + id,
             setup: ctx =>
-                ctx.use('tools/list', (request, call, next) => {
+                ctx.useOutgoing('tools/list', (request, _ctx, next) => {
                     order.push(id);
-                    return next(request, call).finally(() => order.push(id));
+                    return next(request).finally(() => order.push(id));
                 })
         });
         const { client } = await connected(era, [tier('a'), tier('b')]);
-        const remove = client.use('tools/list', (request, call, next) => {
+        const remove = client.useOutgoing('tools/list', (request, _ctx, next) => {
             order.push('app');
-            return next(request, call);
+            return next(request);
         });
         await client.listTools();
         remove();
@@ -292,42 +299,60 @@ describe.each(['modern', 'legacy'] as const)('middleware on requests the client 
         expect(order.join(' ')).toBe('a b app b a a b b a');
     });
 
-    it('sends with the options passed to next', async () => {
+    it('retries under a new id, and cancels that one when the call times out', async () => {
+        const { client, serverTx, written } = await connected(era);
+        client.useOutgoing('tools/list', async (request, _ctx, next) => {
+            await next(request);
+            serverTx.onmessage = message => written.push(message);
+            return next(request);
+        });
+        await expect(client.listTools(undefined, { timeout: 50 })).rejects.toThrow('timed out');
+        await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ method: 'notifications/cancelled' }));
+        const [first, retry, cancelled] = written.slice(-3) as { id?: number }[];
+        expect(retry?.id).not.toBe(first?.id);
+        expect(cancelled).toMatchObject({ params: { requestId: retry?.id } });
+    });
+
+    it('refuses a second next while the first is pending', async () => {
         const { client } = await connected(era);
-        client.use('prompts/get', (request, call, next) => next(request, { ...call, timeout: 5 }));
-        await expect(client.getPrompt({ name: 'unanswered' })).rejects.toMatchObject({ data: { timeout: 5 } });
+        client.useOutgoing('prompts/get', (request, _ctx, next) => Promise.race([next(request), next(request)]));
+        await expect(client.getPrompt({ name: 'unanswered' })).rejects.toThrow('one at a time');
     });
 
     it('still cancels when the caller aborts', async () => {
         const { client, written } = await connected(era);
-        client.use('prompts/get', (request, call, next) => next(request, call));
+        client.useOutgoing('prompts/get', (request, _ctx, next) => next(request));
         await expect(client.getPrompt({ name: 'unanswered' }, { signal: AbortSignal.timeout(5) })).rejects.toThrow();
         await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ method: 'notifications/cancelled' }));
     });
 
     it('rejects an already aborted call that middleware would have answered', async () => {
         const { client } = await connected(era);
-        client.use('tools/call', () => ({ content: [] }));
+        client.useOutgoing('tools/call', () => ({ content: [] }));
         await expect(client.callTool({ name: 'x' }, { signal: AbortSignal.abort('stop') })).rejects.toThrow('stop');
     });
 
-    it("adds no cache fields to a result bound for the caller's own schema", async () => {
+    it("gives a local answer the cache fields its era requires, for the caller's own schema too", async () => {
         const { client } = await connected(era);
-        client.use('tools/list', () => ({ tools: [] }));
-        expect(await client.request({ method: 'tools/list' }, z.looseObject({}))).toEqual({ tools: [] });
+        const list = () => client.request({ method: 'tools/list' }, z.looseObject({}));
+        const fromPeer = await list();
+        client.useOutgoing('tools/list', () => ({ tools: [] }));
+        const local = await list();
+        expect(local).toEqual(era === 'modern' ? { tools: [], ttlMs: 0, cacheScope: 'private' } : { tools: [] });
+        expect(new Set(Object.keys(local))).toEqual(new Set(Object.keys(fromPeer)));
     });
 
     it('refuses a result of the wrong type, at compile time too', async () => {
         const { client } = await connected(era);
         // @ts-expect-error content must be an array
-        client.use('tools/call', _request => ({ content: 'nope' }));
+        client.useOutgoing('tools/call', _request => ({ content: 'nope' }));
         await expect(client.callTool({ name: 'x' })).rejects.toMatchObject({ code: SdkErrorCode.InvalidResult });
     });
 
     it('keeps the method, and rejects a result that does not fit it', async () => {
         const { client, written } = await connected(era);
-        client.use('tools/list', async (request, call, next) => {
-            await next({ ...request, method: 'tools/call' as never }, call);
+        client.useOutgoing('tools/list', async (request, _ctx, next) => {
+            await next({ ...request, method: 'tools/call' as never });
             return undefined as never;
         });
         await expect(client.listTools()).rejects.toMatchObject({ code: SdkErrorCode.InvalidResult });
@@ -337,7 +362,7 @@ describe.each(['modern', 'legacy'] as const)('middleware on requests the client 
     it("applies the caller's own result schema once, after middleware", async () => {
         const { client } = await connected(era, [gateExtension([])]);
         let seen: unknown;
-        client.use('tools/call', async (request, call, next) => (seen = await next(request, call)));
+        client.useOutgoing('tools/call', async (request, _ctx, next) => (seen = await next(request)));
         const taskId = z.object({ taskId: z.string() }).transform(task => task.taskId);
         expect(await client.request({ method: 'tools/call', params: { name: 'slow' } }, taskId)).toBe('t-1');
         expect(seen).toMatchObject({ resultType: 'task', status: 'working' });
@@ -356,29 +381,48 @@ describe('middleware direction on a client', () => {
         expect(wrap('ping')).toBeTypeOf('function');
     });
 
-    it('validates for the protocol version in use when next is called', async () => {
+    it('types middleware by the core method it wraps', () => {
+        const client = new Client({ name: 'c', version: '1' });
+        client.useOutgoing('tools/call', async (request, { signal }, next) => {
+            expectTypeOf(request.params.name).toEqualTypeOf<string>();
+            expectTypeOf(signal).toEqualTypeOf<AbortSignal>();
+            expectTypeOf(await next(request)).toEqualTypeOf<CallToolResult | InputRequiredResult>();
+            return { content: [{ type: 'text', text: 'local' }] };
+        });
+        client.useIncoming('ping', (request, ctx, next) => {
+            expectTypeOf(ctx).toEqualTypeOf<ClientContext>();
+            return next(request);
+        });
+        // @ts-expect-error a request needs its result returned
+        client.useOutgoing('tools/list', async (request, _ctx, next) => void (await next(request)));
+        // @ts-expect-error a request needs its result returned
+        client.useIncoming('ping', async (request, _ctx, next) => void (await next(request)));
+    });
+
+    it('never sends a request that middleware held across a reconnect', async () => {
         const { client } = await connected('modern');
-        const { clientTx, serverTx } = await scriptedServer('legacy');
-        client.use('tools/list', async (request, call, next) => {
+        const { clientTx, written } = await scriptedServer('legacy');
+        const ended = vi.fn();
+        client.useOutgoing('tools/list', async (request, _ctx, next) => {
             await client.close();
             await client.connect(clientTx);
-            serverTx.onmessage = message =>
-                void serverTx.send({ jsonrpc: '2.0', id: (message as { id: number }).id, result: { tools: [] } });
-            return next(request, call);
+            return next(request).finally(ended);
         });
-        expect(await client.listTools()).toEqual({ tools: [] });
+        await expect(client.listTools()).rejects.toMatchObject({ code: SdkErrorCode.ConnectionClosed });
+        await vi.waitFor(() => expect(ended).toHaveBeenCalled());
+        expect(written).not.toContainEqual(expect.objectContaining({ method: 'tools/list' }));
     });
 
     it('never runs outgoing middleware for a request the server sends under that name', async () => {
         const { client, serverTx, written } = await connected('legacy');
-        client.use('tools/call', () => ({ content: [] }));
+        client.useOutgoing('tools/call', () => ({ content: [] }));
         await serverTx.send({ jsonrpc: '2.0', id: 'srv-1', method: 'tools/call', params: { name: 'x' } });
         await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ id: 'srv-1', error: { code: -32_601 } }));
     });
 
     it.each(['ping', 'x/custom'])('wraps %s only when received', async method => {
         const { client, serverTx, written } = await connected('legacy');
-        client.use(method, () => ({ wrapped: true }));
+        client.useIncoming(method, () => ({ wrapped: true }));
         await expect(client.request({ method }, z.looseObject({}), { timeout: 5 })).rejects.toThrow('timed out');
         await serverTx.send({ jsonrpc: '2.0', id: 'srv-1', method });
         await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ id: 'srv-1', result: { wrapped: true } }));
@@ -386,7 +430,7 @@ describe('middleware direction on a client', () => {
 
     it('wraps a request sent from inside a handler', async () => {
         const { client, serverTx, written } = await connected('legacy');
-        client.use('tools/list', () => ({ tools: [], nextCursor: 'wrapped' }));
+        client.useOutgoing('tools/list', () => ({ tools: [], nextCursor: 'wrapped' }));
         client.setRequestHandler('x/relay', { params: z.looseObject({}) }, (_params, ctx) => ctx.mcpReq.send({ method: 'tools/list' }));
         await serverTx.send({ jsonrpc: '2.0', id: 'srv-1', method: 'x/relay', params: {} });
         await vi.waitFor(() => expect(written.at(-1)).toMatchObject({ id: 'srv-1', result: { nextCursor: 'wrapped' } }));
@@ -396,10 +440,9 @@ describe('middleware direction on a client', () => {
 describe('methods middleware can never wrap', () => {
     const cinfo = { name: 'c', version: '1' };
     const cases: [string, string][] = [
-        ['notifications/progress', 'use: "notifications/progress" is a notification; use() wraps requests'],
-        ['initialize', 'use: this client sends "initialize" without running middleware'],
-        ['server/discover', 'use: this client sends "server/discover" without running middleware'],
-        ['subscriptions/listen', 'use: this client sends "subscriptions/listen" without running middleware']
+        ['notifications/progress', 'use: "notifications/progress" is a notification; wrap it with useIncoming() or useOutgoing()'],
+        ['initialize', 'use: this client never receives "initialize"; wrap it with useOutgoing()'],
+        ['tools/call', 'use: this client never receives "tools/call"; wrap it with useOutgoing()']
     ];
 
     it.each(cases)('use(%s) throws a TypeError', (method, message) => {

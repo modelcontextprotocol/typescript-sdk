@@ -142,14 +142,14 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'extensions:registration:refused-method-names': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
-            'ctx.setRequestHandler refuses core request and notification names; use() and ctx.use throw a TypeError for a method they could never wrap: a notification, subscriptions/listen, the handshake on a client, or a core request a server is never sent.',
+            'ctx.setRequestHandler refuses core request and notification names; a middleware hook throws a TypeError for a core request that travels the other way, and use() for a core notification.',
         transports: ['inMemory'],
         note: 'local API; the transport plays no part'
     },
     'extensions:middleware:order': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
-            'Middleware on a request runs extension middleware first, in extension order, then middleware the application adds with use(), then the handler.'
+            'Middleware on a request runs extension middleware first, in extension order, then middleware the application adds, then the handler; useIncoming() and the deprecated use() share that order.'
     },
     'extensions:middleware:outgoing:meta': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
@@ -161,8 +161,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     },
     'typescript:extensions:middleware:outgoing:input-required': {
         source: 'sdk',
-        behavior:
-            'Client middleware runs once around all the rounds of a multi-round-trip call; input_required reaches only a caller that allowed it.',
+        behavior: 'useOutgoing runs once per round of a multi-round-trip call; input_required reaches only a caller that allowed it.',
         addedInSpecVersion: '2026-07-28',
         transports: ['entryModern'],
         note: 'input_required exists on 2026-07-28 only'
@@ -181,6 +180,118 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         addedInSpecVersion: '2026-07-28',
         transports: ['entryModern'],
         note: 'cache hints exist on 2026-07-28 only'
+    },
+    'extensions:registration:ids': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'ctx.extensionIds lists every installed extension, including those not set up yet.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'extensions:registration:require-capability': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'connect rejects, naming both, until the core capability an extension requires is enabled.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'extensions:registration:notification-names': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'An extension cannot reuse a core or registered method name, as a request or as a notification.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'extensions:middleware:meta-reaches-tool': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Changes that server middleware makes to _meta reach the tool callback.'
+    },
+    'extensions:middleware:outgoing:custom': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'useOutgoing layers rewrite, answer or retry a custom request in order, and errors pass through.'
+    },
+    'extensions:middleware:outgoing:handshake': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'useOutgoing wraps the initialize or server/discover request that connect sends.'
+    },
+    'extensions:middleware:outgoing:server': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'useOutgoing wraps a request the server sends.',
+        transports: ['inMemory'],
+        note: 'needs a server-to-client request channel'
+    },
+    'extensions:middleware:outgoing:cancel': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Cancelling ends useOutgoing middleware and reaches the handler, also on a retry; a request still held is never sent.',
+        transports: ['inMemory', 'stdio', 'entryModern'],
+        note: 'covers cancelling by notification and by closing the stream'
+    },
+    'extensions:middleware:notifications': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'useIncoming and useOutgoing rewrite or drop notifications in their own direction, in order, without ending the request.'
+    },
+    'typescript:extensions:middleware:outgoing:close': {
+        source: 'sdk',
+        behavior: 'A result still inside useOutgoing middleware reaches the caller when the connection drops, but not after close().',
+        transports: ['inMemory', 'streamableHttp', 'entryModern'],
+        note: 'needs a client transport that reports its own close, which the in-process stdio one does not'
+    },
+    'typescript:extensions:middleware:stray-messages': {
+        source: 'sdk',
+        behavior: 'Middleware decides the outcome when a response is repeated, or a request uses the name of a notification.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'typescript:extensions:middleware:notification-errors': {
+        source: 'sdk',
+        behavior: 'Calling next after an await is an error, and a handler error reaches onerror once.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
+    'typescript:extensions:middleware:message-kind': {
+        source: 'sdk',
+        behavior:
+            'useIncoming middleware skips a notification named like a request and the reverse, and must return a result for a request.',
+        transports: ['inMemory'],
+        note: 'local dispatch; the transport plays no part'
+    },
+    'extensions:middleware:listen': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Middleware can refuse subscriptions/listen and filter its stream, and ends when either side closes it.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['stdio', 'entryModern'],
+        note: 'the body hosts serveStdio or createMcpHandler itself, to publish changes'
+    },
+    'extensions:middleware:events-stream': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Client middleware wraps events/stream and each event on it.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Events exists on 2026-07-28 only'
+    },
+    'typescript:extensions:middleware:events-error': {
+        source: 'sdk',
+        behavior: 'Server middleware that throws for one pushed event skips it and reports the error, and the stream stays open.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Events exists on 2026-07-28 only'
+    },
+    'typescript:extensions:middleware:events-active-error': {
+        source: 'sdk',
+        behavior: 'Server middleware that throws for notifications/events/active reports the error and ends the stream.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Events exists on 2026-07-28 only'
+    },
+    'typescript:extensions:middleware:events-dropped': {
+        source: 'sdk',
+        behavior: 'A push stream keeps its heartbeat while server middleware drops every event.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Events exists on 2026-07-28 only'
+    },
+    'typescript:extensions:middleware:outgoing:retry-loop': {
+        source: 'sdk',
+        behavior: 'Middleware that keeps retrying a refused next() does not stop timers from running.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
     },
     'extensions:setup:async-failure-fails-connect': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',

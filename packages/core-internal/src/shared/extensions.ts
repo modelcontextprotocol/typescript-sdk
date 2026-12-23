@@ -4,6 +4,7 @@
  * `Client` set extensions up with these, so both sides refuse the same things
  * with the same messages.
  */
+import type { Notification } from '../types/index';
 import type { JSONObject } from '../types/spec.types.2026-07-28';
 import type { StandardSchemaV1 } from '../util/standardSchema';
 import { isCoreRequestReceivedBy, isExtensionReusedRequestMethod, isSpecNotificationMethod, isSpecRequestMethod } from '../wire/codec';
@@ -15,6 +16,8 @@ interface ExtensionState {
     readonly owned: ReadonlySet<string>;
     /** The installed extensions, including those whose `setup` has not run yet. */
     readonly extensions: readonly { readonly id: string }[];
+    // The `ctx.requireCapability` checks, run before any message is processed.
+    readonly requirements: Array<() => void>;
     /** Pending while a `setup` is unfinished, and kept when one fails; `connect` waits for it. */
     ready?: Promise<void>;
     /** The extension whose capability entry is being written. */
@@ -28,10 +31,22 @@ export function extensionStateOf(protocol: object): Readonly<ExtensionState> | u
     return states.get(protocol);
 }
 
-/** Settles once every extension `setup` on `protocol` has finished; rejects if one failed. */
+// Settles once every extension `setup` on `protocol` has finished; rejects if one failed or lacks a capability it requires.
 export async function extensionsSettled(protocol: object): Promise<void> {
     const ready = states.get(protocol)?.ready;
     if (ready !== undefined) await ready;
+    assertExtensionRequirements(protocol);
+}
+
+export function assertExtensionRequirements(protocol: object): void {
+    for (const check of states.get(protocol)?.requirements ?? []) check();
+}
+
+// Deferred to `connect`, because the application may enable the capability after construction.
+export function requireCoreCapability(protocol: object, extension: string, capability: string, enabled: () => boolean): void {
+    states.get(protocol)?.requirements.push(() => {
+        if (!enabled()) throw new Error(`Extension "${extension}" requires the "${capability}" capability, which is not enabled`);
+    });
 }
 
 /** Throws when `capabilities.extensions` sets an installed extension's entry from outside that extension. */
@@ -63,46 +78,19 @@ export function writeExtensionCapability(
     }
 }
 
-const CLIENT_OUTGOING_METHODS = [
-    'completion/complete',
-    'logging/setLevel',
-    'prompts/get',
-    'prompts/list',
-    'resources/list',
-    'resources/read',
-    'resources/subscribe',
-    'resources/templates/list',
-    'resources/unsubscribe',
-    'tools/call',
-    'tools/list'
-] as const;
+export type MiddlewareHook = 'use' | 'useIncoming' | 'useOutgoing';
 
-/** The core requests only a client sends, less the handshake and the `subscriptions/listen` stream. */
-export type ClientOutgoingMethod = (typeof CLIENT_OUTGOING_METHODS)[number];
-
-export function isClientOutgoingMethod(method: string): boolean {
-    return (CLIENT_OUTGOING_METHODS as readonly string[]).includes(method);
-}
-
-/**
- * Throws a `TypeError` for a method `use()` and `ctx.use` could never wrap on
- * this side: a core notification, `subscriptions/listen` on a server (the HTTP
- * and stdio entries answer it), or a core request this side neither receives
- * nor sends through middleware.
- */
-export function assertWrappable(side: 'server' | 'client', method: string): void {
-    if (side === 'server' && method === 'subscriptions/listen') {
-        throw new TypeError('use: subscriptions/listen is answered by the HTTP and stdio entries before middleware runs');
+// Throws a `TypeError` for a method `hook` could never wrap on this side.
+export function assertWrappable(side: 'server' | 'client', method: string, hook: MiddlewareHook = 'use'): void {
+    if (hook === 'use' && isSpecNotificationMethod(method)) {
+        throw new TypeError(`use: "${method}" is a notification; wrap it with useIncoming() or useOutgoing()`);
     }
-    if (isSpecNotificationMethod(method)) {
-        throw new TypeError(`use: "${method}" is a notification; use() wraps requests`);
+    if (!isSpecRequestMethod(method)) return;
+    if (hook !== 'useOutgoing' && !isCoreRequestReceivedBy(side, method)) {
+        throw new TypeError(`${hook}: this ${side} never receives "${method}"; wrap it with useOutgoing()`);
     }
-    if (isSpecRequestMethod(method) && !isCoreRequestReceivedBy(side, method)) {
-        if (side === 'client') {
-            if (isClientOutgoingMethod(method)) return;
-            throw new TypeError(`use: this client sends "${method}" without running middleware`);
-        }
-        throw new TypeError(`use: this ${side} never receives "${method}"; use() wraps requests this ${side} receives`);
+    if (hook === 'useOutgoing' && !isCoreRequestReceivedBy(side === 'server' ? 'client' : 'server', method)) {
+        throw new TypeError(`${hook}: this ${side} never sends "${method}"; wrap it with useIncoming()`);
     }
 }
 
@@ -132,7 +120,7 @@ export function installExtensions<E extends { readonly id: string; setup(ctx: C)
     }
     if (ids.size === 0) return;
 
-    const state: ExtensionState = { owned: ids, extensions: [...extensions] };
+    const state: ExtensionState = { owned: ids, extensions: [...extensions], requirements: [] };
     states.set(protocol, state);
     const setUp = (extension: E): void | PromiseLike<void> => {
         writeExtensionCapability(protocol, extension.id, {}, register);
@@ -194,7 +182,7 @@ export function requireExtension(side: 'server' | 'client', installed: ReadonlyS
 
 /**
  * `setRequestHandler` on the extension path. It refuses a core method name
- * of any protocol version, which an extension wraps with `use` instead (except
+ * of any protocol version, which an extension wraps with `useIncoming` instead (except
  * the names SEP-2663 reuses for the Tasks extension), and a method that
  * already has a handler, such as another extension's.
  */
@@ -209,16 +197,36 @@ export function setExtensionRequestHandler<
     schemas: { params: P; result?: R },
     handler: (params: StandardSchemaV1.InferOutput<P>, ctx: ContextT) => InferHandlerResult<R> | Promise<InferHandlerResult<R>>
 ): void {
+    assertMethodUnclaimed(protocol, extension, name, 'request');
+    protocol.setRequestHandler(name, schemas, handler);
+}
+
+export function setExtensionNotificationHandler<ContextT extends BaseContext, P extends StandardSchemaV1>(
+    protocol: Protocol<ContextT>,
+    extension: string,
+    name: string,
+    schemas: { params: P },
+    handler: (params: StandardSchemaV1.InferOutput<P>, notification: Notification) => void | Promise<void>
+): void {
+    assertMethodUnclaimed(protocol, extension, name, 'notification');
+    protocol.setNotificationHandler(name, schemas, handler);
+}
+
+function assertMethodUnclaimed<ContextT extends BaseContext>(
+    protocol: Protocol<ContextT>,
+    extension: string,
+    name: string,
+    kind: 'request' | 'notification'
+): void {
     if (isSpecNotificationMethod(name)) {
         throw new Error(`Extension "${extension}" cannot register "${name}": it is a core notification`);
     }
-    if (isSpecRequestMethod(name) && !isExtensionReusedRequestMethod(name)) {
-        throw new Error(`Extension "${extension}" cannot register "${name}": it is a core method; wrap it with use() instead`);
+    if (isSpecRequestMethod(name) && !(kind === 'request' && isExtensionReusedRequestMethod(name))) {
+        throw new Error(
+            `Extension "${extension}" cannot register "${name}": it is a core method; wrap it with useIncoming() or useOutgoing() instead`
+        );
     }
-    try {
-        protocol.assertCanSetRequestHandler(name);
-    } catch {
+    if (protocol['_requestHandlers'].has(name) || protocol['_notificationHandlers'].has(name)) {
         throw new Error(`Extension "${extension}" cannot register "${name}": another handler already serves it`);
     }
-    protocol.setRequestHandler(name, schemas, handler);
 }

@@ -24,6 +24,7 @@ export * from './shared/stdio';
 export * from './shared/toolNameValidation';
 export * from './shared/transport';
 export * from './shared/uriTemplate';
+export * from './shared/wireMiddleware';
 export * from './types/index';
 export * from './util/inMemory';
 // Wire-codec internals: the version→codec resolver the sibling packages need

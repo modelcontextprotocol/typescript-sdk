@@ -11,13 +11,22 @@
  * after a modern resolution; while the probe window is open, inbound messages
  * that are not the probe response are dropped with zero bytes written back.
  */
-import type { ClientCapabilities, DiscoverResult, Implementation, JSONRPCRequest, Transport } from '@modelcontextprotocol/core-internal';
+import type {
+    ClientCapabilities,
+    DiscoverResult,
+    Implementation,
+    JSONRPCRequest,
+    JSONRPCResponse,
+    Transport,
+    WireMiddleware
+} from '@modelcontextprotocol/core-internal';
 import {
     codecForVersion,
     isJSONRPCErrorResponse,
     isJSONRPCResultResponse,
     isModernProtocolVersion,
     legacyProtocolVersions,
+    MODERN_WIRE_REVISION,
     modernProtocolVersions,
     SdkError,
     SdkErrorCode,
@@ -176,6 +185,10 @@ type RawProbeReply =
     | { kind: 'closed' }
     | { kind: 'timeout' };
 
+function replyFor(response: JSONRPCResponse): RawProbeReply {
+    return 'result' in response ? { kind: 'response', result: response.result } : { kind: 'response', error: response.error };
+}
+
 /**
  * Temporary ownership of a raw transport for the negotiation exchange, before
  * the Protocol machinery attaches. `open()` installs the window's handlers and
@@ -201,14 +214,17 @@ class ProbeWindow {
     private readonly _savedOnClose: Transport['onclose'];
     private _closeDelivered = false;
 
-    private constructor(private readonly _transport: Transport) {
+    private constructor(
+        private readonly _transport: Transport,
+        private readonly _middleware?: WireMiddleware
+    ) {
         this._savedOnMessage = _transport.onmessage;
         this._savedOnError = _transport.onerror;
         this._savedOnClose = _transport.onclose;
     }
 
-    static async open(transport: Transport): Promise<ProbeWindow> {
-        const window = new ProbeWindow(transport);
+    static async open(transport: Transport, middleware?: WireMiddleware, disposable = false): Promise<ProbeWindow> {
+        const window = new ProbeWindow(transport, middleware);
         transport.onmessage = message => {
             const pending = window._pending;
             if (
@@ -216,12 +232,7 @@ class ProbeWindow {
                 (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) &&
                 message.id === pending.id
             ) {
-                window._pending = undefined;
-                if (isJSONRPCResultResponse(message)) {
-                    pending.resolve({ kind: 'response', result: message.result });
-                } else {
-                    pending.resolve({ kind: 'response', error: message.error });
-                }
+                if (!middleware?.claim(message)) pending.resolve(replyFor(message));
                 return;
             }
             // Probe-window guard: drop everything else with zero bytes written back (see module doc).
@@ -233,7 +244,8 @@ class ProbeWindow {
         };
         transport.onclose = () => {
             const pending = window._pending;
-            if (pending !== undefined) {
+            // A disposable probe may exit once it has answered, so a reply that middleware still holds decides it.
+            if (pending !== undefined && !(disposable && middleware?.isHolding(pending.id))) {
                 window._pending = undefined;
                 pending.resolve({ kind: 'closed' });
             }
@@ -257,12 +269,16 @@ class ProbeWindow {
      * never collide with Protocol's numeric ids (e.g. on a shared stdio pipe).
      */
     async exchange(buildRequest: (id: string) => JSONRPCRequest, timeoutMs: number): Promise<RawProbeReply> {
-        const id = `server-discover-probe-${++this._probeCounter}`;
-        return new Promise<RawProbeReply>(resolve => {
-            let settled = false;
+        if (this._closeDelivered && this._probeCounter > 0) return { kind: 'closed' };
+        // An overlapping connect may have a probe inside the same middleware.
+        let id: string;
+        do id = `server-discover-probe-${++this._probeCounter}`;
+        while (this._middleware?.isRunning(id));
+        return new Promise<RawProbeReply>((resolve, reject) => {
+            const settled = new AbortController();
             const settle = (reply: RawProbeReply) => {
-                if (settled) return;
-                settled = true;
+                if (settled.signal.aborted) return;
+                settled.abort();
                 clearTimeout(timer);
                 if (this._pending?.id === id) {
                     this._pending = undefined;
@@ -271,7 +287,24 @@ class ProbeWindow {
             };
             const timer = setTimeout(() => settle({ kind: 'timeout' }), timeoutMs);
             this._pending = { id, resolve: settle };
-            this._transport.send(buildRequest(id)).catch((error: unknown) => settle({ kind: 'send-error', error }));
+            const request = buildRequest(id);
+            const onSendError = (error: unknown) => settle({ kind: 'send-error', error });
+            if (!this._middleware?.has('outgoing', request.method)) return void this._transport.send(request).catch(onSendError);
+
+            let sendError: unknown;
+            const send: Transport['send'] = message =>
+                this._transport.send(message).catch((error: unknown) => {
+                    sendError = error;
+                    throw error;
+                });
+            const codec = codecForVersion(MODERN_WIRE_REVISION);
+            this._middleware
+                .send({ send }, request, undefined, { signal: settled.signal, codec, onresponse: response => settle(replyFor(response)) })
+                .catch((error: unknown) => {
+                    // What middleware throws says nothing about the server's era, so it fails the connect as is.
+                    if (error !== sendError) reject(error);
+                    onSendError(error);
+                });
         });
     }
 
@@ -438,6 +471,7 @@ export interface NegotiationDeps {
     transport: Transport;
     clientInfo: Implementation;
     capabilities: ClientCapabilities;
+    middleware?: WireMiddleware;
     environment: ProbeEnvironment;
     /** The transport class, for the transport-aware timeout and closed verdicts (see {@linkcode ProbeTransportKind}). */
     transportKind: ProbeTransportKind;
@@ -471,7 +505,7 @@ export async function negotiateEra(
     const clientModernVersions = negotiation.kind === 'pin' ? [negotiation.version] : negotiation.modernVersions;
     const fallbackAvailable = negotiation.kind === 'auto' && negotiation.fallbackAvailable;
 
-    const window = await ProbeWindow.open(deps.transport);
+    const window = await ProbeWindow.open(deps.transport, deps.middleware, deps.disposableProbe);
 
     const probe = async (): Promise<NegotiationResult> => {
         let requestedVersion = clientModernVersions[0]!;

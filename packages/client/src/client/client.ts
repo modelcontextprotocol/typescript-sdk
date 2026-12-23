@@ -6,7 +6,6 @@ import type {
     ClientCapabilities,
     ClientContext,
     ClientNotification,
-    ClientOutgoingMethod,
     ClientRequest,
     CompleteRequest,
     CompleteResult,
@@ -34,16 +33,15 @@ import type {
     ListToolsResult,
     LoggingLevel,
     MessageExtraInfo,
+    MiddlewareHook,
     MirroredRequestOptions,
     NonCompleteResultFlow,
     NotificationMethod,
-    OutgoingRequestMiddleware,
     ProtocolEra,
     ProtocolOptions,
     ReadResourceRequest,
     ReadResourceResult,
     RequestMethod,
-    RequestMiddleware,
     RequestOptions,
     ResolvedInputRequiredDriverConfig,
     Result,
@@ -59,6 +57,7 @@ import type {
 } from '@modelcontextprotocol/core-internal';
 import {
     assertExtensionCapabilitiesUnowned,
+    assertExtensionRequirements,
     assertWrappable,
     buildMcpParamHeaders,
     codecForVersion,
@@ -67,7 +66,6 @@ import {
     extensionStateOf,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
-    isClientOutgoingMethod,
     isInputRequiredResult,
     isJSONRPCErrorResponse,
     isJSONRPCRequest,
@@ -359,7 +357,7 @@ export type ClientOptions = ProtocolOptions & {
      * another's `name`/`version` shares its `'public'` slot; the
      * per-principal isolation via `cachePartition` holds regardless.
      *
-     * A method that has had `use` middleware is cached in the client's own
+     * A method that has had `useOutgoing` middleware is cached in the client's own
      * memory instead of this store.
      */
     responseCacheStore?: ResponseCacheStore;
@@ -1250,6 +1248,7 @@ export class Client extends Protocol<ClientContext> {
             }
             if (closed) throw callerCloseAbortError();
         }
+        assertExtensionRequirements(this);
 
         let result: Awaited<ReturnType<typeof negotiateEra>>;
         try {
@@ -1257,6 +1256,7 @@ export class Client extends Protocol<ClientContext> {
             const baseDeps = {
                 clientInfo: this._clientInfo,
                 capabilities: this._capabilities,
+                middleware: this['_wireMiddleware'],
                 environment: detectProbeEnvironment(),
                 defaultTimeoutMs: options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC
             };
@@ -1625,43 +1625,14 @@ export class Client extends Protocol<ClientContext> {
         }
     }
 
-    /**
-     * Installs middleware around a core request only a client sends, such as
-     * `tools/call`. `await next(request, call)` sends it and yields the result;
-     * what the middleware returns goes to the caller. `call`
-     * holds the request options. A response-cache hit sends nothing and runs
-     * no middleware. `initialize`, `server/discover` and `subscriptions/listen`
-     * throw a `TypeError`.
-     *
-     * Experimental: may change in a minor release while the extensions SEPs settle.
-     *
-     * @returns A function that removes the middleware.
-     * @experimental
-     */
-    override use<M extends ClientOutgoingMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
-        method: M,
-        middleware: F
-    ): () => void;
-    /**
-     * Installs middleware around the handler for a request this client
-     * receives, including `ping` and custom methods. See `Protocol.use`.
-     *
-     * @returns A function that removes the middleware.
-     * @experimental
-     */
-    override use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): () => void;
-    override use(method: string, middleware: unknown): () => void {
-        const remove = super.use(method, middleware as RequestMiddleware<ClientContext>);
+    protected override _useOutgoing(method: string, middleware: unknown, owner: 'extension' | 'app'): () => void {
+        const remove = super._useOutgoing(method, middleware, owner);
         this._cache.keepLocal(method);
         return remove;
     }
 
-    protected override _middlewareDirection(method: string): 'incoming' | 'outgoing' {
-        return isClientOutgoingMethod(method) ? 'outgoing' : 'incoming';
-    }
-
-    protected override assertMiddlewareMethod(method: string): void {
-        assertWrappable('client', method);
+    protected override assertMiddlewareMethod(method: string, hook?: MiddlewareHook): void {
+        assertWrappable('client', method, hook);
     }
 
     protected assertRequestHandlerCapability(method: string): void {
@@ -2324,12 +2295,15 @@ export class Client extends Protocol<ClientContext> {
             settle({ cause: 'remote', error: error instanceof Error ? error : new Error(String(error)) });
         };
         try {
-            this.transport
-                .send(jsonrpcRequest, {
+            this._sendThroughMiddleware(
+                this.transport,
+                jsonrpcRequest,
+                {
                     requestSignal: requestAbort.signal,
                     onRequestStreamEnd: () => settle({ cause: 'remote', error: new Error('subscriptions/listen: stream ended') })
-                })
-                .catch(routeSendFailure);
+                },
+                requestAbort.signal
+            ).catch(routeSendFailure);
         } catch (error) {
             // A synchronous throw from send() (before it returns a promise).
             routeSendFailure(error);
@@ -2374,13 +2348,16 @@ export class Client extends Protocol<ClientContext> {
         const onSendFailure = (error: unknown): void =>
             end({ cause: 'remote', error: error instanceof Error ? error : new Error(String(error)) });
         try {
-            transport
-                .send(message, {
+            this._sendThroughMiddleware(
+                transport,
+                message,
+                {
                     requestSignal: requestAbort.signal,
                     onRequestStreamEnd: () => end({ cause: 'remote' }),
                     headers: options?.headers
-                })
-                .catch(onSendFailure);
+                },
+                requestAbort.signal
+            ).catch(onSendFailure);
         } catch (error) {
             onSendFailure(error);
         }
@@ -2411,10 +2388,10 @@ export class Client extends Protocol<ClientContext> {
     }
 
     // Ends every live `openStream` request as `remote`: the connection it was sent on is gone.
-    private _endStreams(): void {
+    private _endStreams(skip?: (id: string) => boolean): void {
         // A snapshot, so a stream that an `onEnd` reopens is not ended (and reopened again) by this same loop.
-        const live = [...this._streamState.values()];
-        for (const stream of live) {
+        const live = [...this._streamState].filter(([id]) => !skip?.(id));
+        for (const [, stream] of live) {
             try {
                 stream.end({ cause: 'remote' });
             } catch (error) {
@@ -2584,12 +2561,11 @@ export class Client extends Protocol<ClientContext> {
         try {
             if (this._listenState.size > 0) {
                 const reason = new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
-                for (const entry of this._listenState.values()) {
-                    entry.settle({ cause: 'remote', error: reason });
+                for (const [id, entry] of this._listenState) {
+                    if (!this['_wireMiddleware'].isHolding(id)) entry.settle({ cause: 'remote', error: reason });
                 }
-                this._listenState.clear();
             }
-            this._endStreams();
+            this._endStreams(id => this['_wireMiddleware'].isHolding(id));
             this._runCloseListeners();
         } finally {
             // Base teardown runs even if a callback above throws, so pending requests and timers are always settled.
@@ -2703,7 +2679,11 @@ export class Client extends Protocol<ClientContext> {
             const paramHeaders = (sent?: Record<string, unknown>) =>
                 buildMcpParamHeaders(declarations, sent?.arguments as typeof params.arguments);
             const headers = { ...options?.headers, ...paramHeaders(params) };
-            return { ...options, ...(Object.keys(headers).length > 0 && { headers }), [PARAM_HEADERS]: paramHeaders };
+            return {
+                ...options,
+                ...(Object.keys(headers).length > 0 && { headers }),
+                [PARAM_HEADERS]: sent => ({ ...options?.headers, ...paramHeaders(sent) })
+            };
         };
 
         // SEP-2106: resolve the output validator BEFORE the request so a tool whose outputSchema

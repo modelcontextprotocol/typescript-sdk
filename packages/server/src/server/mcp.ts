@@ -9,6 +9,7 @@ import type {
     Icon,
     Implementation,
     InputRequiredResult,
+    JSONRPCRequest,
     ListPromptsResult,
     ListResourcesResult,
     ListToolsResult,
@@ -43,6 +44,7 @@ import {
     ResourceNotFoundError,
     scanXMcpHeaderDeclarations,
     setInstanceLogger,
+    setMiddlewareExit,
     standardSchemaToJsonSchema,
     TOOL_RESULT_FOREIGN_FAMILY_KEYS,
     UriTemplate,
@@ -55,7 +57,7 @@ import { getCompleter, isCompletable } from './completable';
 import type { ServerExtension } from './extension';
 import { installServerExtensions } from './extension';
 import type { ScopeChallengeHandler } from './scopeChallenge';
-import { supportsScopeChallengeResolver } from './scopeChallenge';
+import { scopeChallengeAfterMiddleware, supportsScopeChallengeResolver } from './scopeChallenge';
 import type { ServerOptions } from './server';
 import { Server } from './server';
 
@@ -227,18 +229,35 @@ export class McpServer {
         await this.server.close();
     }
 
+    private readonly _scopeChallengesRun = new WeakMap<JSONRPCRequest, ScopeChallengeHandler | undefined>();
+
     /** @internal */
     resolveScopeChallenge: ScopeChallengeHandler = context => {
-        switch (context.request.method) {
+        // Set here, so only where the transport or entry resolves scope challenges.
+        setMiddlewareExit(
+            this.server,
+            scopeChallengeAfterMiddleware(
+                request => this.findScopeTarget(request),
+                this._scopeChallengesRun,
+                error => this.server.onerror?.(error)
+            )
+        );
+        const target = this.findScopeTarget(context.request);
+        this._scopeChallengesRun.set(context.request, target?.scopeChallenge);
+        return target?.scopeChallenge?.(context);
+    };
+
+    private findScopeTarget(request: JSONRPCRequest): { scopeChallenge?: ScopeChallengeHandler } | undefined {
+        switch (request.method) {
             case 'tools/call': {
-                const toolName = (context.request.params as { name?: unknown } | undefined)?.name;
+                const toolName = (request.params as { name?: unknown } | undefined)?.name;
                 if (typeof toolName !== 'string') return;
                 const tool = this._registeredTools[toolName];
                 if (tool === undefined || !tool.enabled) return;
-                return tool.scopeChallenge?.(context);
+                return tool;
             }
             case 'resources/read': {
-                const resourceUri = (context.request.params as { uri?: unknown } | undefined)?.uri;
+                const resourceUri = (request.params as { uri?: unknown } | undefined)?.uri;
                 if (typeof resourceUri !== 'string') return;
 
                 let uri: URL;
@@ -250,29 +269,29 @@ export class McpServer {
 
                 const resource = this.findStaticResource(uri);
                 if (resource !== undefined) {
-                    return resource.enabled ? resource.scopeChallenge?.(context) : undefined;
+                    return resource.enabled ? resource : undefined;
                 }
 
                 for (const template of Object.values(this._registeredResourceTemplates)) {
                     const variables = template.resourceTemplate.uriTemplate.match(uri.toString());
                     if (variables) {
-                        return template.enabled ? template.scopeChallenge?.(context) : undefined;
+                        return template.enabled ? template : undefined;
                     }
                 }
                 return;
             }
             case 'prompts/get': {
-                const promptName = (context.request.params as { name?: unknown } | undefined)?.name;
+                const promptName = (request.params as { name?: unknown } | undefined)?.name;
                 if (typeof promptName !== 'string') return;
                 const prompt = this._registeredPrompts[promptName];
                 if (prompt === undefined || !prompt.enabled) return;
-                return prompt.scopeChallenge?.(context);
+                return prompt;
             }
             default: {
                 return;
             }
         }
-    };
+    }
 
     private _toolHandlersInitialized = false;
 
@@ -1324,7 +1343,7 @@ export class McpServer {
      */
     sendResourceListChanged() {
         if (this.isConnected()) {
-            this.server.sendResourceListChanged();
+            Promise.resolve(this.server.sendResourceListChanged()).catch(error => this.server.onerror?.(error));
         }
     }
 
@@ -1333,7 +1352,7 @@ export class McpServer {
      */
     sendToolListChanged() {
         if (this.isConnected()) {
-            this.server.sendToolListChanged();
+            Promise.resolve(this.server.sendToolListChanged()).catch(error => this.server.onerror?.(error));
         }
     }
 
@@ -1342,7 +1361,7 @@ export class McpServer {
      */
     sendPromptListChanged() {
         if (this.isConnected()) {
-            this.server.sendPromptListChanged();
+            Promise.resolve(this.server.sendPromptListChanged()).catch(error => this.server.onerror?.(error));
         }
     }
 }
