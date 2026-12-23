@@ -677,6 +677,16 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             'One bad outputSchema in a tools/list response (a schema the validator engine refuses to compile — e.g. an unresolvable external $ref) does not poison the listing: tools/list resolves with every tool present, callTool on the bad tool throws InvalidParams, and callTool on the other tools succeeds.'
     },
+    'client:jsonschema:shared-id': {
+        source: 'sdk',
+        behavior:
+            'Two tools whose outputSchemas differ but carry the same $id each have structuredContent validated against their own schema.'
+    },
+    'server:jsonschema:shared-id': {
+        source: 'sdk',
+        behavior:
+            'Two McpServer tools whose fromJsonSchema inputSchemas differ but carry the same $id each have their arguments validated against their own schema.'
+    },
     'client:jsonschema:non-object-output': {
         transports: ['entryModern'],
         addedInSpecVersion: '2026-07-28',

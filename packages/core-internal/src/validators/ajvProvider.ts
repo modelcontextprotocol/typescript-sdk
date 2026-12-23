@@ -21,7 +21,6 @@ interface AjvLike {
 
 interface AjvValidateFunction {
     (input: unknown): boolean;
-    /** The schema this function was compiled from. */
     schema?: unknown;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     errors?: any;
@@ -45,7 +44,7 @@ function isSameSchema(a: unknown, b: unknown): boolean {
     return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Compiles in `engine` itself, replacing any schema it holds under the same `$id`: Ajv refuses a second one. */
+// Ajv refuses a second schema under the same $id, so the one it holds is replaced.
 function compileInPlace(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
     if (schema.$id !== undefined) {
         engine.removeSchema?.(schema);
@@ -153,7 +152,6 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
         return registered.schema === undefined || isSameSchema(registered.schema, schema) ? registered : this._compileAlone(schema, engine);
     }
 
-    /** Compiles a schema without registering it in the shared engine, unless it needs that engine. */
     private _compileAlone(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
         if (this._userAjv) {
             return compileInPlace(schema, engine);
