@@ -367,6 +367,8 @@ const CHANGE_NOTIFICATION_METHODS: ReadonlySet<string> = new Set([
 export class StdioListenRouter {
     /** Active subscriptions, keyed by the listen request's JSON-RPC id verbatim. */
     private readonly _subs = new Map<RequestId, SubscriptionFilter>();
+    // Lets `cancel` end the request of a subscription an instance serves, whatever the instance does with the notification.
+    private readonly _requests = new WeakMap<SubscriptionFilter, AbortController | undefined>();
     /**
      * The serving instance's declared capabilities. Filled in by the entry
      * once the modern instance is constructed (the router is created before
@@ -445,12 +447,13 @@ export class StdioListenRouter {
             signal.throwIfAborted();
             const reply = this.serve({ ...request, jsonrpc: '2.0', id });
             if ('error' in reply) throw new ProtocolError(reply.error.code, reply.error.message);
-            const filter = this._subs.get(id);
+            const filter = this._subs.get(id)!;
+            this._requests.set(filter, server['_requestHandlerAbortControllers'].get(id));
             try {
                 await whileOpen(notify(reply), signal);
                 return { _meta: { [SUBSCRIPTION_ID_META_KEY]: id } };
             } finally {
-                if (this._subs.get(id) === filter) this.cancel(id);
+                if (this._subs.get(id) === filter) this._subs.delete(id);
             }
         });
     }
@@ -461,7 +464,10 @@ export class StdioListenRouter {
      * is delivered for that subscription id (the post-cancel hardening).
      */
     cancel(id: RequestId): boolean {
-        return this._subs.delete(id);
+        const filter = this._subs.get(id);
+        const removed = this._subs.delete(id);
+        if (filter !== undefined) this._requests.get(filter)?.abort();
+        return removed;
     }
 
     /**

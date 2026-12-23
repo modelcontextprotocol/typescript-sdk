@@ -270,7 +270,10 @@ class ProbeWindow {
      */
     async exchange(buildRequest: (id: string) => JSONRPCRequest, timeoutMs: number): Promise<RawProbeReply> {
         if (this._closeDelivered && this._probeCounter > 0) return { kind: 'closed' };
-        const id = `server-discover-probe-${++this._probeCounter}`;
+        // An overlapping connect may have a probe inside the same middleware.
+        let id: string;
+        do id = `server-discover-probe-${++this._probeCounter}`;
+        while (this._middleware?.isRunning(id));
         return new Promise<RawProbeReply>((resolve, reject) => {
             const settled = new AbortController();
             const settle = (reply: RawProbeReply) => {

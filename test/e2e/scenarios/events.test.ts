@@ -615,6 +615,42 @@ verifies('typescript:extensions:middleware:events-error', async ({ transport }: 
     await subscription.cancel();
 });
 
+verifies('typescript:extensions:middleware:events-active-error', async ({ transport }: TestArgs) => {
+    const errors: string[] = [];
+    const { events } = noteEvents({ onerror: error => errors.push(error.message) });
+    const { client, clientEvents } = eventsClient();
+    const makeServer = () => {
+        const server = serving(events)();
+        server.server.useOutgoing('notifications/events/active', () => Promise.reject(new Error('middleware failed')));
+        return server;
+    };
+    await using _ = await wire(transport, makeServer, client, EVENTS_WIRE);
+
+    await expect(clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push' })).rejects.toThrow('ended before its first valid');
+    expect(errors).toEqual(['middleware failed']);
+});
+
+verifies('typescript:extensions:middleware:events-dropped', async ({ transport }: TestArgs) => {
+    const { events, note } = noteEvents({ heartbeatMs: 150 });
+    const { client, clientEvents } = eventsClient();
+    const heartbeat = vi.fn();
+    client.useIncoming('notifications/events/heartbeat', (message, _ctx, next) => next(message).finally(heartbeat));
+    const makeServer = () => {
+        const server = serving(events)();
+        server.server.useOutgoing('notifications/events/event', () => {});
+        return server;
+    };
+    await using _ = await wire(transport, makeServer, client, EVENTS_WIRE);
+
+    const subscription = await clientEvents.subscribe<Note>({ name: NOTE, delivery: 'push' });
+    const emitUntilHeartbeat = async () => {
+        await note.emit({ data: { text: 'dropped' } });
+        expect(heartbeat).toHaveBeenCalled();
+    };
+    await vi.waitFor(emitUntilHeartbeat, { interval: 20 });
+    await subscription.cancel();
+});
+
 verifies('events:push:heartbeat-grant', async ({ transport }: TestArgs) => {
     const GRANT = 150;
     const events = new EventsExtension({ heartbeatMs: GRANT, checkIntervalMs: 50 });

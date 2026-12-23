@@ -1,6 +1,6 @@
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { Client, InMemoryResponseCacheStore, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import * as z from 'zod/v4';
 
 it('refetches a public result that middleware rewrote once the token changes', async () => {
@@ -85,12 +85,14 @@ it('validates output against the earlier list until a wrapped one replaces it', 
     expect(await client.callTool({ name: 'count' })).toEqual({ content: [] });
 });
 
-it('does not cache a result that middleware held across a reconnect', async () => {
+// A read and a list whose results middleware is holding. Both servers share a name, so they share cache keys.
+async function holding() {
+    const info = { name: 't', version: '0' };
     const uri = 'note://mine';
-    const client = new Client({ name: 't', version: '0' }, { defaultCacheTtlMs: 60_000, cachePartition: 'alice' });
+    const client = new Client(info, { defaultCacheTtlMs: 60_000, cachePartition: 'alice' });
     const connect = (name: string) => {
         const handler = createMcpHandler(() => {
-            const server = new McpServer({ name, version: '0' });
+            const server = new McpServer(info);
             server.registerResource(name, uri, {}, () => ({ contents: [{ uri, text: name }] }));
             return server;
         });
@@ -104,15 +106,38 @@ it('does not cache a result that middleware held across a reconnect', async () =
     const hold = () => held.length < 2 && new Promise<void>(resolve => held.push(resolve));
     client.useOutgoing('resources/read', (request, _ctx, next) => next(request).finally(hold));
     client.useOutgoing('resources/list', (request, _ctx, next) => next(request).finally(hold));
-    const fetchBoth = () => Promise.all([client.readResource({ uri }), client.listResources()]);
+    const fetchBoth = () =>
+        Promise.all([client.readResource({ uri }), client.listResources()].map(call => call.catch((error: Error) => error.message)));
     onTestFinished(() => client.close());
 
     await connect('old');
-    const pending = expect(fetchBoth()).rejects.toThrow('Connection closed');
+    const pending = fetchBoth();
     await expect.poll(() => held.length).toBe(2);
+    const release = () => {
+        for (const resolve of held) resolve();
+        return pending;
+    };
+    return { client, connect, fetchBoth, release };
+}
+
+const resultsFrom = (name: string) => [{ contents: [{ text: name }] }, { resources: [{ name }] }];
+
+it('rejects, and never caches, a result that middleware held across close and reconnect', async () => {
+    const set = vi.spyOn(InMemoryResponseCacheStore.prototype, 'set');
+    onTestFinished(() => set.mockRestore());
+    const { client, connect, fetchBoth, release } = await holding();
     await client.close();
     await connect('new');
-    for (const release of held) release();
-    await pending;
-    expect(await fetchBoth()).toMatchObject([{ contents: [{ text: 'new' }] }, { resources: [{ name: 'new' }] }]);
+    expect(await release()).toEqual(['Connection closed', 'Connection closed']);
+    expect(await fetchBoth()).toMatchObject(resultsFrom('new'));
+    // The new connection's two results are the only writes.
+    expect(set).toHaveBeenCalledTimes(2);
+});
+
+it('does not serve the next connection a result delivered after its own dropped', async () => {
+    const { client, connect, fetchBoth, release } = await holding();
+    await client.transport?.close();
+    expect(await release()).toMatchObject(resultsFrom('old'));
+    await connect('new');
+    expect(await fetchBoth()).toMatchObject(resultsFrom('new'));
 });

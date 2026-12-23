@@ -222,7 +222,9 @@ function assertMethodUnclaimed<ContextT extends BaseContext>(
         throw new Error(`Extension "${extension}" cannot register "${name}": it is a core notification`);
     }
     if (isSpecRequestMethod(name) && !(kind === 'request' && isExtensionReusedRequestMethod(name))) {
-        throw new Error(`Extension "${extension}" cannot register "${name}": it is a core method; wrap it with useIncoming() instead`);
+        throw new Error(
+            `Extension "${extension}" cannot register "${name}": it is a core method; wrap it with useIncoming() or useOutgoing() instead`
+        );
     }
     if (protocol['_requestHandlers'].has(name) || protocol['_notificationHandlers'].has(name)) {
         throw new Error(`Extension "${extension}" cannot register "${name}": another handler already serves it`);

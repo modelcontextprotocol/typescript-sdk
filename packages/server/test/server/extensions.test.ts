@@ -146,7 +146,7 @@ describe('McpServerOptions.extensions', () => {
         });
         for (const name of ['tools/list', 'logging/setLevel', 'resources/subscribe', 'tasks/list']) {
             expect(() => new McpServer(info, { extensions: [claims(name)] })).toThrow(
-                `Extension "com.example/core" cannot register "${name}": it is a core method; wrap it with useIncoming() instead`
+                `Extension "com.example/core" cannot register "${name}": it is a core method; wrap it with useIncoming() or useOutgoing() instead`
             );
         }
     });

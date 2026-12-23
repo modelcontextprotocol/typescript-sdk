@@ -978,11 +978,47 @@ export abstract class Protocol<ContextT extends BaseContext> {
         this.onerror?.(error);
     }
 
+    private _dropsNotification(notification: JSONRPCNotification, extra?: MessageExtraInfo): boolean {
+        const codec = this._negotiatedWireCodec();
+
+        // Drop consult (only when the transport did not classify; edge-
+        // classified traffic never reaches the hook): a role class may decline
+        // unclassified inbound traffic the negotiated era has no answer for.
+        if (extra?.classification === undefined && this._shouldDropInbound(notification) === 'drop') {
+            return true;
+        }
+
+        // Edge→instance handoff check: a classification that disagrees with
+        // the instance era means the entry routed another era's traffic onto
+        // this instance. That is a routing error — drop the notification and
+        // surface it out of band; never serve it on a guessed era.
+        if (extra?.classification !== undefined) {
+            const classified = classifiedWireEra(extra.classification);
+            if (classified !== codec.era) {
+                this._onerror(
+                    new Error(
+                        `Era mismatch on inbound notification '${notification.method}': classified as ${classified} but this instance serves ${codec.era}`
+                    )
+                );
+                return true;
+            }
+        }
+
+        // Era gate — deletions are physical: a spec notification that is not
+        // in this era's registry is dropped even when a handler is
+        // registered (notifications get no error response; silent drop is
+        // the protocol-correct outcome, matching today's unknown-method
+        // posture). Methods outside the spec universe are consumer-owned
+        // extension notifications and stay era-blind.
+        return isSpecNotificationMethod(notification.method) && !codec.hasNotificationMethod(notification.method);
+    }
+
     private _onnotificationThroughMiddleware(notification: JSONRPCNotification, extra?: MessageExtraInfo): void {
         const { method } = notification;
         const namesRequest =
             this._requestHandlers.has(method) && !this._notificationHandlers.has(method) && !this.fallbackNotificationHandler;
         if (namesRequest || !this._wireMiddleware.has('incoming', method)) return this._onnotification(notification, extra);
+        if (this._dropsNotification(notification, extra)) return;
         // `_onnotification` reports what the handler throws.
         let reported: unknown;
         this._wireMiddleware
@@ -1020,38 +1056,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         // edge classification is validated against the instance era below.
         const codec = this._negotiatedWireCodec();
 
-        // Drop consult (only when the transport did not classify; edge-
-        // classified traffic never reaches the hook): a role class may decline
-        // unclassified inbound traffic the negotiated era has no answer for.
-        if (extra?.classification === undefined && this._shouldDropInbound(rawNotification) === 'drop') {
-            return;
-        }
-
-        // Edge→instance handoff check: a classification that disagrees with
-        // the instance era means the entry routed another era's traffic onto
-        // this instance. That is a routing error — drop the notification and
-        // surface it out of band; never serve it on a guessed era.
-        if (extra?.classification !== undefined) {
-            const classified = classifiedWireEra(extra.classification);
-            if (classified !== codec.era) {
-                this._onerror(
-                    new Error(
-                        `Era mismatch on inbound notification '${notification.method}': classified as ${classified} but this instance serves ${codec.era}`
-                    )
-                );
-                return;
-            }
-        }
-
-        // Era gate — deletions are physical: a spec notification that is not
-        // in this era's registry is dropped even when a handler is
-        // registered (notifications get no error response; silent drop is
-        // the protocol-correct outcome, matching today's unknown-method
-        // posture). Methods outside the spec universe are consumer-owned
-        // extension notifications and stay era-blind.
-        if (isSpecNotificationMethod(notification.method) && !codec.hasNotificationMethod(notification.method)) {
-            return;
-        }
+        if (this._dropsNotification(rawNotification, extra)) return;
 
         const handler = this._notificationHandlers.get(notification.method);
         const fallback = this.fallbackNotificationHandler;

@@ -266,6 +266,20 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['entryModern'],
         note: 'Events exists on 2026-07-28 only'
     },
+    'typescript:extensions:middleware:events-active-error': {
+        source: 'sdk',
+        behavior: 'Server middleware that throws for notifications/events/active reports the error and ends the stream.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Events exists on 2026-07-28 only'
+    },
+    'typescript:extensions:middleware:events-dropped': {
+        source: 'sdk',
+        behavior: 'A push stream keeps its heartbeat while server middleware drops every event.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Events exists on 2026-07-28 only'
+    },
     'typescript:extensions:middleware:outgoing:retry-loop': {
         source: 'sdk',
         behavior: 'Middleware that keeps retrying a refused next() does not stop timers from running.',

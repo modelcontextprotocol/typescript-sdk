@@ -126,7 +126,7 @@ describe('ClientOptions.extensions', () => {
         });
         for (const name of ['tools/call', 'elicitation/create', 'sampling/createMessage', 'roots/list']) {
             expect(() => new Client({ name: 'c', version: '1' }, { extensions: [claims('com.example/a', name)] })).toThrow(
-                `Extension "com.example/a" cannot register "${name}": it is a core method; wrap it with useIncoming() instead`
+                `Extension "com.example/a" cannot register "${name}": it is a core method; wrap it with useIncoming() or useOutgoing() instead`
             );
         }
         expect(
@@ -330,6 +330,16 @@ describe.each(['modern', 'legacy'] as const)('middleware on requests the client 
         const { client } = await connected(era);
         client.useOutgoing('tools/call', () => ({ content: [] }));
         await expect(client.callTool({ name: 'x' }, { signal: AbortSignal.abort('stop') })).rejects.toThrow('stop');
+    });
+
+    it("gives a local answer the cache fields its era requires, for the caller's own schema too", async () => {
+        const { client } = await connected(era);
+        const list = () => client.request({ method: 'tools/list' }, z.looseObject({}));
+        const fromPeer = await list();
+        client.useOutgoing('tools/list', () => ({ tools: [] }));
+        const local = await list();
+        expect(local).toEqual(era === 'modern' ? { tools: [], ttlMs: 0, cacheScope: 'private' } : { tools: [] });
+        expect(new Set(Object.keys(local))).toEqual(new Set(Object.keys(fromPeer)));
     });
 
     it('refuses a result of the wrong type, at compile time too', async () => {

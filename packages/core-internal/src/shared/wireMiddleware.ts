@@ -191,22 +191,26 @@ export class WireMiddleware {
             const middleware = stack[index];
             if (middleware === undefined) return deliver(message);
             const withParams = paramsReplacer(message);
-            const forwarded: Promise<Result>[] = [];
+            let forwarded: Promise<Result> | undefined;
             let late = false;
             // Yields an empty result, so middleware shared with requests can read it.
             const next = (changed: AnyMessage): Promise<Result> => {
+                if (forwarded !== undefined) {
+                    this._onerror(new Error(`Middleware called next() again for "${message.method}"; a notification is forwarded once`));
+                    return forwarded;
+                }
                 if (late) {
                     this._onerror(
                         new Error(`Middleware dropped "${message.method}"; call next() before any await, so notifications stay in order`)
                     );
                     return Promise.resolve({});
                 }
-                const promise = handled(run(index + 1, withParams(changed)).then(() => ({})));
-                forwarded.push(promise);
-                return promise;
+                forwarded = handled(run(index + 1, withParams(changed)).then(() => ({})));
+                return forwarded;
             };
             try {
-                return middleware(message, ctx, next) ?? Promise.all(forwarded);
+                // A failed delivery surfaces whether or not the middleware waited for it.
+                return Promise.resolve(middleware(message, ctx, next)).then(() => forwarded);
             } finally {
                 late = true;
             }
@@ -224,6 +228,10 @@ export class WireMiddleware {
             this._onerror(new Error(`Received an unexpected response for request ${response.id}`));
         else return false;
         return true;
+    }
+
+    isRunning(id: RequestId): boolean {
+        return this._running.has(String(id));
     }
 
     // Whether the response arrived and is still inside middleware.

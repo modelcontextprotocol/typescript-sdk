@@ -80,13 +80,55 @@ describe.each(['2025-11-25', '2026-07-28'])('scopeChallenge with middleware on %
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('sees a change that JSON cannot express', async () => {
+    it.each([
+        ['Infinity', null, Infinity],
+        ['a Date', new Date(0).toISOString(), new Date(0)],
+        ['a Map', {}, new Map([['key', 1]])],
+        ['an object with toJSON', 'text', { toJSON: () => 'text' }]
+    ])('sees a change to %s that serializes the same', async (_name, sent, passed) => {
         const { server, scopeChallenge } = createServer();
-        server.server.useIncoming('tools/call', withParams({ arguments: { limit: Infinity } }));
+        server.server.useIncoming('tools/call', withParams({ arguments: { value: passed } }));
 
-        await send(server, 'tools/call', { name: 'notes', arguments: { limit: null } }, ['notes']);
+        await send(server, 'tools/call', { name: 'notes', arguments: { value: sent } }, ['notes']);
 
-        expect(scopeChallenge).toHaveBeenCalledTimes(2);
+        expect(scopeChallenge.mock.calls).toEqual(
+            [sent, passed].map(value => [
+                {
+                    request: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'notes', arguments: { value }, _meta } },
+                    authInfo: { token: 'token', clientId: 'client', scopes: ['notes'] }
+                }
+            ])
+        );
+    });
+
+    it("answers with the callback's errorDescription", async () => {
+        const { server } = createServer(() => ({ scopes: ['notes'], errorDescription: 'Notes access needed' }));
+        server.server.useIncoming('tools/call', withParams({ name: 'notes' }));
+
+        const { error } = await send(server, 'tools/call', { name: 'memos' });
+
+        expect(error).toEqual({ ...challenged, message: 'Notes access needed' });
+    });
+
+    it('copies dates, maps and sets, and shares class instances', async () => {
+        const { server, scopeChallenge, run } = createServer();
+        server.registerTool('search', { inputSchema: z.looseObject({}), scopeChallenge }, run);
+        const url = new URL('app://notes');
+        const values = () => ({ date: new Date(0), map: new Map([['key', [1]]]), set: new Set([1]), bare: Object.create(null), url });
+        server.server.useIncoming('tools/call', (request, ctx, next) => {
+            const passed = values();
+            const result = next({ ...request, params: { ...request.params, arguments: passed } }, ctx);
+            passed.date.setTime(1);
+            passed.map.get('key')!.push(2);
+            passed.set.add(2);
+            passed.bare.key = 1;
+            return result;
+        });
+
+        await send(server, 'tools/call', { name: 'search' }, ['notes']);
+
+        expect(run.mock.calls[0]![0]).toEqual(values());
+        expect((run.mock.calls[0]![0] as { url: URL }).url).toBe(url);
     });
 
     it('runs once when the params are the same', async () => {

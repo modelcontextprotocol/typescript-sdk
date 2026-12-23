@@ -88,18 +88,35 @@ export async function findScopeChallenge(
     return undefined;
 }
 
+function isPlainObject(value: object): boolean {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+}
+
+// Undefined for params that can't be compared as text, such as a `Date`.
 function serializeParams(request: JSONRPCRequest): string | undefined {
     try {
-        return JSON.stringify(request.params, (_key, value) => (typeof value === 'object' ? value : `${typeof value} ${String(value)}`));
+        return JSON.stringify(request.params, function (this: Record<string, unknown>, key, value: unknown) {
+            if (!Object.is(this[key], value)) throw new TypeError('has toJSON');
+            if (typeof value !== 'object') return `${typeof value} ${String(value)}`;
+            if (value !== null && !Array.isArray(value) && !isPlainObject(value)) throw new TypeError('not a plain object');
+            return value;
+        });
     } catch {
         return undefined;
     }
 }
 
-function copyJson<T>(value: T): T {
-    if (Array.isArray(value)) return value.map(item => copyJson(item)) as T;
-    if (typeof value !== 'object' || value === null || Object.getPrototypeOf(value) !== Object.prototype) return value;
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyJson(item)])) as T;
+// Other class instances are shared, since a copy would lose their private state.
+function copyValue<T>(value: T): T {
+    if (Array.isArray(value)) return value.map(item => copyValue(item)) as T;
+    if (typeof value !== 'object' || value === null) return value;
+    const prototype = Object.getPrototypeOf(value) as object | null;
+    if (value instanceof Date && prototype === Date.prototype) return new Date(value) as T;
+    if (value instanceof Map && prototype === Map.prototype) return new Map(copyValue([...value])) as T;
+    if (value instanceof Set && prototype === Set.prototype) return new Set(copyValue([...value])) as T;
+    if (!isPlainObject(value)) return value;
+    return Object.setPrototypeOf(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyValue(item)])), prototype) as T;
 }
 
 // Puts back the fields that dispatch lifts onto the context.
@@ -132,7 +149,7 @@ export function scopeChallengeAfterMiddleware(
             const request = { ...passed, ...(passed.params !== undefined && { params: { ...passed.params } }) };
             const target = findTarget(request);
             if (target?.scopeChallenge === undefined) return handler(request, ctx);
-            request.params = copyJson(request.params);
+            request.params = copyValue(request.params);
             if (target.scopeChallenge === callback && params !== undefined && params === serializeParams(request)) {
                 return handler(request, ctx);
             }

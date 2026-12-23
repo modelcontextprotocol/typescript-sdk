@@ -930,7 +930,7 @@ export function createMcpHandler(factory: McpServerFactory, options: CreateMcpHa
 
         // A method the instance marks as streaming (`events/stream`) upgrades to SSE even under 'json'.
         const streaming = isStreamingMethod(server, route.message.method);
-        const exchangeMode = wrappedListen || (responseMode === 'json' && streaming) ? 'auto' : responseMode;
+        const exchangeMode = responseMode === 'json' && (streaming || wrappedListen) ? 'auto' : responseMode;
         // Its own heartbeat notifications keep a marked stream alive, so it gets no SSE comment keepalive (SEP-3415 §Push).
         const keepAliveMs = streaming ? 0 : options.keepAliveMs;
         // A marked stream keeps its Request while open, so the bodies nobody reads (the Request's own beside `parsedBody`, the forward clone) are cancelled.
