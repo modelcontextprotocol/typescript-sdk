@@ -1714,11 +1714,11 @@ export async function discoverOAuthProtectedResourceMetadata(
         await response.text?.().catch(() => {});
         throw new Error(`HTTP ${response.status} trying to load well-known OAuth protected resource metadata.`);
     }
-    const parseResult = OAuthProtectedResourceMetadataSchema.safeParse(await readMetadata(response));
-    if (!parseResult.success) {
-        throw new OAuthProtectedResourceMetadataValidationError(parseResult.error);
+    try {
+        return OAuthProtectedResourceMetadataSchema.parse(await readMetadata(response));
+    } catch (error) {
+        throw new OAuthProtectedResourceMetadataValidationError(error);
     }
-    return parseResult.data;
 }
 
 /**

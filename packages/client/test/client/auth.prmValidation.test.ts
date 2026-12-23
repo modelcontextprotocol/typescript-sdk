@@ -55,11 +55,14 @@ describe('auth protected resource metadata validation', () => {
         await closeServers();
     });
 
-    it('surfaces schema validation failures from HTTP 200 protected resource metadata', async () => {
+    it.each([
+        ['schema validation failures', JSON.stringify({ authorization_servers: ['http://127.0.0.1:1'] })],
+        ['malformed JSON', '{"resource":']
+    ])('surfaces %s from HTTP 200 protected resource metadata', async (_, body) => {
         const server = http.createServer((request: IncomingMessage, response: ServerResponse) => {
             if (request.url === '/.well-known/oauth-protected-resource') {
                 response.writeHead(200, { 'content-type': 'application/json' });
-                response.end(JSON.stringify({ authorization_servers: ['http://127.0.0.1:1'] }));
+                response.end(body);
                 return;
             }
 
