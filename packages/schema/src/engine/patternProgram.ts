@@ -14,7 +14,7 @@ export const COUNT = 8;
 export const CLEAR = 9;
 export const BELOW = 10;
 export const MOVED = 11;
-export const SAME = 12;
+const SAME = 12;
 
 const MAX_STEPS = 50_000;
 export const YES = 1;
@@ -41,7 +41,7 @@ export class Step {
 }
 
 // One character of a pattern. The native engine is only ever asked about one character, which leaves it nothing to backtrack over.
-export class CharSet {
+class CharSet {
     readonly ascii = new Uint8Array(128);
     private readonly literal: number;
     private native: RegExp | undefined;

@@ -2,7 +2,7 @@
 
 A JSON Schema validator with [Ajv](https://ajv.js.org) 8's API and error objects. It has no dependencies and works with or without `eval`, so it also runs in Cloudflare Workers. It supports JSON Schema 2020-12, 2019-09, draft-07 and draft-06.
 
-The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped it is about 56 kB, or 49 kB for the SDK entry alone. [DESIGN.md](DESIGN.md) explains how it works.
+The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped, the SDK entry is about 34 kB, and an Ajv class with the formats about 42 kB. [DESIGN.md](DESIGN.md) explains how it works.
 
 ## With the MCP SDK
 
@@ -73,7 +73,7 @@ The Ajv classes and `SchemaValidator` take one extra option, `eval`. Where the r
 | `'always'`                     | in `compile()`          | at once                 |
 | `false`                        | never                   |                         |
 
-To keep startup short, `'eager'` covers only the first 250 or so subschemas in an isolate, so compile the busiest schemas first.
+To keep startup short, `'eager'` stops after the first 140 or so subschemas in an isolate, so compile the busiest schemas first.
 
 ## Memory
 
@@ -82,7 +82,7 @@ Compiling fresh schema objects for every request does not make memory grow. A va
 - `SchemaValidator` keeps the first 256 and the latest 256 of those, up to about 500 kB of JSON for each group.
 - This package's `Ajv` classes keep all of them, at a few kB each, until you call `removeSchema`. Set `addUsedSchema: false` to keep none.
 
-Equal schemas share their compiled form through a table of bounded size. If a schema's compiled form is very large, or large for its text, `SchemaValidator` may keep only the text and compile it again when it is used.
+Equal schemas can share their compiled form through a table of bounded size. If a schema's compiled form is very large, or large for its text, `SchemaValidator` may keep only the text and compile it again when it is used.
 
 ## Performance
 
@@ -129,7 +129,7 @@ These follow the specification, and verdicts and errors can differ from Ajv's:
 - `__proto__` is kept in a `default`.
 - `const`, `enum` and `uniqueItems` compare objects without a prototype like any others.
 - `contains` and `uniqueItems` apply to every array, including an empty one or one shorter than its tuple.
-- The `$vocabulary` of a custom meta-schema counts.
+- The `$vocabulary` of a custom meta-schema counts in the classes.
 - An empty `enum` compiles, strict mode knows `$anchor`, and a schema can refer to its own root with `addUsedSchema: false`.
 - An `$id` or `$anchor` inside an unknown keyword gives way to one of the same name in a subschema.
 - Two schemas cannot share a name. That includes a root `$id` such as `#a` that a subschema repeats, or `https://example.com` beside `https://example.com/`.
@@ -166,15 +166,16 @@ Schemas:
 - A schema can have about 2 MB of JSON, 256 levels of nesting, and 8 MB of compiled form, including what it refers to. That is about 1,000 OpenAPI models of 15 properties, 8,000 small definitions, or a `oneOf` of 38,000 constants.
 - Small schemas that refer to large ones share a further limit, which is restored whenever the caller yields.
 - A `pattern` can have 32,768 characters and 1,000 named groups, and an anchor 1,024 characters.
+- A name in `required`, `dependentRequired` or `dependencies` cannot be an array or an object.
 - A `$ref` to another schema goes to the first one that claimed the `$id`. An `$id` that has been forgotten can be claimed again, so compile trusted schemas first, or give untrusted ones their own instance.
 
 Data:
 
 - A call gets 5 million steps, and more for each value or 4 characters of its input: 256 each up to 32 million, or 16 each if that comes to more. Data that needs more is invalid even if it matches the schema, with a message that starts `data could not be validated`. Near the limit, that can depend on how much the validator has been used.
-- That is enough for 5 MB of data under a tagged union of 200 variants, a choice of 200 constants, an `enum` of 5,000 values or `uniqueItems`. A union without a literal tag costs steps for every branch, and so does a list of `if`s: with 100 of those for each item, 1 MB passes and 5 MB does not.
+- That is enough for 5 MB of data under a tagged union of 200 variants, a choice of 200 constants, an `enum` of 5,000 values or `uniqueItems`. A tag is a `const` or an `enum` of up to 32 values, though strings of over 100 characters may not count, nor may an `enum` of over 4 in a schema with tens of thousands of branches. A union without one costs steps for every branch, at every level if it is recursive, and so does a list of `if`s: with 100 `if`s for each 60-byte item, 1 MB passes and 5 MB does not.
 - Data that is too deep for the stack is invalid too. With Node 24's default, a recursive object can nest about 3,000 levels, and a recursive `anyOf` about 500.
 - `pattern` and `patternProperties` run in the package's own matcher. Most patterns take linear time even if they can match in very many ways, such as `^(a+)+$`. Lookarounds, backreferences and counted groups can use up the steps.
-- Most common patterns accept 5 MB of input. One that repeats a group can fill the matcher's stack: Zod's `base64` pattern at about 8 MB, and `^(.|\s)*\S(.|\s)*$` at 2 MB. A list of Zod's `ipv6` strings runs out of steps at about 2.9 MB.
+- Most common patterns accept 5 MB of input. One that repeats a group can fill the matcher's stack: Zod's `base64` pattern at about 8 MB, and `^(.|\s)*\S(.|\s)*$` at 2 MB. A list of Zod's `ipv6` strings can run out of steps at about 2.7 MB.
 - A `regex`, or a `uri-template` that is not a simple one, is invalid if it has more than 16,384 characters.
 - After about 1,000 errors in one call, further errors are left out. The verdict is not affected.
 
@@ -186,10 +187,10 @@ This package's `Ajv` classes have fewer limits, and throw a `RangeError` for dat
 
 - They have no limit on the steps of a call, and run patterns with `RegExp`. Pass `code: { regExp: safeRegExp }` to give them the package's matcher.
 - `compile()` throws for a schema whose references expand it to several times the size of the documents involved.
-- References that would take exponential time are cut short by remembering verdicts, and a repeated failure is summarised as one `$ref` error. Options that change data, `verbose`, `$data`, custom keywords and `formatMinimum` with its siblings cannot remember verdicts, so they throw instead.
+- References that would take exponential time are cut short by remembering verdicts, and a repeated failure is summarised as one `$ref` error. In a call that goes through more than 20,000 combinations, that can happen to a schema without references too. Options that change data, `verbose`, `$data`, custom keywords and `formatMinimum` with its siblings cannot remember verdicts, so they throw instead, which with large data can take many seconds.
 - Errors stop at about 100,000 in one call, or fewer with very deep data.
-- Do not use options that change data with untrusted schemas. `useDefaults` lets a schema grow the data without limit, and data can nest only about 1,000 levels with it.
+- Do not use options that change data with untrusted schemas. `useDefaults` lets a schema grow the data without limit, and data can nest only about 1,700 levels with it.
 
 ## Development
 
-`pnpm check`, `pnpm build` and `pnpm test` work as in the other packages. The tests run the required cases of the official JSON Schema test suite, compare against Ajv, and start real Workers in workerd.
+`pnpm check`, `pnpm build` and `pnpm test` work as in the other packages. The tests run the required cases of the official JSON Schema test suite through the Ajv classes, compare against Ajv, and start real Workers in workerd.

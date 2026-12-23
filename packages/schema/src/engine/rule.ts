@@ -1,13 +1,13 @@
 // The compiled form of a schema. It holds no reference to the original, so later edits to that change nothing.
+import type { Default } from '../ajv/extensions';
+import type { isLocal, markName } from '../ajv/paths';
 import type { Site } from './errors';
-import type { DataReference, Default } from './extensions';
-import type { Fusion } from './fuse';
+import type { Run, Step } from './keywords';
 import { ANY } from './kinds';
-import type { Plan } from './settle';
-import type { Choices } from './tags';
+import type { Choice } from './tags';
 import type { Loose, SchemaObject } from './types';
 import { copy } from './values';
-import type { Step, Visit } from './walk';
+import type { Visit } from './walk';
 
 // Rule.flags holds the kinds that the rule has keywords for, and these.
 export const CONST = 0x4_00;
@@ -16,11 +16,8 @@ export const LIMITS = 0x10_00;
 export const LOGIC = 0x20_00;
 // Has unevaluatedProperties or unevaluatedItems, so the rule cannot be judged apart from its operands.
 export const UNEVALUATED = 0x40_00;
-
-// In a contextual schema: whatever the shared loops accept, the walker would accept without side effects.
+// For options that change data: whatever the shared loops accept, the walker would accept without side effects.
 export const INERT = 0x80_00;
-
-export const isInert = (rule: Rule): boolean => (rule.flags & INERT) !== 0 || rule.keyword === '';
 
 // Properties from this rank on share one bit.
 export const LAST_RANK = 29;
@@ -36,18 +33,6 @@ export const COLD = 50;
 // With more slots than this, a key that is not the expected one is found through a map.
 export const WIDE = 24;
 
-// The constant parts of a property's commonest errors, made when it first has one.
-export interface SlotText {
-    segment: string;
-    // Empty until the property has been missed.
-    missingPath: string;
-    missingMessage: string;
-    // The kinds for which the only error is `type`. None until that has been reported.
-    wrongKinds: number;
-    typePath: string;
-    typeMessage: string;
-}
-
 // One property of an object rule. Slots form a ring, so that the next key is usually the first one tried.
 export class Slot {
     declare key: string;
@@ -59,7 +44,8 @@ export class Slot {
     // Position in `properties`, from 1. It is 0 for a name that is only in `required`.
     declare rank: number;
     declare rule: Rule;
-    declare text: SlotText | null;
+    // For a `type` error, and next for a `required` one.
+    declare site: Site | null;
 
     constructor(previous: Slot | null, key: string, rank: number, rule: Rule, pass: number) {
         this.key = key;
@@ -68,7 +54,7 @@ export class Slot {
         this.weight = 0;
         this.rank = rank;
         this.rule = rule;
-        this.text = null;
+        this.site = null;
         if (previous !== null) previous.next = this;
     }
 }
@@ -86,8 +72,10 @@ export interface Logic {
     whenTrue: Rule | null;
     whenFalse: Rule | null;
     visits: number;
-    // Undefined until the rule has been visited often enough. Null if its subschemas cannot be fused.
-    fusion: Fusion | null | undefined;
+    // For oneOf, or else anyOf. Undefined until the rule has been visited often enough, and null if no literals tell its branches apart.
+    choice: Choice | null | undefined;
+    // From split(): the verdict of some rare keywords on an array or an object. It pays the meter itself.
+    test: ((v: unknown) => boolean) | null;
 }
 
 // Stands for no limit on a size. Unlike Infinity, it is stored unboxed.
@@ -118,17 +106,17 @@ export type Bound =
     | 'exclusiveMaximum'
     | 'multipleOf';
 
-export interface Extra extends Partial<Record<Bound, number | DataReference>> {
-    enum?: DataReference;
+export interface Extra extends Partial<Record<Bound, number>> {
     const?: unknown;
-    pattern?: string | DataReference;
-    format?: string | DataReference;
+    pattern?: string;
+    format?: string;
     regExp?: Pattern;
     formatTest?: { kinds: number; test(v: Loose): unknown };
     codeUnits?: boolean;
-    precision?: number;
+    divides?: (v: number, of: number) => boolean;
+    formatLimits?: ((visit: Visit) => boolean)[];
 
-    uniqueItems?: boolean | DataReference;
+    uniqueItems?: boolean;
     prefixItems?: Rule[] | null;
     additionalItems?: Rule | null;
     unevaluatedItems?: Rule | null;
@@ -136,38 +124,37 @@ export interface Extra extends Partial<Record<Bound, number | DataReference>> {
     minContains?: number;
     maxContains?: number;
     containsEvaluates?: boolean;
-    itemKinds?: number;
 
-    required?: string[] | DataReference;
+    required?: string[];
     propertyNames?: Rule | null;
     patternProperties?: [Pattern, Rule][];
-    patternsRunOn?: boolean;
     dependencies?: [string, string[] | Rule][];
     dependentRequired?: [string, string[] | Rule][];
     dependentSchemas?: [string, string[] | Rule][];
     unevaluatedProperties?: Rule | null;
-    removeUndeclared?: boolean;
     // The slots by name, if there are many.
     index?: Map<string, Slot>;
 
-    // Only in contextual schemas.
+    // Only for Ajv's classes.
+    isLocal?: typeof isLocal;
+    markName?: typeof markName;
+    patternsRunOn?: boolean;
+    removeUndeclared?: boolean;
+    fed?: Record<string, (run: Run) => Run>;
     source?: SchemaObject;
-    $comment?: (visit: Visit) => void;
+    $comment?: Run;
     itemDefaults?: Default[];
     propertyDefaults?: Default[];
     discriminator?: { tag: string; branches: Map<unknown, Rule> };
-    custom?: (Omit<Step, 'operand'> & { before?: string })[];
+    custom?: Step[];
 
     // Made on first use.
     steps?: Step[];
     placedSteps?: Step[];
     properties?: Map<string, Rule>;
-    fusions?: Fusion[];
-    fused?: number;
-    plan?: Plan;
     reach?: Set<string>;
     quick?: (v: unknown) => boolean;
-    choices?: Choices | null;
+    split?: Logic | null;
 }
 
 // One subschema.
@@ -232,7 +219,10 @@ export class Rule {
 
     // A rule with nothing but a type is shared between schemas. To report an error, it needs a copy that knows its path.
     placed(parent: Rule, keyword: string, key: string): Rule {
-        return this.keyword === '' ? new Rule(parent, keyword, key, copy(this.type), this.types) : this;
+        if (this.keyword !== '') return this;
+        const rule = new Rule(parent, keyword, key, copy(this.type), this.types);
+        rule.flags = INERT;
+        return rule;
     }
 }
 

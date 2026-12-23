@@ -1,19 +1,10 @@
 // Finding the target of a reference. All of this happens in compile().
 import { meter } from './meter';
-import type { AnySchema, Host, Loose } from './types';
+import type { AnySchema, Loose } from './types';
 import { normalizeId, resolveUri, respell, withoutFragment } from './uri';
 import { equal, isContainer, unescapeKey } from './values';
 
-export class MissingRefError extends Error {
-    readonly missingRef: string;
-    readonly missingSchema: string;
-
-    constructor(baseId: string, ref: string, message = `can't resolve reference ${ref} from id ${baseId || '#'}`, target?: string) {
-        super(message);
-        this.missingRef = target ?? resolveUri(baseId, ref);
-        this.missingSchema = this.missingRef.split('#')[0]!;
-    }
-}
+export const unresolved = (baseId: string, ref: string): string => `can't resolve reference ${ref} from id ${baseId || '#'}`;
 
 // The part of a document that shares one base URI.
 export interface Resource {
@@ -122,7 +113,7 @@ export const resourceOf = (at: Resource, schema: Loose): Resource =>
     at;
 
 export function locate(
-    host: Host,
+    host: { lookup(uri: string): SchemaDocument | undefined },
     from: Resource | null,
     ref: string,
     target = resolveUri(from?.uri ?? '', ref)

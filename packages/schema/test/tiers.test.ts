@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { stamping } from '../src/engine/stamp';
 import { Ajv2020 } from '../src/index';
 
-// A schema moves from the shared loops to fused, stamped or generated code as it gets busy. None of that may show in its results.
+// A schema moves from the shared loops to indexed unions and stamped or generated code as it gets busy. None of that may show in its results.
 
 let seed = 1;
 const below = (n: number) => Math.floor(((seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647) * n);
@@ -109,7 +109,7 @@ it.each([true, false])(
                 const when = tier === 'generated' ? 'always' : false;
                 return new Ajv2020({ strict: false, validateSchema: false, allErrors, strictNumbers, eval: when }).compile(source);
             };
-            const tiers = ['fused', 'stamped', 'generated'].map(tier => [tier, compile(tier)] as const);
+            const tiers = ['indexed', 'stamped', 'generated'].map(tier => [tier, compile(tier)] as const);
             const values = Array.from({ length: 30 }, () => value(3));
             for (const data of values) tiers[0]![1](data);
             for (const data of values) {
@@ -141,7 +141,7 @@ it.each(['hot', 'eager', false] as const)('results stay the same while more sche
     }
 });
 
-it.each([0, 1, 2, 3, 4, 5])('a stamped tuple of %i items checks every position', size => {
+it.each([0, 1, 2, 3, 4, 5])('without eval, a tuple of %i items checks every position', size => {
     stamping.reuse = true;
     const prefixItems = Array.from({ length: size }, (_, i) => ({ const: i }));
     const ajv = new Ajv2020({ strict: false, validateSchema: false, eval: false });
@@ -159,4 +159,61 @@ it.each(['hot', 'always', false] as const)('a busy tuple keeps the keywords that
     const validate = new Ajv2020({ strict: false, eval: when }).compile(source);
     for (let call = 0; call < 1100; call++) validate(['a']);
     expect([validate(['a']), validate(['a', 1, 2])]).toEqual([true, false]);
+});
+
+it.each(['shared', 'stamped', 'generated'])('rare keywords give exact verdicts in %s code', tier => {
+    stamping.reuse = tier === 'stamped';
+    const when = tier === 'generated' && 'always';
+    const text = { type: 'string' };
+    const cases: [object, valid: unknown[], invalid: unknown[]][] = [
+        [{ patternProperties: { '^a': text } }, [{}, [1], { a: '' }, { a: '', b: 1 }], [{ a: 1 }, { b: 1, a: 1 }]],
+        [{ patternProperties: { '^a': text }, additionalProperties: false }, [{ a: '', ab: '' }], [{ a: '', b: '' }, { ab: 1 }]],
+        [
+            { properties: { c: true }, patternProperties: { a: text, b: { maxLength: 1 } }, additionalProperties: false },
+            [{ c: 1, ab: 'x' }, { b: 1 }],
+            [{ ab: 'xy' }, { ab: 1 }, { c: 1, d: 1 }]
+        ],
+        [
+            { dependentRequired: { a: ['b', 'constructor'] }, dependentSchemas: { b: { maxProperties: 3 } } },
+            [{}, { b: 1 }, { a: 1, b: 1, constructor: 1 }],
+            [
+                { a: 1, b: 1 },
+                { b: 1, c: 1, d: 1, e: 1 }
+            ]
+        ],
+        [
+            { contains: text, minContains: 2, maxContains: 3, maxItems: 5 },
+            [{}, ['', 1, ''], ['', '', '']],
+            [[], ['', 1], ['', '', '', ''], ['', '', 1, 1, 1, 1]]
+        ],
+        [{ patternProperties: { '^a': false }, additionalProperties: text }, [{}, { b: '' }], [{ a: '' }, { b: 1 }]],
+        [
+            {
+                allOf: [{ properties: { a: text }, required: ['r'] }],
+                anyOf: [{ properties: { b: text } }, true],
+                unevaluatedProperties: { const: 0 }
+            },
+            [{ r: 0 }, { r: 0, a: '' }, { r: 0, b: '' }, { r: 0, b: 0 }],
+            [{ r: 1 }, { r: 0, a: 0 }, { r: 0, b: 1 }, { r: 0, c: '' }]
+        ]
+    ];
+    for (const [source, valid, invalid] of cases) {
+        const validate = new Ajv2020({ strict: false, eval: when }).compile(source);
+        expect([...valid, ...invalid].filter(data => validate(data))).toEqual(valid);
+    }
+});
+
+it('a name that is only required is not taken for the tag of a union', () => {
+    const branch = (n: number) => ({ required: ['b'], patternProperties: { b: { type: 'string' } }, additionalProperties: { const: n } });
+    const validate = new Ajv2020({ strict: false, eval: false }).compile({ oneOf: [branch(1), { ...branch(2), maxProperties: 0 }] });
+    for (let call = 0; call < 30; call++) expect(validate({ b: 'x' })).toBe(true);
+});
+
+it.each([false, 'always'] as const)('a string is tested for its pattern where other types are allowed too (eval: %s)', when => {
+    for (const type of TYPES.slice(2)) {
+        const source = { properties: { a: { type: ['string', type], pattern: '^a' } } };
+        stamping.reuse = true;
+        const validate = new Ajv2020({ strict: false, eval: when }).compile(source);
+        expect([validate({ a: 'a' }), validate({ a: 'b' })]).toEqual([true, false]);
+    }
 });

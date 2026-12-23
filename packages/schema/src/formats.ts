@@ -12,7 +12,7 @@ export type FormatName = keyof typeof fullFormats;
 const { raw } = String;
 
 // Matches a whole string. The expression is built on first use.
-function whole(source: string, flags = 'i'): Test {
+export function whole(source: string, flags = 'i'): Test {
     let pattern: RegExp | undefined;
     return text => (pattern ??= new RegExp(`^(?:${source})$`, flags)).test(text);
 }
@@ -91,7 +91,7 @@ function ipv6(text: string, embedded: Test): boolean {
 
 const BAD_PERCENT = /%(?![\da-f]{2})/i;
 const BAD_TILDE = /~(?![01])/;
-const SCHEME = raw`[a-z][a-z\d+.-]*:`;
+export const SCHEME = raw`[a-z][a-z\d+.-]*:`;
 const uriChar = (more: string) => raw`[\w.~!$&'()*+,;=${more}-]`;
 const futureAddress = whole(raw`v[\da-f]+\.${uriChar(':')}+`);
 
@@ -128,12 +128,10 @@ function url(text: string): boolean {
     return false;
 }
 
-const LOCAL_PART = raw`[\w!#$%&'*+/=?^\u0060{|}~.-]+`;
-const LABEL = raw`[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?`;
-const label = whole(LABEL);
+export const LOCAL_PART = raw`[\w!#$%&'*+/=?^\u0060{|}~.-]+`;
+export const LABEL = raw`[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?`;
 const emailShape = whole(raw`${LOCAL_PART}@[a-z\d][a-z\d-]*\.[a-z\d.-]*[a-z\d]`);
 const usualEmail = whole(raw`[\w+-]+(?:\.[\w+-]+)*@[a-z\d]+(?:-[a-z\d]+)*\.[a-z\d]+(?:[.-][a-z\d]+)*`, '');
-const looseEmailShape = whole(raw`${LOCAL_PART}@[a-z\d.-]+`);
 
 // ---- Other text ----
 
@@ -220,26 +218,3 @@ export const fullFormats = {
     password: true,
     binary: true
 } satisfies Record<string, BuiltInFormat>;
-
-const LOOSE_DATE = raw`\d{4}-[01]\d-[0-3]\d`;
-const LOOSE_TIME = raw`(?:[0-2]\d:[0-5]\d:[0-5]\d|23:59:60)(?:\.\d+)?(?:z|[+-]\d\d(?::?\d\d)?)`;
-
-/** The "fast" mode of ajv-formats, which checks the shape of a few formats and not their ranges. */
-export const fastFormats: Record<FormatName, BuiltInFormat> = {
-    ...fullFormats,
-    date: ordered(whole(LOOSE_DATE), compareText),
-    time: ordered(whole(LOOSE_TIME), compareTimes),
-    'date-time': ordered(whole(`${LOOSE_DATE}t${LOOSE_TIME}`), compareInstants),
-    'iso-time': ordered(whole(`${LOOSE_TIME}?`), compareClocks),
-    'iso-date-time': ordered(whole(raw`${LOOSE_DATE}[t\s]${LOOSE_TIME}?`), compareDaysThenTimes),
-    uri: whole(raw`${SCHEME}\S*`),
-    'uri-reference': whole(raw`(?!\\)[^\s#]*(?:#[^\s\\]*)?`),
-    email: text =>
-        looseEmailShape(text) &&
-        text
-            .slice(text.indexOf('@') + 1)
-            .split('.')
-            .every(part => label(part))
-};
-
-export const formatNames = Object.keys(fullFormats) as FormatName[];

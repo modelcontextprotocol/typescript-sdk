@@ -59,7 +59,11 @@ describe('comparing strings takes steps', () => {
     const x = { $ref: '#/$defs/x' };
 
     test.each([
-        ['in a fused enum', { allOf: [{ items: { enum: times(30, short) } }, { items: { type: 'string' } }] }, times(200, () => short(0))],
+        [
+            'in a combined enum',
+            { allOf: [{ items: { enum: times(30, short) } }, { items: { type: 'string' } }] },
+            times(200, () => short(0))
+        ],
         ['in a long enum', { items: { enum: times(40, long) } }, times(4, () => long(39))],
         ['in a long enum of lists', { items: { enum: times(100, i => [short(i)]) } }, times(10, () => [short(99)])]
     ])('%s', (_, repeated, data) => {

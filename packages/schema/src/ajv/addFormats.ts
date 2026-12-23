@@ -1,7 +1,9 @@
 import type { Loose } from '../engine/types';
+import { FORMAT_LIMITS } from '../formatLimits';
 import type { FormatMode, FormatName } from '../formats';
-import { fastFormats, formatNames, fullFormats } from '../formats';
-import { FORMAT_LIMITS, formatLimit } from './formatLimits';
+import { fullFormats } from '../formats';
+import { fastFormats } from './fastFormats';
+import { formatLimit } from './formatLimits';
 import type { Format } from './types';
 
 export interface FormatOptions {
@@ -16,12 +18,8 @@ const formatFor = (name: FormatName, mode?: FormatMode) => (mode === 'fast' ? fa
 
 /** The equivalent of the ajv-formats plugin. With no options, it adds every format, `formatMinimum` and its siblings. */
 export function addFormats<T extends Record<'formats' | 'addFormat' | 'addKeyword', Loose>>(ajv: T, options?: FormatsPluginOptions): T {
-    const {
-        mode,
-        formats = formatNames,
-        keywords
-    }: FormatOptions = Array.isArray(options) ? { formats: options } : (options ?? { keywords: true });
-    if (formats === formatNames) Object.assign(ajv.formats, mode === 'fast' ? fastFormats : fullFormats);
+    const { mode, formats, keywords }: FormatOptions = Array.isArray(options) ? { formats: options } : (options ?? { keywords: true });
+    if (formats === undefined) Object.assign(ajv.formats, mode === 'fast' ? fastFormats : fullFormats);
     else for (const name of formats) ajv.addFormat(name, formatFor(name, mode));
     // Only Ajv itself has RULES. This package's addKeyword recognises the names, as it does when ajv-formats adds them.
     if (keywords && 'RULES' in ajv) for (const name in FORMAT_LIMITS) ajv.addKeyword(formatLimit(ajv as Loose, name));

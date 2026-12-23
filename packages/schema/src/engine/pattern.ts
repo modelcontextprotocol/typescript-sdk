@@ -33,7 +33,7 @@ const MAX_ENTRIES = 1 << 21;
 const MAX_VISITS = 1 << 26;
 
 // An entry is a step to resume, its position and how far it can give back, or the complement of a register and its old value.
-const SMALL_STACK = new Int32Array(3 << 8);
+const SMALL_STACK = /* @__PURE__ */ new Int32Array(3 << 8);
 
 // Nothing that a test calls can start another.
 const state = {
@@ -335,13 +335,7 @@ function checkSyntax(pattern: string): void {
     }
 }
 
-/**
- * A regular expression engine for patterns or text that cannot be trusted, to pass as the `code.regExp` option.
- *
- * It matches what `RegExp` matches with the `u` flag, which is the only one it supports.
- * A test that would take too much time or memory throws a `RangeError`.
- */
-export function safeRegExp(pattern: string, flags = 'u'): { test(text: string): boolean } {
+export function matcherFor(pattern: string, flags = 'u'): { test(text: string): boolean } {
     if (flags !== 'u') throw new Error('safeRegExp only supports the "u" flag');
     if (pattern.length > MAX_LENGTH * meter.scale) throw new RangeError(`pattern is longer than ${MAX_LENGTH * meter.scale} characters`);
     charge(32 + 2 * pattern.length);
@@ -349,4 +343,10 @@ export function safeRegExp(pattern: string, flags = 'u'): { test(text: string): 
     return new SafeRegExp(pattern);
 }
 
-safeRegExp.code = 'safeRegExp';
+/**
+ * A regular expression engine for patterns or text that cannot be trusted, to pass as the `code.regExp` option.
+ *
+ * It matches what `RegExp` matches with the `u` flag, which is the only one it supports.
+ * A test that would take too much time or memory throws a `RangeError`.
+ */
+export const safeRegExp = /* @__PURE__ */ Object.assign(matcherFor, { code: 'safeRegExp' });

@@ -1,9 +1,6 @@
 // What a schema may cost. A unit of the meter stands for about 20 ns of compiling, and a unit that is kept for 16 bytes.
 import { growth, undo } from '../engine/growth';
-import type { Loose, Validator } from '../engine/types';
-
-const MAX_SIZE = 2_000_000;
-const MAX_DEPTH = 256;
+import type { Validator } from '../engine/types';
 
 export const MAX_UNITS = 1_250_000;
 export const MAX_KEPT = 500_000;
@@ -13,23 +10,6 @@ export const allowanceFor = (size: number): number => 64 + 4 * size;
 export const SPARE_UNITS = 24_000_000;
 
 export const tooComplex = (): Error => new Error('schema is too complex');
-
-// About the length of a schema's JSON text, and never more.
-export function measure(schema: object, scale: number): number {
-    let size = 0;
-    (function visit(container: Loose, depth: number): void {
-        if (depth > MAX_DEPTH * scale) throw new Error('schema is nested too deeply');
-        const keys = Array.isArray(container) ? null : Object.keys(container);
-        const { length } = keys ?? container;
-        for (let i = 0; i !== length; i++) {
-            const v = container[keys === null ? i : keys[i]!];
-            size += (keys === null ? 2 : 5 + keys[i]!.length) + (typeof v === 'string' ? v.length + 1 : 0);
-            if (size > MAX_SIZE * scale) throw new Error('schema is too large');
-            if (typeof v === 'object' && v !== null) visit(v, depth + 1);
-        }
-    })(schema, 1);
-    return size;
-}
 
 // A compiled schema that is large, or large for its text, is heavy. An isolate keeps the first of those, and the latest used.
 const LARGE_UNITS = 20_000;
@@ -56,46 +36,8 @@ export function stored(schema: object): () => object {
     return () => (typeof kept === 'string' ? JSON.parse(kept) : kept);
 }
 
-const MAX_RESIDENT = 750_000;
-const resident = new Set<Rebuilt>();
-let residentUnits = 0;
-
-// A validator that gives way to later ones, and is compiled again when it is needed.
-export class Rebuilt {
-    private validate: Validator | null = null;
-    private held = 0;
-
-    constructor(
-        private readonly units: number,
-        private readonly scale: number,
-        private readonly compile: () => Validator
-    ) {}
-
-    get(): Validator {
-        return this.validate ?? this.hold(this.compile()).validate!;
-    }
-
-    hold(validate: Validator): this {
-        this.validate = validate;
-        this.grow(this.units);
-        return this;
-    }
-
-    grow(units: number): void {
-        this.held += units;
-        residentUnits += units;
-        for (const oldest of resident.add(this)) {
-            if (residentUnits <= MAX_RESIDENT * this.scale) break;
-            resident.delete(oldest);
-            residentUnits -= oldest.held;
-            oldest.held = 0;
-            oldest.validate = null;
-        }
-    }
-}
-
 const MAX_GROWTH = 1_000_000;
-const grown = new Set<Growth>();
+const grown = new Set<Compiled>();
 let grownUnits = 0;
 
 export function dropGrowth(): void {
@@ -103,34 +45,52 @@ export function dropGrowth(): void {
     growth.units = 0;
 }
 
-// What calls have added to one validator. If that is much for its text, it lasts only until others have grown enough.
-export class Growth {
-    private entries: unknown[] = [];
-    private units = 0;
+// One compiled schema and what calls have added to it. Beyond its free units, that lasts only until others have grown enough.
+export class Compiled {
+    declare validate: Validator | null;
+    declare readonly scale: number;
+    // Set for a heavy schema, which is dropped whole and compiled again when it is needed.
+    declare rebuild: (() => Validator) | null;
+    // Keeps its place in the table of shared validators.
+    declare readonly twin: unknown;
+    declare private readonly weight: number;
+    declare private readonly free: number;
+    declare private entries: unknown[] | null;
+    declare private units: number;
+    declare private cost: number;
 
-    constructor(
-        private readonly weight: number,
-        private readonly size: number
-    ) {}
+    constructor(validate: Validator, scale: number, weight: number, size: number, twin: unknown) {
+        this.validate = validate;
+        this.scale = scale;
+        this.rebuild = this.entries = null;
+        this.twin = twin;
+        this.weight = weight;
+        this.free = 32 + (size >> 2);
+        this.units = this.cost = 0;
+    }
 
-    // The entries keep the compiled schema alive, so that counts too.
-    private cost(): number {
-        return this.units > 32 + this.size / 4 ? this.units + this.weight : 0;
+    revive(): Validator {
+        const validate = (this.validate = this.rebuild!());
+        this.claim();
+        return validate;
     }
 
     claim(): void {
-        grownUnits -= this.cost();
-        for (const item of growth.entries) this.entries.push(item);
+        for (const item of growth.entries) (this.entries ??= []).push(item);
         this.units += growth.units;
         dropGrowth();
-        if (this.cost() === 0) return;
-        grownUnits += this.cost();
+        if (this.units <= this.free && !this.rebuild) return;
+        // The entries keep the compiled schema alive, so that counts too.
+        grownUnits -= this.cost;
+        grownUnits += this.cost = this.units + this.weight;
         for (const oldest of grown.add(this)) {
-            if (grownUnits <= MAX_GROWTH) break;
+            if (grownUnits <= MAX_GROWTH * this.scale) break;
             grown.delete(oldest);
-            grownUnits -= oldest.cost();
-            oldest.units = 0;
-            undo(oldest.entries.splice(0));
+            grownUnits -= oldest.cost;
+            oldest.units = oldest.cost = 0;
+            if (oldest.rebuild) oldest.validate = null;
+            undo(oldest.entries ?? []);
+            oldest.entries = null;
         }
     }
 }

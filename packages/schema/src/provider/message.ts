@@ -1,5 +1,6 @@
 // The text of a failed validation.
-import type { ErrorObject } from '../engine/types';
+import type { Fault, Params, Site } from '../engine/errors';
+import { listOf } from '../engine/errors';
 import { isContainer } from '../engine/values';
 
 const MAX_MESSAGE = 10_000;
@@ -11,49 +12,47 @@ const MAX_CHOICES = 25;
 export const clip = (text: string, length: number): string =>
     text.length > length ? [...text.slice(0, length).toWellFormed(), '...'].join('') : text;
 
-const quoted = new WeakMap<object, string>();
-
 function quote(v: unknown): string {
-    if (!isContainer(v)) return clip(typeof v === 'string' ? JSON.stringify(v.slice(0, MAX_QUOTE)) : String(v), MAX_QUOTE);
-    if (!quoted.has(v)) quoted.set(v, clip(JSON.stringify(v), MAX_QUOTE));
-    return quoted.get(v)!;
+    return clip(typeof v === 'string' ? JSON.stringify(v.slice(0, MAX_QUOTE)) : isContainer(v) ? JSON.stringify(v) : String(v), MAX_QUOTE);
 }
-
-const quotedChoices = new WeakMap<unknown[], string>();
 
 function choices(values: unknown[]): string {
-    let text = quotedChoices.get(values);
-    if (text === undefined) {
-        text = values
-            .slice(0, MAX_CHOICES)
-            .map(value => quote(value))
-            .join(', ');
-        if (values.length > MAX_CHOICES) text += `, and ${values.length - MAX_CHOICES} more`;
-        quotedChoices.set(values, (text = ` (${text})`));
+    const more = values.length > MAX_CHOICES ? `, and ${values.length - MAX_CHOICES} more` : '';
+    return ` (${values
+        .slice(0, MAX_CHOICES)
+        .map(value => quote(value))
+        .join(', ')}${more})`;
+}
+
+// Ajv's message leaves out the offending name and the allowed values, which a model needs in order to correct its call.
+function nameIn({ keyword }: Site, params: Params): string | undefined {
+    if (keyword === 'additionalProperties') return params.additionalProperty;
+    return keyword === 'unevaluatedProperties' ? params.unevaluatedProperty : keyword === 'propertyNames' ? params.propertyName : undefined;
+}
+
+function word(site: Site, params: Params, name: string | undefined): string {
+    const values = site.keyword === 'const' ? [params.allowedValue] : params.allowedValues;
+    // Unlike +, join() makes one piece, which is quicker to read.
+    site.text = [' ', clip(site.message, MAX_TEXT), name === undefined ? values && choices(values) : ' ("'].join('');
+    site.line = `data${clip(site.segment, MAX_TEXT)}${site.text}`;
+    return site.text;
+}
+
+function lineOf({ site, params, path }: Fault): string {
+    const name = nameIn(site, params);
+    const text = site.text ?? word(site, params, name);
+    // Joined from the long end, because V8 links long strings and copies short ones.
+    const line = path.length === site.segment.length ? site.line : 'data' + (clip(path, MAX_TEXT) + text);
+    return name === undefined ? line : line + clip(name, MAX_QUOTE) + '")';
+}
+
+function linesOf(faults: Fault[]): string {
+    let text = lineOf(faults[0]!);
+    for (let i = 1; i !== faults.length; i++) {
+        if (text.length > MAX_MESSAGE) return `${text}, and ${faults.length - i} more`;
+        text = text + ', ' + lineOf(faults[i]!);
     }
     return text;
 }
 
-const named = (key: string) => ` ("${clip(key, MAX_QUOTE)}")`;
-
-// What Ajv's message leaves out, and a model needs in order to correct its call.
-function detail(error: ErrorObject): string {
-    const { keyword } = error;
-    if (keyword === 'enum') return choices(error.params.allowedValues);
-    if (keyword === 'const') return ` (${quote(error.params.allowedValue)})`;
-    if (keyword === 'additionalProperties') return named(error.params.additionalProperty);
-    if (keyword === 'unevaluatedProperties') return named(error.params.unevaluatedProperty);
-    return keyword === 'propertyNames' ? named(error.params.propertyName) : '';
-}
-
-export function messageOf(errors: ErrorObject[]): string {
-    let text = '';
-    for (let i = 0; i !== errors.length; i++) {
-        if (text.length > MAX_MESSAGE) return `${text}, and ${errors.length - i} more`;
-        const error = errors[i]!;
-        // Joined from the long end, because V8 links long strings and copies short ones.
-        text +=
-            (i === 0 ? 'data' : ', data') + (clip(error.instancePath, MAX_TEXT) + (' ' + clip(error.message!, MAX_TEXT) + detail(error)));
-    }
-    return text;
-}
+export const messageOf = (faults: Fault): string => (faults.earlier === null ? lineOf(faults) : linesOf(listOf(faults)));

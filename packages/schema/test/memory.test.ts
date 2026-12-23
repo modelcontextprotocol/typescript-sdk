@@ -47,7 +47,7 @@ function growthPerRequest(
             const n = shape === 'equal' ? 0 : ++serial;
             const validate = compile(SHAPES[shape](n));
             const valid = { [`a${n}`]: `c${n}` };
-            // Enough calls for combinations to be fused.
+            // Enough calls for unions to be indexed.
             for (let call = 0; call < 30; call++) validate(call % 10 ? valid : { b: 1 });
             if (request % 500 !== 0 || request <= count - CYCLE) continue;
             // V8 keeps generated code and regular expressions through a few collections.
@@ -89,4 +89,64 @@ describe.each([false, 'always'] as const)('eval %s', mode => {
         const ajv = instance();
         expect(growthPerRequest(['unique $id'], schema => ajv.removeSchema().compile(schema))).toBeLessThan(NOISE);
     });
+});
+
+function keptBy(run: () => void): number {
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    run();
+    gc();
+    return process.memoryUsage().heapUsed - before;
+}
+
+test('unions do not each keep a copy of the long literals that they refer to', () => {
+    const a = { $ref: '#/$defs/a' };
+    const literals = [1, 2, 3].map(i => `${i}\u20AC${'x'.repeat(16_000)}`);
+    const allOf = Array.from({ length: 3000 }, () => ({ anyOf: [a, a] }));
+    const validate = new SchemaValidator().getValidator({ $defs: { a: { enum: [0, ...literals] } }, items: { allOf } });
+    const data = Array.from({ length: 30 }, () => 0);
+    const kept = keptBy(() => {
+        for (let call = 0; call < 10; call++) validate(data);
+    });
+    expect(kept).toBeLessThan(25_000_000);
+    expect(validate([0]).valid).toBe(true);
+});
+
+test('without WeakRef, a small schema cannot make room in the table for a large one with the same hash', async () => {
+    vi.stubGlobal('WeakRef', undefined);
+    vi.resetModules();
+    const { twinOf } = await import('../src/provider/measure');
+    vi.unstubAllGlobals();
+    for (let i = 0; i < 300; i++) twinOf([{}], 0, 0);
+    const kept = keptBy(() => {
+        for (let hash = 1; hash <= 100; hash++) {
+            for (let sighting = 0; sighting < 2; sighting++) twinOf([{ constructor: 0 }], 16, hash);
+            twinOf([{ default: Array.from({ length: 90_000 }, () => ({})) }], 180_000 + hash, hash);
+        }
+    });
+    expect(kept).toBeLessThan(25_000_000);
+});
+
+test('one call cannot add tables for thousands of unions', () => {
+    const a = { $ref: '#/$defs/a' };
+    const literals = Array.from({ length: 30 }, (_, i) => `${i}\u20AC${'x'.repeat(90)}`);
+    const allOf = Array.from({ length: 10_000 }, () => ({ anyOf: [a, a] }));
+    const validate = new SchemaValidator().getValidator({
+        $defs: { a: { enum: [0, 1, ...literals] } },
+        properties: { list: { items: { allOf } }, last: { type: 'number' } }
+    });
+    const list = Array.from({ length: 30 }, (_, i) => i % 2);
+    let peak = 0;
+    const data = {
+        padding: 'x'.repeat(1_000_000),
+        list,
+        get last() {
+            gc();
+            return (peak = Math.max(peak, process.memoryUsage().heapUsed));
+        }
+    };
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    expect(validate(data).valid).toBe(true);
+    expect(peak - before).toBeLessThan(25_000_000);
 });

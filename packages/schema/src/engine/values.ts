@@ -1,5 +1,6 @@
 // Operations on JSON values.
-import { charge, chargeKeys, keep, MAX_HASHED, maybeNumeral, meter } from './meter';
+import { ANY, ARRAY, kindOf } from './kinds';
+import { charge, chargeKeys, keep, MAX_HASHED, maybeNumeral } from './meter';
 import type { Loose } from './types';
 
 // Inherited properties count, as they do in Ajv, except for those that every object has.
@@ -21,11 +22,6 @@ export function countValues(v: Loose): number {
         }
     }
     return count;
-}
-
-export function assign(object: Loose, key: string | number, value: unknown): void {
-    if (key === '__proto__') Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
-    else object[key] = value;
 }
 
 export const isContainer = (v: unknown): v is Record<string, Loose> => typeof v === 'object' && v !== null;
@@ -105,29 +101,44 @@ function equalItems(a: unknown[], b: unknown[]): boolean {
 
 // Up to this many items are compared in pairs.
 const FEW_ITEMS = 12;
-
-const MANY_ITEMS = 256;
 const HASH_DEPTH = 32;
 
-// A Set takes a lot of memory and items can be chosen to collide in it, so a metered call uses findTwins().
-export const isCrowd = (items: unknown[]): boolean => items.length > MANY_ITEMS && meter.running;
+// eslint-disable-next-line unicorn/no-new-array -- A typed array is compact, but it and Array.from() are slow to create.
+const zeros = (length: number) => (length > 1024 ? new Int32Array(length) : new Array<number>(length).fill(0));
 
-export function findTwins(items: unknown[]): { i: number; j: number } | null {
-    charge(32 + 2 * items.length);
+function differInPairs(items: unknown[]): boolean {
+    for (let i = 1; i < items.length; i++) for (let j = 0; j < i; j++) if (equal(items[i], items[j])) return false;
+    return true;
+}
+
+// The two equal items that Ajv names. If the items are declared to be of scalar `kinds`, it picks another pair and skips other kinds.
+export function findTwins(items: unknown[], kinds = ANY, depth = 0): { i: number; j: number } | null {
+    charge(3 * items.length);
+    if (items.length <= FEW_ITEMS && differInPairs(items)) return null;
+    charge(32);
+    // A Set takes much more memory, and items can be chosen to collide in it unmetered.
     const shift = Math.clz32(items.length + (items.length >> 1));
-    const table = new Int32Array(2 ** (32 - shift));
-    const hashes = new Int32Array(items.length);
+    const table = zeros(1 << (32 - shift));
+    const hashes = zeros(items.length);
+    let twins = null;
     for (let i = 0; i !== items.length; i++) {
-        const hash = (hashes[i] = hashOf(items[i], HASH_DEPTH));
+        const item = items[i];
+        if (kinds < ARRAY && (kindOf(item) & kinds) === 0) continue;
+        const hash = (hashes[i] = hashOf(item, depth));
         let at = hash >>> shift;
-        for (; table[at] !== 0; at = (at + 1) % table.length) {
-            const j = table[at]! - 1;
-            if (hashes[j] === hash && equal(items[j], items[i])) return { i, j };
+        for (let j; (j = table[at]! - 1) >= 0; at = (at + 1) & (table.length - 1)) {
             charge(1);
+            if (hashes[j] !== hash) continue;
+            // Containers are only looked into once two of them are alike.
+            if (depth === 0 && isContainer(item)) return findTwins(items, kinds, HASH_DEPTH);
+            if (!equal(items[j], item)) continue;
+            if (kinds >= ARRAY) twins = { i, j };
+            else if (twins === null || j > twins.i) twins = { i: j, j: i };
+            break;
         }
         table[at] = i + 1;
     }
-    return null;
+    return twins;
 }
 
 const mix = (hash: number, n: number) => Math.imul((hash << 5) ^ (hash >>> 27) ^ n, 0x9e_37_79_b1);
@@ -139,69 +150,16 @@ function hashOf(v: unknown, depth: number): number {
         const text = String(v);
         charge(2 + (text.length >> 3));
         for (let i = 0; i !== text.length; i++) hash = mix(hash, text.codePointAt(i)!);
-    } else if (depth > 0 && Array.isArray(v)) {
-        charge(1 + v.length);
-        for (let i = 0; i !== v.length; i++) hash = mix(hash, hashOf(v[i], depth - 1));
+    } else if (Array.isArray(v)) {
+        hash = ~v.length;
+        if (depth > 0) charge(1 + v.length);
+        for (let i = 0; depth > 0 && i !== v.length; i++) hash = mix(hash, hashOf(v[i], depth - 1));
     } else if (depth > 0) {
+        if (v.constructor !== Object && !isPlain(v)) hash = hashOf(unwrap(v), 0);
         // A sum does not depend on the order of the keys.
         for (const key of keysOf(v)) hash = (hash + mix(hashOf(key, 0), hashOf(v[key], depth - 1))) >>> 0;
     }
     return mix(hash, 3);
-}
-
-export function isUnique(items: unknown[]): boolean {
-    if (items.length > FEW_ITEMS) return meter.running ? findTwins(items) === null : new Set(identities(items)).size === items.length;
-    charge(3 * items.length);
-    for (let i = 1; i < items.length; i++) for (let j = 0; j < i; j++) if (equal(items[i], items[j])) return false;
-    return true;
-}
-
-// The items, with equal containers replaced by one of them. It looks inside a container only while another is still alike.
-export function identities(items: unknown[]): unknown[] {
-    const containers: number[] = [];
-    for (let i = 0; i !== items.length; i++) {
-        const item = items[i];
-        if (isContainer(item)) containers.push(i);
-        const length = typeof item === 'string' ? item.length : 0;
-        // In a Map, an item may be compared with each one before it.
-        if (meter.running) charge(4 + i + (length >> 3) * (length > MAX_HASHED ? 1 + i : 1));
-    }
-    if (containers.length < 2) return items;
-    const ids = [...items];
-    const parts = [...items] as unknown[][];
-    const sizes = containers.map(i => (Array.isArray(items[i]) ? ~items[i].length : keysOf(items[i]!).length));
-    const pending = regroup(containers, sizes, 0, []);
-    while (pending.length > 0) {
-        const { members, compared } = pending.pop()!;
-        if (compared === 0) for (const i of members) parts[i] = partsOf(items[i]);
-        if (compared === parts[members[0]!]!.length) for (const i of members) ids[i] = items[members[0]!];
-        else regroup(members, identities(members.map(i => parts[i]![compared])), compared + 1, pending);
-    }
-    return ids;
-}
-
-// The indexes of containers whose first parts are equal.
-interface Alike {
-    members: number[];
-    compared: number;
-}
-
-function regroup(indexes: number[], keys: unknown[], compared: number, into: Alike[]): Alike[] {
-    const groups = new Map<unknown, number[]>();
-    charge(8 * keys.length);
-    for (let n = 0; n !== keys.length; n++) {
-        const members = groups.get(keys[n]);
-        if (members === undefined) groups.set(keys[n], [indexes[n]!]);
-        else if (members.push(indexes[n]!) === 2) into.push({ members, compared });
-    }
-    return into;
-}
-
-function partsOf(v: Loose): unknown[] {
-    if (Array.isArray(v)) return v;
-    const keys = keysOf(v).toSorted();
-    for (const key of keys) charge((key.length >> 3) * (32 - Math.clz32(keys.length)));
-    return [...keys.map(key => v[key]), ...keys, isPlain(v) || v.constructor, isPlain(v) || unwrap(v)];
 }
 
 export function codePoints(text: string): number {

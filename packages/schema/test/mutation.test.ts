@@ -15,7 +15,7 @@ const MUTATING = [
 const first = Number(process.env.FUZZ_SEED ?? 1);
 const runs = Number(process.env.FUZZ_RUNS ?? 3000);
 
-/** A reported $comment has the whole schema go through the walker. */
+/** A reported $comment has the walker go through every keyword, without a survey of the keys. */
 function outcomes(seed: number, options: object): string[] {
     const { dialect, schema, data } = generate(seed);
     const all = { strict: false, validateSchema: false, logger: false, allErrors: seed % 2 === 0, ...MUTATING[seed % 7], ...options };
@@ -42,7 +42,7 @@ test('the quick way through mutating options leaves the verdict, errors and data
     }
 }, 600_000);
 
-test('changes that are undone leave the properties in their order', () => {
+test('a failing call leaves the properties in their order', () => {
     const options = { coerceTypes: true, useDefaults: true, removeAdditional: true, verbose: true } as const;
     const validate = new Ajv(options).compile({
         type: 'object',
@@ -52,4 +52,12 @@ test('changes that are undone leave the properties in their order', () => {
     const data = { c: 'text', extra: 1, a: '2' };
     expect(validate(data)).toBe(false);
     expect(JSON.stringify(data)).toBe('{"c":"text","a":2,"b":1}');
+});
+
+test('a discriminator applies beside properties that are coerced', () => {
+    const oneOf = [{ properties: { tag: { const: 'a' } } }];
+    const properties = { tag: true, n: { type: 'number' } };
+    const schema = { type: 'object', properties, required: ['tag'], oneOf, discriminator: { propertyName: 'tag' } };
+    const validate = new Ajv({ coerceTypes: true, discriminator: true }).compile(schema);
+    expect([validate({ tag: 'a', n: '1' }), validate({ tag: 'b', n: '1' })]).toEqual([true, false]);
 });

@@ -1,13 +1,17 @@
-// In a long metered call, a union only tries the branches that a value or its tag leaves in the running.
-import { cache, extraOf, grow } from './growth';
-import { isObject } from './kinds';
-import { charge } from './meter';
-import type { Rule } from './rule';
+// A union that is in use only tries the branches that a value or its tag leaves in the running.
+import { cache, grow, growth } from './growth';
+import { OBJECT } from './kinds';
+import { charge, maybeNumeral } from './meter';
+import type { Logic, Rule } from './rule';
 import type { Loose } from './types';
 import { keyOf } from './values';
 
-const MIN_BRANCHES = 4;
-const MAX_LITERALS = 4;
+// Sorting the branches costs many ordinary visits.
+const SORT_AFTER = 20;
+// Many unions can refer to one list, so a metered call that has added much makes do with shorter ones.
+const maxLiterals = () => (growth.units < 500_000 ? 32 : 4);
+// Each union keeps its own copy of a literal that may be a numeral.
+const MAX_LENGTH = 100;
 const MAX_TAGS = 3;
 const MAX_PARTS = 4;
 const MAX_SLOTS = 64;
@@ -15,83 +19,69 @@ const MAX_SLOTS = 64;
 export interface Choice {
     // The property that decides, or null if the value itself does.
     tag: string | null;
+    // Set if some branch can do without the tag.
+    optional: boolean;
     // The branches that each literal allows. Those that allow anything are in `open`.
     byLiteral: Map<unknown, Rule[]>;
     open: Rule[];
 }
 
-export interface Choices {
-    anyOf: Choice | null;
-    oneOf: Choice | null;
-}
-
-// Null unless the rule is a union with literals, or a small combination that has one among its operands.
-export function choicesOf(rule: Rule): Choices | null {
-    const { logic } = rule;
-    if (logic === null) return null;
-    const extra = extraOf(rule);
-    if (extra.choices !== undefined) return extra.choices;
-    cache(extra, 'choices', null, 0);
-    const choices = { anyOf: choose(logic.anyOf), oneOf: choose(logic.oneOf) };
-    const wraps = (operands: readonly Rule[] | null) =>
-        operands && operands.length < MIN_BRANCHES && operands.some(operand => choicesOf(operand));
-    const useful = choices.anyOf ?? choices.oneOf ?? [logic.refs, logic.allOf, logic.anyOf, logic.oneOf].some(operands => wraps(operands));
-    return useful ? cache(extra, 'choices', choices, 4) : null;
-}
-
 // The branches that the value could match, in no particular order.
-export function candidates(branches: Rule[], choice: Choice | null | undefined, v: Loose): Rule[] {
+export function candidates(logic: Logic, branches: Rule[], v: Loose, kind: number): Rule[] {
+    const { choice } = logic;
+    if (choice === undefined && ++logic.visits > SORT_AFTER) {
+        logic.visits = 0;
+        cache(logic, 'choice', null, 0);
+        logic.choice = choose(branches);
+    }
     if (!choice) return branches;
-    const { tag, byLiteral, open } = choice;
-    if (tag !== null && !(isObject(v) && Object.prototype.propertyIsEnumerable.call(v, tag))) return branches;
+    const { tag, optional, byLiteral, open } = choice;
+    if (tag !== null && (kind !== OBJECT || (optional && !Object.prototype.propertyIsEnumerable.call(v, tag)))) return branches;
     const key = keyOf(tag === null ? v : v[tag]);
     if (key === undefined) return branches;
     const found = byLiteral.get(key);
-    return found === undefined ? open : open.length === 0 ? found : [...found, ...open];
+    if (found === undefined || open.length === 0) return found ?? open;
+    charge(found.length + open.length);
+    return [...found, ...open];
 }
 
 // Some of the rules that a value must pass if it is to pass this one.
 function partsOf(rule: Rule): Rule[] {
     const parts = [rule];
-    charge(8);
-    for (const { logic } of parts) {
+    for (const { logic, size } of parts) {
+        charge(8 + size);
         if (logic !== null) for (const operands of [logic.refs, logic.allOf]) parts.push(...operands.slice(0, MAX_PARTS - parts.length));
     }
     return parts;
 }
 
-const literalsOf = (rule: Rule) => partsOf(rule).find(({ values }) => values !== null && values.length <= MAX_LITERALS)?.values;
+const isCheap = (literal: unknown) => typeof literal !== 'string' || literal.length <= MAX_LENGTH || !maybeNumeral(literal);
+const literalsOf = (rule: Rule) =>
+    partsOf(rule).find(({ values }) => values !== null && values.length <= maxLiterals() && values.every(literal => isCheap(literal)))
+        ?.values;
+export const membersOf = (branch: Rule) =>
+    partsOf(branch).flatMap(part => part.slots().filter((slot, i) => slot.rank > 0 && i < MAX_SLOTS));
 
-function membersOf(branch: Rule) {
-    const slots = partsOf(branch).flatMap(part => part.slots().slice(0, MAX_SLOTS));
-    for (const { size } of partsOf(branch)) charge(32 + 4 * size);
-    return slots;
-}
-
-function choose(branches: Rule[] | null): Choice | null {
-    if (branches === null || branches.length < MIN_BRANCHES) return null;
-    const tagged = branches.slice(0, MIN_BRANCHES).flatMap(branch => membersOf(branch).filter(slot => literalsOf(slot.rule)));
+function choose(branches: Rule[]): Choice | null {
+    const tagged = branches.slice(0, MAX_PARTS).flatMap(branch => membersOf(branch).filter(slot => literalsOf(slot.rule)));
     let best: Choice | null = null;
     for (const tag of [null, ...new Set(tagged.map(slot => slot.key))].slice(0, 1 + MAX_TAGS)) {
-        const choice = sort(branches, tag);
+        const choice: Choice = { tag, optional: false, byLiteral: new Map(), open: [] };
+        for (const branch of branches) {
+            const slot =
+                tag === null ? { rule: branch, weight: 1 } : membersOf(branch).find(({ key, rule }) => key === tag && literalsOf(rule));
+            const literals = slot && literalsOf(slot.rule);
+            charge(32);
+            if (!literals) choice.open.push(branch);
+            choice.optional ||= slot?.weight === 0;
+            for (const key of new Set(literals?.map(literal => keyOf(literal)))) {
+                if (choice.byLiteral.get(key)?.push(branch) === undefined) choice.byLiteral.set(key, [branch]);
+            }
+        }
         if (choice.byLiteral.size > (best?.byLiteral.size ?? 1)) best = choice;
     }
-    // A fused pass is better than trying many branches in turn.
-    if (best === null || best.open.length > branches.length / 4 || best.byLiteral.size < branches.length / 4) return null;
-    grow(16 + 16 * best.byLiteral.size + 4 * branches.length);
+    if (best === null) return null;
+    grow(16 + best.open.length);
+    for (const [key, found] of best.byLiteral) grow(16 + 2 * found.length + (String(key).length >> 3));
     return best;
-}
-
-function sort(branches: Rule[], tag: string | null): Choice {
-    const choice: Choice = { tag, byLiteral: new Map(), open: [] };
-    for (const branch of branches) {
-        const rules = tag === null ? [branch] : membersOf(branch).flatMap(slot => (slot.key === tag ? [slot.rule] : []));
-        const literals = rules.map(rule => literalsOf(rule)).find(Boolean);
-        charge(64);
-        if (!literals) choice.open.push(branch);
-        for (const key of new Set(literals?.map(literal => keyOf(literal)))) {
-            if (choice.byLiteral.get(key)?.push(branch) === undefined) choice.byLiteral.set(key, [branch]);
-        }
-    }
-    return choice;
 }

@@ -3,7 +3,8 @@ import ajvFormats from 'ajv-formats';
 import { describe, expect, it } from 'vitest';
 
 import type { FormatMode, FormatName } from '../src/formats';
-import { fastFormats, formatNames, fullFormats } from '../src/formats';
+import { fastFormats } from '../src/ajv/fastFormats';
+import { fullFormats } from '../src/formats';
 
 const addFormats = ajvFormats as unknown as typeof ajvFormats.default;
 const formats = { full: fullFormats, fast: fastFormats };
@@ -62,7 +63,7 @@ describe.each(['full', 'fast'] as const)('%s formats', mode => {
     const ajv = addFormats(new Ajv({ strict: false }), { mode });
 
     it('has the names of ajv-formats', () => {
-        expect(formatNames).toEqual(Object.keys(ajv.formats));
+        expect(Object.keys(fullFormats)).toEqual(Object.keys(ajv.formats));
     });
 
     it.each(Object.keys(seeds) as FormatName[])('%s accepts what ajv-formats accepts', name => {

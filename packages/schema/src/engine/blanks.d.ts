@@ -1,5 +1,5 @@
-import type { Result } from './errors';
-import type { Check, Fault, Finding } from './scan';
+import type { Fault, Result } from './errors';
+import type { Check, Finding } from './scan';
 
 /** Checks an object. `members` alternates keys and their checks, and `seen` has a bit for each pair. */
 export type ObjectBlank = (
@@ -21,15 +21,5 @@ export type ArrayBlank = (
     item: Check
 ) => Check;
 
-// The number is how many members each copy takes.
-export function byName2(): ObjectBlank[];
-export function byKey5(): ObjectBlank[];
-export function byKey12(): ObjectBlank[];
-export function byKey24(): ObjectBlank[];
-export function byIndex(): ArrayBlank[];
-
-/** Each reads one property. */
-export function readers(): ((key: string) => (object: unknown) => unknown)[];
-
-/** Each gives a check, and the small checks that it calls, a function of their own to be inlined into. */
-export function wrappers(): ((check: Check) => Check)[];
+/** Loops for arrays, then for objects of 2 members that are read by name, and of 5 and 12 that are found by key. */
+export function blanks(): [ArrayBlank[], ...ObjectBlank[][]];

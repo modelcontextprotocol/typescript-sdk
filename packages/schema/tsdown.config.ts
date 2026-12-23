@@ -1,3 +1,4 @@
+import type { UserConfig } from 'tsdown';
 import { defineConfig } from 'tsdown';
 
 import metaSchemas from './src/ajv/meta/draft07.json' with { type: 'json' };
@@ -26,15 +27,8 @@ exports.default = (a, b) => !differ([a, b]);`,
 module.exports = unsupported.default = unsupported;`
 };
 
-export default defineConfig({
+const shared = {
     failOnWarn: 'ci-only',
-    entry: {
-        index: 'src/index.ts',
-        2019: 'src/entries/draft2019.ts',
-        2020: 'src/entries/draft2020.ts',
-        formats: 'src/entries/formats.ts',
-        mcp: 'src/provider.ts'
-    },
     format: ['esm', 'cjs'],
     fixedExtension: true,
     outDir: 'dist',
@@ -46,16 +40,30 @@ export default defineConfig({
         exports: 'named',
         footer: chunk => (chunk.isEntry && chunk.fileName.endsWith('.cjs') ? CALLABLE : '')
     },
-    plugins: [
-        {
-            name: 'refs',
-            generateBundle() {
-                for (const [name, source] of Object.entries(REFS)) this.emitFile({ type: 'asset', fileName: `refs/${name}`, source });
-                for (const [fileName, source] of Object.entries(STUBS)) this.emitFile({ type: 'asset', fileName, source });
-            }
-        }
-    ],
     dts: {
         resolver: 'tsc'
     }
-});
+} satisfies UserConfig;
+
+export default defineConfig([
+    {
+        ...shared,
+        entry: {
+            index: 'src/index.ts',
+            2019: 'src/entries/draft2019.ts',
+            2020: 'src/entries/draft2020.ts',
+            formats: 'src/entries/formats.ts'
+        },
+        plugins: [
+            {
+                name: 'refs',
+                generateBundle() {
+                    for (const [name, source] of Object.entries(REFS)) this.emitFile({ type: 'asset', fileName: `refs/${name}`, source });
+                    for (const [fileName, source] of Object.entries(STUBS)) this.emitFile({ type: 'asset', fileName, source });
+                }
+            }
+        ]
+    },
+    // Built apart, because one file loads sooner than several.
+    { ...shared, entry: { mcp: 'src/provider.ts' } }
+]);

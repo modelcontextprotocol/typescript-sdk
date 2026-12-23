@@ -2,9 +2,11 @@ import { describe, expect, test } from 'vitest';
 
 import { meter, metered } from '../src/engine/meter';
 import { stamping } from '../src/engine/stamp';
-import { isUnique } from '../src/engine/values';
+import { findTwins } from '../src/engine/values';
 import { SchemaValidator } from '../src/provider';
 import { loadCorpus } from './helpers';
+
+const isUnique = (items: unknown[]) => findTwins(items) === null;
 
 const times = <T>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
 const keyed = <T>(count: number, make: (i: number) => T) => Object.fromEntries(times(count, i => [`k${i}`, make(i)]));
@@ -75,6 +77,22 @@ test.each([
     const stepsLeft = (tier: string) => validate(schema, data, tier).valid && meter.left;
     expect(stepsLeft('shared')).toBeGreaterThan(0);
     expect(stepsLeft('generated')).toBe(stepsLeft('shared'));
+});
+
+const tagged = (tag: unknown, key = 'tag') => ({ type: 'object', properties: { [key]: { const: tag } }, required: [key] });
+
+test.each([
+    ['distinct tags', true, (i: number) => tagged(i)],
+    ['distinct tags and operands', true, (i: number) => ({ ...tagged(i), not: { required: ['other'] } })],
+    ['one tag', false, () => tagged(0)],
+    ['tags under different names', false, (i: number) => tagged(i, i === 0 ? 'tag' : `tag${i}`)],
+    ['limits on keys, which come before the tag', false, (i: number) => ({ ...tagged(i), minProperties: 1 })],
+    ['operands for values that have no tag', false, (i: number) => ({ ...tagged(i), type: ['object', 'array'], allOf: [{ minItems: 1 }] })]
+])('a union of a dozen objects with %s gets code: %s', (_, expected, branch) => {
+    const schema = { items: { anyOf: times<object>(12, branch) } };
+    const stepsLeft = (tier: string) => validate(schema, [{ tag: 0 }], tier).valid && meter.left;
+    expect(stepsLeft('shared')).toBeGreaterThan(0);
+    expect(stepsLeft('generated') !== stepsLeft('shared')).toBe(expected);
 });
 
 test('a long formatMinimum counts each time it is compared', () => {
@@ -155,4 +173,72 @@ test('a metered call finds the same duplicates in a long list', () => {
     expect(validate({ uniqueItems: true }, [...distinct, distinct[5]]).errorMessage).toBe(
         'data must NOT have duplicate items (items ## 5 and 300 are identical)'
     );
+});
+
+test('a megabyte of data fits under a hundred conditions', () => {
+    const allOf = times(100, i => ({
+        if: { properties: { type: { const: `event_${i}` } } },
+        then: { required: ['first'] }
+    }));
+    const data = times(15_000, i => ({ type: `event_${i % 100}`, first: i, second: i, third: i, fourth: i }));
+    expect(new SchemaValidator({ eval: false }).getValidator({ items: { allOf } })(data).errorMessage).toBeUndefined();
+});
+
+test('listing the branches of a union takes steps, although the first one matches', () => {
+    const anyOf = [{ const: 1 }, { const: 2 }, ...times(20_000, () => ({ type: 'string' }))];
+    const data = times(50_000, () => 1);
+    expect(validate({ items: { allOf: [{ anyOf }] } }, data).errorMessage).toBe(STEPS);
+});
+
+test('generating code does not go over a long tuple for each reference to it', { timeout: 60_000 }, () => {
+    let items: object = { type: 'string' };
+    for (let level = 0; level < 19; level++) items = { prefixItems: [items, ...times(190, () => x)] };
+    const start = performance.now();
+    expect(validate({ $defs: { x: { prefixItems: times(100_000, () => ({})) } }, items }, [0], 'generated').valid).toBe(true);
+    expect(performance.now() - start).toBeLessThan(3000);
+});
+
+test('a recursive union is told apart by a tag of several values that comes after the children', () => {
+    const children = { type: 'array', items: x };
+    const oneOf = times(8, i => ({
+        type: 'object',
+        properties: { type: { enum: times(5, j => `t${i}_${j}`) }, children },
+        required: ['type'],
+        additionalProperties: false
+    }));
+    const tree = (depth: number, i: number): object => ({
+        ...(depth > 0 && { children: [tree(depth - 1, i + 1), tree(depth - 1, i + 2)] }),
+        type: `t${i % 8}_0`
+    });
+    const data = times(2000, i => tree(3, i));
+    expect(validate({ ...children, $defs: { x: { oneOf } } }, data).errorMessage).toBeUndefined();
+});
+
+test('a pattern cannot backtrack without limit, whatever its bounds', () => {
+    const pattern = `^(a+)+$|b{${'9'.repeat(200)},2147483647}`;
+    const start = performance.now();
+    expect(validate({ pattern }, `${'a'.repeat(28)}!`).valid).toBe(false);
+    expect(performance.now() - start).toBeLessThan(3000);
+});
+
+test.each([
+    ['required', { required: [['a']] }],
+    ['required', { required: ['a', {}] }],
+    ['dependentRequired', { dependentRequired: { a: [['b']] } }],
+    ['dependencies', { $schema: 'http://json-schema.org/draft-07/schema#', dependencies: { a: [['b']] } }]
+])('a name in %s cannot be an array or an object', (keyword, schema) => {
+    expect(() => validate(schema, {})).toThrow(`${keyword} names must be strings`);
+});
+
+test('several large choices all get their tables in one call', () => {
+    const choice = (prefix: string) => ({ oneOf: times(11_000, i => ({ const: prefix + i })) });
+    const check = new SchemaValidator().getValidator({ items: { properties: { from: choice('a'), to: choice('b') } } });
+    const data = times(200, i => ({ from: `a${10_999 - i}`, to: `b${10_999 - i}` }));
+    expect(times(4, () => check(data).valid)).toEqual([true, true, true, true]);
+});
+
+test('long constants tell branches apart', () => {
+    const texts = times(1000, i => `https://example.com/${'x'.repeat(90)}${i}`);
+    const data = times(10_000, i => texts[i % 1000]);
+    expect(validate({ items: { oneOf: texts.map(text => ({ const: text })) } }, data).errorMessage).toBeUndefined();
 });

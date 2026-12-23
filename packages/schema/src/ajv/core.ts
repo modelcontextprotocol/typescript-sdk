@@ -1,8 +1,13 @@
 // Ajv's instance API: options, the schema registry, formats and keywords. Validation itself is in ../engine.
-import { compile, compileRef, equal, isMetaUri, MissingRefError, normalizeId, SchemaDocument, Settlement } from '../engine/index';
-import type { Host, Keyword, Loose, Validator } from '../engine/types';
-import { unsupported, ValidationError } from './errors';
-import { FORMAT_LIMITS, formatLimit } from './formatLimits';
+import { locate, SchemaDocument } from '../engine/document';
+import type { Loose, Validator } from '../engine/types';
+import { isMetaUri, normalizeId } from '../engine/uri';
+import { equal } from '../engine/values';
+import { FORMAT_LIMITS } from '../formatLimits';
+import { compile } from './compile';
+import { MissingRefError, unsupported, ValidationError } from './errors';
+import { formatLimit } from './formatLimits';
+import type { Host, Keyword } from './host';
 import { engineKeyword, isAnnotation, isBuiltIn, typeList } from './keywords';
 import { allowData, isPlainlyValid, withData } from './metaSchemas';
 import { Strict, unknownFormat } from './strict';
@@ -225,7 +230,10 @@ export class AjvCore {
         if (!this._fragments?.has(ref)) {
             const [baseId = ''] = ref.split('#');
             const escaped = baseId + ref.slice(baseId.length).replaceAll(/%(?![\da-f]{2})/gi, '%25');
-            const validate = this._withHost({ baseId, meta: this._find(baseId)?.meta }, host => compileRef(host, escaped));
+            const validate = this._withHost({ baseId, meta: this._find(baseId)?.meta }, host => {
+                const found = locate(host, null, escaped);
+                return found && compile(host, found[1].document, ...found);
+            });
             if (!validate) return undefined;
             const part: Entry = { schema: validate.schema, baseId, document: undefined, part: true };
             this._byId[ref] ??= part;
@@ -442,7 +450,6 @@ export class AjvCore {
             draft: this._draft,
             opts: meta ? { ...opts, ...META_OPTIONS } : opts,
             self: this,
-            Settlement,
             formats: this.formats,
             keywords: this._keywords,
             visit: null,
@@ -454,8 +461,7 @@ export class AjvCore {
             built: () => ((this._built ??= [])[meta ? 1 : 0] ??= new WeakMap()),
             unknownFormat: (name, path) => this.logger.warn(unknownFormat(name, path)),
             invalidKeyword: (name, path, errors) =>
-                this._invalid(`keyword "${name}" value is invalid at path "${path}": ${this.errorsText(errors)}`),
-            log: comment => this.logger.log(comment)
+                this._invalid(`keyword "${name}" value is invalid at path "${path}": ${this.errorsText(errors)}`)
         };
         if (meta || !(opts.strictSchema || opts.strictTypes || opts.strictTuples || opts.strictRequired)) return build(host);
         const strict = new Strict(host, opts, baseId, name => this._knows(name));

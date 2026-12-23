@@ -1,6 +1,7 @@
 // The keywords that each class knows, and what addKeyword hands to the engine.
-import type { Host, Keyword } from '../engine/types';
+import { TYPES } from '../engine/kinds';
 import { unsupported } from './errors';
+import type { Host, Keyword } from './host';
 import type { AddedKeywordDefinition, JSONType, Options } from './types';
 
 const ANNOTATIONS = new Set(
@@ -31,8 +32,6 @@ for (const [types, names] of [
         BUILT_IN.set(name, { rank: BUILT_IN.size, types, from, to: name === 'additionalItems' ? 2019 : 2020 });
     }
 }
-
-export const TYPES: ReadonlySet<unknown> = new Set(['string', 'number', 'integer', 'boolean', 'null', 'object', 'array']);
 
 export const isAnnotation = (name: string): boolean => ANNOTATIONS.has(name);
 

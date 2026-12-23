@@ -62,21 +62,28 @@ export function release(before: number): void {
     meter.held = before;
 }
 
-const unitsFor = (size: number) => Math.max(UNITS_PER_VALUE * size, Math.min(EARLY_UNITS_PER_VALUE * size, MAX_EARLY_UNITS));
+function unitsFor(data: unknown): number {
+    const size = sizeOf(data);
+    return Math.max(UNITS_PER_VALUE * size, Math.min(EARLY_UNITS_PER_VALUE * size, MAX_EARLY_UNITS));
+}
+
+// Set by metered(), so that a bundle without that function can leave out the counting too.
+let earned: typeof unitsFor | undefined;
 
 function refill(): void {
-    meter.left = meter.running ? meter.left + meter.scale * unitsFor(sizeOf(meter.data)) : UNLIMITED;
+    meter.left = meter.running ? meter.left + meter.scale * (earned?.(meter.data) ?? 0) : UNLIMITED;
     meter.data = undefined;
     if (meter.left < 0) throw new RangeError('validation takes too many steps');
 }
 
-export function metered(validate: (data: unknown) => boolean, data: unknown, scale = 1): boolean {
+export function metered<T>(validate: (data: unknown) => T, data: unknown, scale = 1): T {
     meter.left = FREE_UNITS * scale;
     meter.scale = scale;
     meter.running = true;
     meter.held = 0;
     meter.maxErrors = MAX_METERED_ERRORS;
     meter.data = data;
+    earned ??= unitsFor;
     try {
         return validate(data);
     } finally {

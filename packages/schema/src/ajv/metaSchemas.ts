@@ -1,6 +1,7 @@
 // Checking a schema against its meta-schema: the shortcut for ordinary schemas, and the $data extension.
-import type { Host, Loose } from '../engine/types';
-import { TYPES } from './keywords';
+import { TYPES } from '../engine/kinds';
+import type { Loose } from '../engine/types';
+import type { Host } from './host';
 import type { SchemaObject } from './types';
 
 const isObject = (value: unknown) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -58,7 +59,7 @@ for (const [keywords, test] of Object.entries<Test>({
 }
 
 const DATA_ID = 'https://raw.githubusercontent.com/ajv-validator/ajv/master/lib/refs/data.json#';
-const TAKES_DATA =
+export const TAKES_DATA =
     /^(const|enum|format|pattern|required|uniqueItems|multipleOf|(m|exclusiveM)(in|ax)imum|m(in|ax)(Length|Items|Properties))$/;
 
 // Edits the part of a meta-schema that describes keywords.

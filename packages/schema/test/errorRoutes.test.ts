@@ -21,7 +21,14 @@ const CASES: [schema: SchemaObject, value: unknown, keywords: string][] = [
     [{ anyOf: [TEXT, { type: 'null' }] }, 1, 'type type anyOf'],
     [{ oneOf: [TEXT, { minimum: 2 }] }, 1, 'type minimum oneOf'],
     [{ oneOf: [TEXT, { type: 'number' }, { minimum: 0 }] }, 1, 'type oneOf'],
-    [{ anyOf: [TEXT, { type: 'null' }], minimum: 2 }, 1, 'type type anyOf minimum']
+    [{ anyOf: [TEXT, { type: 'null' }], minimum: 2 }, 1, 'type type anyOf minimum'],
+    [{ anyOf: [TEXT, { type: 'number' }], minimum: 2 }, 1, 'minimum'],
+    [{ anyOf: [TEXT, { type: 'null' }], type: 'object' }, 1, 'type type type anyOf'],
+    [{ anyOf: [TEXT, { type: 'null' }], enum: ['a'] }, 1, 'enum type type anyOf'],
+    [{ anyOf: [TEXT, { type: 'null' }], not: {}, allOf: [{ minimum: 2 }] }, 1, 'not type type anyOf minimum'],
+    [{ anyOf: [TEXT], oneOf: [{ minimum: 2 }] }, 1, 'type anyOf minimum oneOf'],
+    [{ oneOf: [{ type: 'number' }, { minimum: 0 }], maximum: 0 }, 1, 'oneOf maximum'],
+    [{ type: 'object', oneOf: [{ required: ['a'] }, TEXT], properties: { b: TEXT } }, { b: 1 }, 'required type oneOf type']
 ];
 
 describe.each([false, 'always'] as const)('with eval: %s', mode => {
@@ -37,6 +44,28 @@ describe.each([false, 'always'] as const)('with eval: %s', mode => {
         const first = messages();
         expect((validate.errors ?? []).map(error => error.keyword).join(' ')).toBe(keywords);
         expect(new Set(Array.from({ length: 2000 }, messages))).toEqual(new Set([first]));
+    });
+
+    test.each(['abcx', 'cbax', 'xbca', 'bxac', 'cxab'])('errors follow the schema when the keys come as %s', order => {
+        const pair = { type: 'array', items: TEXT };
+        const validate = compile({
+            type: 'object',
+            properties: { a: pair, b: pair, c: pair },
+            required: ['d'],
+            additionalProperties: false
+        });
+        validate({ a: Object.fromEntries([...order].map(key => [key, [0, 1]])) });
+        expect(validate.errors!.map(error => `${error.keyword} ${error.instancePath}`)).toEqual([
+            'required /a',
+            'additionalProperties /a',
+            ...['a/0', 'a/1', 'b/0', 'b/1', 'c/0', 'c/1'].map(path => `type /a/${path}`)
+        ]);
+    });
+
+    test('a required property that is not enumerable counts as present', () => {
+        const validate = compile({ type: 'object', properties: { a: TEXT, b: TEXT, c: TEXT, d: TEXT }, required: ['a', 'e'] });
+        validate({ a: Object.defineProperty({}, 'a', { value: 'a' }) });
+        expect(validate.errors!.map(error => error.params)).toEqual([{ missingProperty: 'e' }]);
     });
 
     test('messages: false leaves out the message and does not validate twice', () => {

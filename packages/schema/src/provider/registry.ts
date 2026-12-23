@@ -1,5 +1,5 @@
 // The schemas that later ones can refer to. An $id belongs to the first schema that claims it, for as long as that is kept.
-import type { SchemaDocument } from '../engine/index';
+import type { SchemaDocument } from '../engine/document';
 
 // The first schemas are kept for good, and the latest for a while. Each group has these limits.
 const MAX_COUNT = 256;

@@ -160,8 +160,27 @@ export type CodeOptions = NonNullable<EngineOptions['code']> & {
 };
 
 /** See https://ajv.js.org/options.html. */
-export interface Options extends Omit<EngineOptions, 'metered'> {
+export interface Options extends EngineOptions {
+    verbose?: boolean;
+    coerceTypes?: boolean | 'array';
+    useDefaults?: boolean | 'empty';
+    removeAdditional?: boolean | 'all' | 'failing';
+    $data?: boolean;
+    $comment?: true | ((comment: string, schemaPath?: string, rootSchema?: Record<string, Loose>) => unknown);
+    discriminator?: boolean;
+    validateFormats?: boolean;
+    unicode?: boolean;
+    unicodeRegExp?: boolean;
+    multipleOfPrecision?: number;
+    ownProperties?: boolean;
+    passContext?: boolean;
+    inlineRefs?: boolean | number;
+    jsPropertySyntax?: boolean;
+    ignoreKeywordsWithRef?: boolean;
+    /** Asked first where a reference points. If there is no schema there, the reference is resolved as usual. */
+    uriResolver?: { resolve(base: string, reference: string): string; parse?: unknown; serialize?: unknown };
     strict?: boolean | 'log';
+    strictNumbers?: boolean | 'log';
     strictSchema?: boolean | 'log';
     strictTypes?: boolean | 'log';
     strictTuples?: boolean | 'log';

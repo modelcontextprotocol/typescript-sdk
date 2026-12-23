@@ -1,8 +1,11 @@
 // A Worker that validates the same cases with schemas compiled at startup and in a request, and counts its uses of eval.
+import { traffic } from '../../src/engine/validator';
 import { SchemaValidator } from '../../src/provider';
 import type { CorpusCase } from '../helpers';
 
 declare const CASES: CorpusCase[];
+
+traffic.work = 500;
 
 const evals = { allowed: 0, refused: 0 };
 function counted(target: FunctionConstructor, args: string[]) {

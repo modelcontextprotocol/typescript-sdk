@@ -1,7 +1,12 @@
 // Ajv's strict mode. Findings are collected while the engine reads a schema, and reported afterwards in Ajv's order.
-import { isMetaUri, resolveUri } from '../engine/index';
-import type { Host, Loose, SchemaObject } from '../engine/types';
+import type { Loose, SchemaObject } from '../engine/types';
+import { isMetaUri, resolveUri } from '../engine/uri';
+import { escapeKey } from '../engine/values';
+import { TENTATIVE } from './extensions';
+import type { Host } from './host';
 import { BUILT_IN, isBuiltIn } from './keywords';
+import { sizeOf } from './paths';
+import { accessor } from './place';
 import type { Logger, Options } from './types';
 
 interface Place {
@@ -51,18 +56,11 @@ function overlaps(wanted: string[], possible: string[]): boolean {
     return false;
 }
 
-function refers(value: Loose): boolean {
-    return (
-        typeof value === 'object' &&
-        Object.keys(value ?? {}).some(key => /^\$(ref|(dynamic|recursive)(Ref|Anchor))$/.test(key) || refers(value[key]))
-    );
-}
-
 function pathOf(place: Place): string {
     const { schema, parent, keyword, key } = place;
     if (!parent) return '#';
-    if (keyword === '$ref') return (place.path ??= refers(schema) ? '#' : key!);
-    const step = key === undefined ? '' : `/${encodeURIComponent(key.toWellFormed().replaceAll('~', '~0').replaceAll('/', '~1'))}`;
+    if (keyword === '$ref') return (place.path ??= sizeOf(schema) === Infinity ? '#' : key!);
+    const step = key === undefined ? '' : `/${encodeURIComponent(escapeKey(key.toWellFormed()))}`;
     return (place.path ??= `${pathOf(parent)}/${keyword}${step}`);
 }
 
@@ -91,10 +89,7 @@ function position(place: Place, keyword: string): string {
 function isOptional(place: Place): boolean {
     const { parent, keyword } = place;
     if (!parent || standsAlone(place)) return false;
-    return (
-        (/^(anyOf|oneOf|not|if|contains|propertyNames)$/.test(keyword) && !(keyword === 'oneOf' && parent.schema.discriminator)) ||
-        isOptional(parent)
-    );
+    return (TENTATIVE.test(keyword) && !(keyword === 'oneOf' && parent.schema.discriminator)) || isOptional(parent);
 }
 
 // Whether a subschema has no keyword that could fail.
@@ -254,8 +249,7 @@ const tuple =
 function checkDefaults(members: SchemaObject, opts: Options, add: Add, place: Place): void {
     if (!opts.useDefaults || !isOptional(place)) return;
     for (const key in members) {
-        const access = /^[a-z$_][\w$]*$/i.test(key) ? `.${key}` : `[${Array.isArray(members) ? key : JSON.stringify(key)}]`;
-        if (members[key]?.default !== undefined) add(`default is ignored for: data${access}`);
+        if (members[key]?.default !== undefined) add(`default is ignored for: data${Array.isArray(members) ? `[${key}]` : accessor(key)}`);
     }
 }
 

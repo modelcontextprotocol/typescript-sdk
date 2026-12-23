@@ -1,171 +1,135 @@
 // Splitting a rule in two keeps its ordinary keywords in the shared loops when it also has rare ones.
-import { unevaluatedKeys } from './keywords';
-import { ARRAY, QUIET } from './kinds';
-import { charge, chargeLookup, chargeObject } from './meter';
-import type { Extra, Pattern } from './rule';
-import { ALWAYS, CONST, ENUM, LARGE, Rule, UNEVALUATED } from './rule';
-import { check, read } from './scan';
+import { cache, grow } from './growth';
+import type { Step } from './keywords';
+import { matches, propertiesOf } from './keywords';
+import { ANY, ARRAY, kindOf, OBJECT, OTHER } from './kinds';
+import { charge, chargeKeys, chargeLookup } from './meter';
+import type { Logic } from './rule';
+import { ALWAYS, CONST, ENUM, LARGE, LOGIC, Rule, Slot, UNEVALUATED, WIDE } from './rule';
+import { read } from './scan';
+import { membersOf } from './tags';
 import type { Loose } from './types';
-import { has, isUnique } from './values';
+import { has } from './values';
+import { passes, stepsFor } from './walk';
 
-type Test = (v: Loose) => boolean;
-type MaybeTest = Test | false | null | undefined;
+const SPLIT_UNITS = 100;
+const ORDINARY = /^(?:type|properties|required|propertyNames|m(?:in|ax)(?:Items|Properties))$/;
+const TESTED = /^(?:contains|depend|patternProperties|additionalProperties)/;
+const COMBINING = /^(?:\$ref|not|if|...Of)$/;
+const NO_LOGIC = {
+    body: ALWAYS,
+    refs: [],
+    not: null,
+    anyOf: null,
+    oneOf: null,
+    allOf: [],
+    condition: null,
+    whenTrue: null,
+    whenFalse: null,
+    visits: 0,
+    choice: null,
+    test: null
+};
 
-// A value is valid if `common` accepts it and then `rare` does. Neither explains a failure.
-export interface Split {
-    common: Rule;
-    rare: Test;
-    // What is left of `rare` once tuples and dependencies have been checked.
-    others: MaybeTest;
-}
+const madeOf = (...fields: unknown[]): Rule =>
+    Object.assign(new Rule(null, '', '', undefined, OBJECT), { pass: 0, flags: OBJECT }, ...fields);
 
-const RARE = /^(?:(?:prefix|additional|unique)Items|contains|(?:pattern|unevaluated)Properties|dependen\w+|steps|fusions|choices)$/;
-const UNSPLITTABLE = ['unevaluatedItems', 'precision', 'custom', 'discriminator', '$comment', 'itemDefaults', 'propertyDefaults'] as const;
-const MAX_NAMES = 256;
-const MAX_BRANCHES = 16;
-const FEW_NAMES = 32;
-
-const passes = (rule: Rule, v: unknown) => check(rule, v, QUIET) === null;
-const clone = (rule: Rule, changes: Partial<Rule>) => Object.assign(new Rule(null, '', '', undefined, 0), rule, changes);
-const both = (a: MaybeTest, b: MaybeTest): MaybeTest => (a && b ? v => a(v) && b(v) : a || b);
-
-// Splits a rule for values that are `kinds`: ARRAY or OBJECT. Null if there is no need or no way to.
-export function split(rule: Rule, kinds: number): Split | null {
+// A combination with the same verdicts as the rule, for a kind of value that only the walker could judge otherwise.
+export function split(rule: Rule, kind: number): Logic | null {
     const { extra, logic } = rule;
-    if (extra === null || rule.flags & (CONST | ENUM) || UNSPLITTABLE.some(name => extra[name])) return null;
-    if ((rule.types & rule.flags & ~rule.plain & kinds) === 0) return null;
-    if (logic !== null && (kinds === ARRAY || !extra.unevaluatedProperties)) return null;
-    if (kinds !== ARRAY && !slotsSuffice(rule)) return null;
-    const others = kinds === ARRAY ? arrayTest(rule) : objectTest(rule);
-    const rare = both(kinds === ARRAY ? tupleTest(extra.prefixItems, extra.additionalItems ?? rule.items) : dependentTest(rule), others);
-    if (!rare) return null;
+    if ((kind & (ARRAY | OBJECT) & rule.types & rule.flags & ~rule.plain) === 0 || rule.flags & (CONST | ENUM)) return null;
+    if (extra!.split !== undefined) return extra!.split;
+    const { prefixItems, patternProperties, required = [] } = extra!;
+    // Slots cannot weigh a name that is required twice or too many names, or tell whether a pattern declares one that is only required.
+    const weighed = rule.slots().filter(slot => slot.weight > 0 && (slot.rank > 0 || !patternProperties));
+    if (rule.needed > LARGE || weighed.length < required.length) return cache(extra!, 'split', null, 0);
 
-    const own = logic?.body ?? rule;
-    const kept = Object.fromEntries(Object.entries(extra).filter(([name]) => !RARE.test(name)));
-    const changes = { items: extra.prefixItems ? null : own.items, rest: extra.patternProperties ? null : own.rest };
-    const body = clone(own, { ...changes, extra: kept, flags: own.flags & ~UNEVALUATED, plain: own.plain | (own.types & kinds) });
-    if (logic === null) return { common: body, rare, others };
-    const flags = rule.flags & ~UNEVALUATED;
-    return { common: clone(rule, { ...changes, extra: { ...kept }, flags, logic: { ...logic, body } }), rare, others };
-}
-
-function arrayTest({ extra }: Rule): MaybeTest {
-    const { contains, minContains = 1, maxContains = Infinity, uniqueItems } = extra!;
-    return both(contains && containsTest(contains, minContains, maxContains), uniqueItems && isUnique);
-}
-
-function tupleTest(tuple: Extra['prefixItems'], rest: Rule | null): MaybeTest {
-    if (!tuple) return undefined;
-    return v => {
-        const end = rest === null ? Math.min(v.length, tuple.length) : v.length;
-        charge(end);
-        for (let i = 0; i < end; i++) if (!passes(i < tuple.length ? tuple[i]! : rest!, v[i])) return false;
-        return true;
+    const steps = stepsFor(rule).filter(step => step.kinds & (ARRAY | OBJECT) && !COMBINING.test(step.keyword));
+    const ordinary = steps.filter(({ keyword }) =>
+        keyword === 'items' ? !prefixItems : keyword === 'additionalProperties' ? !patternProperties : ORDINARY.test(keyword)
+    );
+    const rare = steps.filter(step => !ordinary.includes(step) && !TESTED.test(step.keyword));
+    const part = (steps: Step[], changes?: Partial<Rule>) => madeOf(rule, changes, { extra: { ...extra, split: null, steps } });
+    const body = part(ordinary, {
+        items: prefixItems ? null : rule.items,
+        rest: patternProperties ? null : rule.rest,
+        logic: null,
+        flags: rule.flags & ~UNEVALUATED,
+        types: rule.types & (ARRAY | OBJECT),
+        plain: rule.types & (ARRAY | OBJECT)
+    });
+    const parts: Logic = {
+        ...(logic ?? NO_LOGIC),
+        body: ordinary.some(step => step.keyword !== 'type') ? body : ALWAYS,
+        allOf: [...(logic?.allOf ?? []), ...(rare.length > 0 ? [shortcut(rule, part(rare))] : [])],
+        test: ordinary.length + rare.length < steps.length ? testOf(rule) : null
     };
+    return cache(extra!, 'split', parts, SPLIT_UNITS + 6 * steps.length + parts.allOf.length);
 }
 
-function containsTest(wanted: Rule, min: number, max: number): Test {
+function accepts(rule: Rule, v: unknown): boolean {
+    charge(1);
+    return passes(rule, v, kindOf(v));
+}
+
+// The walker's verdict on the keywords in TESTED, without its errors.
+function testOf(rule: Rule): (v: Loose) => boolean {
+    const { rest } = rule;
+    const {
+        contains,
+        minContains = 1,
+        maxContains = Infinity,
+        patternProperties,
+        dependencies,
+        dependentRequired,
+        dependentSchemas
+    } = rule.extra!;
+    const dependents = [dependencies, dependentRequired, dependentSchemas].flatMap(entries => entries ?? []);
+    const declared = propertiesOf(rule);
+    grow(20 + dependents.length);
     return v => {
         let count = 0;
-        charge(v.length);
-        for (let i = 0; i < v.length && (count < min || max !== Infinity); i++) if (passes(wanted, v[i])) count++;
-        return count >= min && count <= max;
-    };
-}
-
-// Slots cannot weigh a name that is required twice or too many names, or tell whether a pattern declares one that is only required.
-function slotsSuffice(rule: Rule): boolean {
-    const { required, patternProperties } = rule.extra!;
-    const slots = rule.slots();
-    if (rule.needed > LARGE) return false;
-    if (required && (required as string[]).length !== slots.filter(slot => slot.weight > 0).length) return false;
-    return !patternProperties || rule.rest === null || slots.every(slot => slot.rank > 0);
-}
-
-function objectTest(rule: Rule): MaybeTest {
-    const { patternProperties, unevaluatedProperties } = rule.extra!;
-    return both(
-        patternProperties && patternTest(rule, patternProperties),
-        unevaluatedProperties && unevaluatedTest(rule, unevaluatedProperties)
-    );
-}
-
-function patternTest(rule: Rule, patterns: [Pattern, Rule][]): Test {
-    const { rest } = rule;
-    const names = new Set(rule.slots().map(slot => slot.key));
-    return v => {
-        chargeObject(v);
+        let valid = true;
+        if (Array.isArray(v)) {
+            if (!contains) return true;
+            for (let i = 0; i < v.length && (maxContains === Infinity ? count < minContains : count <= maxContains); i++)
+                if (accepts(contains, v[i])) count++;
+            return count >= minContains && count <= maxContains;
+        }
+        for (let i = 0; valid && i !== dependents.length; i++) {
+            charge(4);
+            if (!has(v, dependents[i]![0])) continue;
+            const needs = dependents[i]![1];
+            if (Array.isArray(needs)) {
+                charge(4 * needs.length);
+                for (let j = 0; j !== needs.length; j++) valid &&= has(v, needs[j]!);
+            } else valid = accepts(needs, v);
+        }
+        if (!patternProperties) return valid;
         for (const key in v) {
-            charge(patterns.length * (1 + (key.length >> 3)));
-            chargeLookup(key, names.size);
-            const member = read(v, key);
-            let declared = rest === null;
-            for (const entry of patterns) {
-                if (!entry[0].test(key)) continue;
-                if (!passes(entry[1], member)) return false;
-                declared = true;
+            count++;
+            let additional = rest !== null;
+            for (let i = 0; valid && i !== patternProperties.length; i++) {
+                if (!matches(patternProperties[i]![0], key)) continue;
+                additional = false;
+                valid = accepts(patternProperties[i]![1], read(v, key));
             }
-            if (!declared && !names.has(key) && !(rest && passes(rest, member))) return false;
+            if (!additional || !valid) continue;
+            chargeLookup(key, rule.size);
+            valid = declared.has(key) || (rest !== false && accepts(rest!, read(v, key)));
         }
-        return true;
+        chargeKeys(count);
+        return valid;
     };
 }
 
-export function dependentsOf({ extra }: Rule): [string, string[] | Rule][] {
-    return [extra!.dependencies, extra!.dependentRequired, extra!.dependentSchemas].flatMap(entries => entries ?? []);
-}
-
-function dependentTest(rule: Rule): MaybeTest {
-    const entries = dependentsOf(rule);
-    if (entries.length === 0) return undefined;
-    const names = entries.reduce((sum, [, needs]) => sum + 1 + (Array.isArray(needs) ? needs.length : 0), 0);
-    return v => {
-        charge(4 * names);
-        return entries.every(
-            ({ 0: key, 1: needs }) => !has(v, key) || (Array.isArray(needs) ? needs.every(name => has(v, name)) : passes(needs, v))
-        );
-    };
-}
-
-function unevaluatedTest(rule: Rule, rest: Rule): Test {
-    const names = certainNames(rule);
-    // Most objects have only keys that the rule itself, or one branch with it, evaluates.
-    const likely = [ALWAYS, ...(rule.logic?.oneOf ?? []), ...(rule.logic?.anyOf ?? [])]
-        .slice(0, MAX_BRANCHES)
-        .map(branch => ({ branch, covered: [...new Set([...names, ...certainNames(branch)])] }))
-        .filter(({ covered }) => covered.length <= FEW_NAMES);
-    return v => {
-        for (const { branch, covered } of likely) if (keysAmong(covered, v) && (branch === ALWAYS || passes(branch, v))) return true;
-        const left = [];
-        chargeObject(v);
-        for (const key in v) if (!names.has(key)) left.push(key);
-        return unevaluatedKeys(rule, v, left, branch => passes(branch, v)).every(key => passes(rest, v[key]));
-    };
-}
-
-// The names are searched as a ring, like slots.
-function keysAmong(names: string[], object: object): boolean {
-    let i = 0;
-    chargeObject(object);
-    for (const key in object) {
-        let left = names.length;
-        while (left > 0 && names[i] !== key) {
-            left--;
-            if (++i === names.length) i = 0;
-        }
-        if (left === 0) return false;
+// No property is unevaluated if all of them are declared by subschemas that always apply.
+function shortcut(rule: Rule, rare: Rule): Rule {
+    if (rare.extra!.steps!.some(step => step.keyword !== 'unevaluatedProperties')) return rare;
+    const condition = madeOf({ rest: false });
+    for (const key of new Set(membersOf(rule).map(slot => slot.key))) {
+        if (condition.size < WIDE) condition.first = new Slot(condition.first, key, ++condition.size, ALWAYS, ANY & ~OTHER);
     }
-    return true;
-}
-
-// Some or all of the properties that a rule evaluates whichever of its branches apply.
-export function certainNames(rule: Rule): Set<string> {
-    const names = new Set<string>();
-    const parts = new Set([rule]);
-    for (const part of parts) {
-        if (names.size + part.size > MAX_NAMES || parts.size > MAX_NAMES) break;
-        for (const slot of part.slots()) if (slot.rank > 0) names.add(slot.key);
-        if (part.logic !== null) for (const operand of [...part.logic.refs, ...part.logic.allOf]) parts.add(operand);
-    }
-    return names;
+    grow(2 * SPLIT_UNITS);
+    return madeOf({ plain: 0, types: ANY, flags: LOGIC, logic: { ...NO_LOGIC, condition, whenFalse: rare } });
 }
