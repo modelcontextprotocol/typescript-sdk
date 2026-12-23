@@ -1,5 +1,17 @@
 import { SdkError, SdkErrorCode } from '../errors/sdkErrors';
-import type { AuthInfo, JSONRPCNotification, JSONRPCRequest, JSONRPCResponse, RequestId, Result } from '../types/index';
+import type {
+    AuthInfo,
+    HandlerResultTypeMap,
+    JSONRPCNotification,
+    JSONRPCRequest,
+    JSONRPCResponse,
+    NotificationMethod,
+    NotificationTypeMap,
+    RequestId,
+    RequestMethod,
+    RequestTypeMap,
+    Result
+} from '../types/index';
 import {
     CLIENT_CAPABILITIES_META_KEY,
     CLIENT_INFO_META_KEY,
@@ -11,45 +23,95 @@ import type { WireCodec } from '../wire/codec';
 import { isSpecNotificationMethod, isSpecRequestMethod } from '../wire/codec';
 import type { Transport, TransportSendOptions } from './transport';
 
+type Middleware<MessageT, ContextT, NextT, ResultT> = (message: MessageT, ctx: ContextT, next: NextT) => ResultT | Promise<ResultT>;
+type AnyMessage = JSONRPCRequest | JSONRPCNotification;
+
+export type MiddlewareMethod = RequestMethod | NotificationMethod | (string & {});
+
+/** What middleware knows about a notification. */
+export interface NotificationContext {
+    /** The HTTP caller that sent the notification, or that gets it through `mcpReq.notify` or a listen stream. */
+    readonly http?: { readonly authInfo?: AuthInfo };
+    /** Only a received request has this. */
+    readonly mcpReq?: undefined;
+    /** Only a sent request has this. */
+    readonly signal?: undefined;
+}
+
+/** What middleware knows about a request this side sends. */
+export interface OutgoingRequestContext {
+    /** Aborts once the caller stops waiting, as on a cancellation, timeout or close. */
+    readonly signal: AbortSignal;
+    /** Only a notification or a received request has this. */
+    readonly http?: undefined;
+}
+
 /**
- * Middleware around one request this side sends (see `Protocol.useOutgoing`).
- * `next` sends it, once, and yields the peer's unvalidated result. `ctx.signal`
- * aborts once the caller stops waiting, as on a cancellation, timeout or close.
+ * Middleware around a message this side receives (see `Protocol.useIncoming`).
+ * Without a core method `M`, the message may be a request or a notification.
  *
  * @experimental
  */
-export type OutgoingMiddleware = (
-    request: JSONRPCRequest,
-    ctx: { readonly signal: AbortSignal },
-    next: (request: JSONRPCRequest) => Promise<Result>
-) => Result | Promise<Result>;
+export type IncomingMiddleware<ContextT, M extends string = string> = [M] extends [RequestMethod]
+    ? Middleware<JSONRPCRequest, ContextT, (request: JSONRPCRequest, ctx?: ContextT) => Promise<Result>, Result>
+    : [M] extends [NotificationMethod]
+      ? Middleware<JSONRPCNotification, NotificationContext, (notification: JSONRPCNotification) => Promise<unknown>, unknown>
+      : Middleware<
+            AnyMessage,
+            ContextT | NotificationContext,
+            (message: AnyMessage, ctx?: ContextT | NotificationContext) => Promise<Result>,
+            Result | void
+        >;
 
 /**
- * Middleware around one notification (see `Protocol.useNotification`). Call
- * `next` before any `await` to forward it, or return without calling to drop it.
+ * Middleware around a message this side sends (see `Protocol.useOutgoing`).
+ * Without a core method `M`, the message may be a request or a notification.
  *
  * @experimental
  */
-export type NotificationMiddleware = (
-    notification: JSONRPCNotification,
-    ctx: {
-        /** Whether this side is receiving or sending the notification. */
-        readonly direction: 'incoming' | 'outgoing';
-        /** The caller that sent the notification, or whose request it is sent for with `ctx.mcpReq.notify`. */
-        readonly authInfo?: AuthInfo;
-    },
-    next: (notification: JSONRPCNotification) => Promise<void>
-) => void | Promise<void>;
+export type OutgoingMiddleware<M extends string = string> = [M] extends [RequestMethod]
+    ? OutgoingRequestMiddleware<M>
+    : [M] extends [NotificationMethod]
+      ? Middleware<NotificationTypeMap[M], NotificationContext, (notification: NotificationTypeMap[M]) => Promise<unknown>, unknown>
+      : Middleware<AnyMessage, OutgoingRequestContext | NotificationContext, (message: AnyMessage) => Promise<Result>, Result | void>;
 
-interface PendingRequest {
+export type OutgoingRequestMiddleware<M extends RequestMethod> = Middleware<
+    RequestTypeMap[M],
+    OutgoingRequestContext,
+    (request: RequestTypeMap[M]) => Promise<HandlerResultTypeMap[M]>,
+    HandlerResultTypeMap[M]
+>;
+
+/** The middleware hooks of an extension's context. They run outside the application's middleware. */
+export interface ExtensionMiddlewareHooks<ContextT> {
+    /** Middleware around each `method` request or notification this side receives. See `Protocol.useIncoming`. */
+    useIncoming(method: RequestMethod, middleware: IncomingMiddleware<ContextT, RequestMethod>): void;
+    /** The same, for a notification or a custom method. */
+    useIncoming<M extends MiddlewareMethod>(method: M, middleware: IncomingMiddleware<ContextT, M>): void;
+    useIncoming(method: MiddlewareMethod, middleware: IncomingMiddleware<ContextT>): void;
+    /** Middleware around each `method` request or notification this side sends. See `Protocol.useOutgoing`. */
+    useOutgoing<M extends RequestMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
+        method: M,
+        middleware: F
+    ): void;
+    /** The same, for a notification or a custom method. */
+    useOutgoing<M extends MiddlewareMethod, F extends OutgoingMiddleware<M> = OutgoingMiddleware<M>>(method: M, middleware: F): void;
+    useOutgoing(method: MiddlewareMethod, middleware: OutgoingMiddleware): void;
+}
+
+export interface PendingRequest {
     signal: AbortSignal;
     codec: WireCodec;
     onresponse: (response: JSONRPCResponse) => void;
     // Tells the peer to stop when middleware finishes without waiting for the response.
-    cancel?: () => void;
+    cancel?: (sentId: RequestId) => void;
+    // The id for a retry. A stream and the negotiation probe can't be retried.
+    nextId?: () => RequestId;
+    // The headers for the params as middleware left them.
+    headers?: (params: JSONRPCRequest['params']) => TransportSendOptions['headers'];
 }
 
-type Kinds = { useOutgoing: OutgoingMiddleware; useNotification: NotificationMiddleware };
+type Direction = 'incoming' | 'outgoing';
 
 const SDK_META_KEYS = new Set([
     PROTOCOL_VERSION_META_KEY,
@@ -60,7 +122,7 @@ const SDK_META_KEYS = new Set([
 ]);
 
 // Middleware replaces only the params, and the `_meta` keys the SDK routes by come back if it drops them.
-function paramsReplacer<T extends JSONRPCRequest | JSONRPCNotification>(message: T): (changed: T) => T {
+function paramsReplacer<T extends AnyMessage>(message: T): (changed: AnyMessage) => T {
     const { params: original, ...envelope } = message;
     const kept = Object.entries(original?._meta ?? {}).filter(([key]) => SDK_META_KEYS.has(key));
     return ({ params }) => {
@@ -72,28 +134,25 @@ function paramsReplacer<T extends JSONRPCRequest | JSONRPCNotification>(message:
 }
 
 // Keeps a `next` that middleware never awaits from becoming an unhandled rejection.
-function handled<T>(promise: Promise<T>): Promise<T> {
+export function handled<T>(promise: Promise<T>): Promise<T> {
     promise.catch(() => {});
     return promise;
 }
 
-// The `useOutgoing` and `useNotification` middleware of one client or server; package-internal.
+// Runs the middleware on everything but a received request, which `Protocol` dispatches; package-internal.
 export class WireMiddleware {
-    private _entries: Array<{ kind: keyof Kinds; method: string; middleware: unknown; owner: 'extension' | 'app' }> = [];
+    private _entries: Array<{ direction: Direction; method: string; middleware: OutgoingMiddleware; owner: 'extension' | 'app' }> = [];
     private readonly _awaiting = new Map<string, (response: JSONRPCResponse) => void>();
+    // From the id a call started with to the id it is waiting on, which a retry changes.
+    private readonly _sentIds = new Map<string, RequestId>();
+    // The calls that only their middleware may answer.
+    private readonly _running = new Set<string>();
     private readonly _held = new Set<string>();
 
     constructor(private readonly _onerror: (error: Error) => void) {}
 
-    add<K extends keyof Kinds>(kind: K, method: string, middleware: Kinds[K], owner: 'extension' | 'app'): () => void {
-        if (typeof middleware !== 'function') throw new TypeError(`${kind}: middleware is required`);
-        if (kind === 'useOutgoing' && isSpecNotificationMethod(method)) {
-            throw new TypeError(`useOutgoing: "${method}" is a notification; wrap it with useNotification()`);
-        }
-        if (kind === 'useNotification' && isSpecRequestMethod(method)) {
-            throw new TypeError(`useNotification: "${method}" is a request; wrap it with use() or useOutgoing()`);
-        }
-        const entry = { kind, method, middleware, owner };
+    add(direction: Direction, method: string, middleware: OutgoingMiddleware, owner: 'extension' | 'app'): () => void {
+        const entry = { direction, method, middleware, owner };
         const index = owner === 'app' ? this._entries.length : this._entries.filter(other => other.owner === 'extension').length;
         this._entries.splice(index, 0, entry);
         return () => {
@@ -101,54 +160,62 @@ export class WireMiddleware {
         };
     }
 
-    has(kind: keyof Kinds, method: string): boolean {
-        return this._entries.some(entry => entry.kind === kind && entry.method === method);
+    has(direction: Direction, method: string): boolean {
+        return this._entries.some(entry => entry.direction === direction && entry.method === method);
     }
 
-    private _stack<K extends keyof Kinds>(kind: K, method: string): Kinds[K][] {
-        return this._entries.filter(entry => entry.kind === kind && entry.method === method).map(entry => entry.middleware as Kinds[K]);
+    private _stack(direction: Direction, message: AnyMessage): OutgoingMiddleware[] {
+        const { method } = message;
+        // Middleware on a core method is typed for one kind of message.
+        if ('id' in message ? isSpecNotificationMethod(method) : isSpecRequestMethod(method)) return [];
+        return this._entries.filter(entry => entry.direction === direction && entry.method === method).map(entry => entry.middleware);
     }
 
     // `deliver` runs before this returns or not at all, which keeps messages in order without a queue.
-    notify(
+    async notify(
+        direction: Direction,
         notification: JSONRPCNotification,
-        ctx: Parameters<NotificationMiddleware>[1],
+        authInfo: AuthInfo | undefined,
         deliver: (notification: JSONRPCNotification) => Promise<void> | undefined
     ): Promise<void> {
-        const stack = this._stack('useNotification', notification.method);
-        const run = async (index: number, message: JSONRPCNotification): Promise<void> => {
+        const stack = this._stack(direction, notification);
+        const ctx: NotificationContext = authInfo === undefined ? {} : { http: { authInfo } };
+        const run = async (index: number, message: JSONRPCNotification): Promise<unknown> => {
             const middleware = stack[index];
             if (middleware === undefined) return deliver(message);
             const withParams = paramsReplacer(message);
-            const forwarded: Promise<void>[] = [];
+            const forwarded: Promise<Result>[] = [];
             let late = false;
-            const next = (changed: JSONRPCNotification): Promise<void> => {
+            // Yields an empty result, so middleware shared with requests can read it.
+            const next = (changed: AnyMessage): Promise<Result> => {
                 if (late) {
                     this._onerror(
-                        new Error(`useNotification: dropped "${message.method}"; call next() before any await, so it stays in order`)
+                        new Error(`Middleware dropped "${message.method}"; call next() before any await, so notifications stay in order`)
                     );
-                    return Promise.resolve();
+                    return Promise.resolve({});
                 }
-                const promise = handled(run(index + 1, withParams(changed)));
+                const promise = handled(run(index + 1, withParams(changed)).then(() => ({})));
                 forwarded.push(promise);
                 return promise;
             };
             try {
-                return middleware(message, ctx, next) ?? Promise.all(forwarded).then(() => {});
+                return middleware(message, ctx, next) ?? Promise.all(forwarded);
             } finally {
                 late = true;
             }
         };
-        return run(0, notification);
+        await run(0, notification);
     }
 
     // Hands a response to the middleware waiting for it; false when none is.
     claim(response: JSONRPCResponse): boolean {
-        const id = String(response.id);
-        const resolve = this._awaiting.get(id);
-        if (resolve === undefined) return false;
-        this._awaiting.delete(id);
-        resolve(response);
+        // `Protocol` matches ids as numbers, so "01" is request 1.
+        const ids = [String(response.id), String(Number(response.id))];
+        const resolve = ids.map(id => this._awaiting.get(id)).find(Boolean);
+        if (resolve !== undefined) resolve(response);
+        else if (ids.some(id => this._running.has(id)))
+            this._onerror(new Error(`Received an unexpected response for request ${response.id}`));
+        else return false;
         return true;
     }
 
@@ -161,8 +228,9 @@ export class WireMiddleware {
         this._held.clear();
     }
 
-    isAwaiting(id: RequestId): boolean {
-        return this._awaiting.has(String(id));
+    // The id of the request the peer has yet to answer for the call that started as `id`.
+    awaitedId(id: RequestId): RequestId | undefined {
+        return this._sentIds.get(String(id));
     }
 
     // `transport.send` with middleware around it: its answer goes to `onresponse`, and what it throws fails the send.
@@ -170,69 +238,104 @@ export class WireMiddleware {
         transport: Pick<Transport, 'send'>,
         request: JSONRPCRequest,
         options: TransportSendOptions | undefined,
-        { signal, codec, onresponse, cancel }: PendingRequest
+        { signal, codec, onresponse, cancel, nextId, headers }: PendingRequest
     ): Promise<void> {
-        const stack = this._stack('useOutgoing', request.method);
+        const stack = this._stack('outgoing', request);
         if (stack.length === 0) return transport.send(request, options);
 
         const { id, method } = request;
-        let spent = false;
+        const key = String(id);
+        this._running.add(key);
+        signal.addEventListener('abort', () => this._running.delete(key), { once: true });
+        let sent = false;
+        let failure: unknown;
+        let finished = false;
         let response: JSONRPCResponse | undefined;
         let peerError: ProtocolError | undefined;
+        const stopWaiting = (): RequestId | undefined => {
+            const sentId = this._sentIds.get(key);
+            this._sentIds.delete(key);
+            this._awaiting.delete(String(sentId));
+            return sentId;
+        };
         const exchange = async (message: JSONRPCRequest): Promise<Result> => {
             signal.throwIfAborted();
-            if (spent) throw new Error(`useOutgoing: next() sends "${request.method}" once, before the middleware returns`);
-            spent = true;
-            const onRequestStreamEnd =
-                options?.onRequestStreamEnd &&
-                (() => {
-                    // A response that middleware still holds decides how the stream ended.
-                    if (this.isAwaiting(id)) options.onRequestStreamEnd?.();
-                });
+            if (finished || this._sentIds.has(key)) {
+                throw new Error(`useOutgoing: next() sends "${method}" one at a time, before the middleware returns`);
+            }
+            const sentId = sent ? nextId?.() : id;
+            if (sentId === undefined) {
+                // Yields first, so a retry loop can't starve the timeout that ends it.
+                await new Promise(resolve => setTimeout(resolve));
+                throw failure ?? new Error(`useOutgoing: next() sends "${method}" only once`);
+            }
+            const sendOptions: TransportSendOptions = {
+                ...options,
+                ...(sent && { resumptionToken: undefined }),
+                ...(headers && { headers: headers(message.params) }),
+                onRequestStreamEnd:
+                    options?.onRequestStreamEnd &&
+                    (() => {
+                        // A response that middleware still holds decides how the stream ended.
+                        if (this._sentIds.has(key)) options.onRequestStreamEnd?.();
+                    })
+            };
+            sent = true;
+            this._held.delete(key);
+            let onAbort!: () => void;
             try {
                 response = await new Promise<JSONRPCResponse>((resolve, reject) => {
-                    this._awaiting.set(String(id), received => {
-                        this._held.add(String(id));
+                    this._sentIds.set(key, sentId);
+                    this._awaiting.set(String(sentId), received => {
+                        stopWaiting();
+                        this._held.add(key);
                         resolve(received);
                     });
-                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-                    transport.send(message, { ...options, onRequestStreamEnd }).catch(reject);
+                    onAbort = () => reject(signal.reason);
+                    signal.addEventListener('abort', onAbort, { once: true });
+                    transport.send({ ...message, id: sentId }, sendOptions).catch(reject);
                 });
+            } catch (error) {
+                failure = error;
+                throw error;
             } finally {
-                this._awaiting.delete(String(id));
+                signal.removeEventListener('abort', onAbort);
+                if (this._sentIds.get(key) === sentId) stopWaiting();
             }
             if ('result' in response) return response.result;
-            peerError = ProtocolError.fromError(response.error.code, response.error.message, response.error.data);
+            failure = peerError = ProtocolError.fromError(response.error.code, response.error.message, response.error.data);
             throw peerError;
         };
         const run = async (index: number, message: JSONRPCRequest): Promise<Result> => {
             const middleware = stack[index];
             if (middleware === undefined) return exchange(message);
             const withParams = paramsReplacer(message);
-            return middleware(message, { signal }, changed => handled(run(index + 1, withParams(changed))));
+            const result = await middleware(message, { signal }, changed => handled(run(index + 1, withParams(changed))));
+            if (typeof result === 'object' && result !== null) return result;
+            throw new SdkError(SdkErrorCode.InvalidResult, `useOutgoing: middleware on "${method}" returned no result`);
         };
         const finish = () => {
-            spent = true;
-            this._held.delete(String(id));
-            if (this._awaiting.delete(String(id)) && !signal.aborted) cancel?.();
+            finished = true;
+            this._held.delete(key);
+            const sentId = stopWaiting();
+            if (sentId !== undefined && !signal.aborted) cancel?.(sentId);
         };
 
         return run(0, request).then(
             result => {
                 finish();
                 if (signal.aborted) return;
-                if (typeof result !== 'object' || result === null) {
-                    throw new SdkError(SdkErrorCode.InvalidResult, `useOutgoing: middleware on "${method}" returned no result`);
-                }
                 // A result built locally gets the fields the wire requires; a peer that left them out does not.
                 const peerOmitted = response !== undefined && 'result' in response && !('resultType' in response.result);
                 const encoded = 'resultType' in result || peerOmitted ? result : codec.encodeResult(method, result);
+                this._running.delete(key);
                 onresponse({ jsonrpc: '2.0', id, result: encoded });
             },
             error => {
                 finish();
                 if (signal.aborted) return;
                 if (peerError === undefined || error !== peerError) throw error;
+                this._running.delete(key);
                 onresponse({ jsonrpc: '2.0', id, error: { code: peerError.code, message: peerError.message, data: peerError.data } });
             }
         );

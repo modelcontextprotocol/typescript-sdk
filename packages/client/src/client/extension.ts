@@ -1,20 +1,15 @@
 import type {
     ClientCapabilities,
     ClientContext,
-    ClientOutgoingMethod,
+    ExtensionMiddlewareHooks,
     InferHandlerResult,
     JSONObject,
     Notification,
-    NotificationMethod,
-    NotificationMiddleware,
-    OutgoingMiddleware,
-    OutgoingRequestMiddleware,
     RequestMethod,
     RequestMiddleware,
     StandardSchemaV1
 } from '@modelcontextprotocol/core-internal';
 import {
-    assertSendable,
     installExtensions,
     requireCoreCapability,
     requireExtension,
@@ -67,7 +62,7 @@ export interface ClientExtension {
  *
  * @experimental
  */
-export interface ClientExtensionContext {
+export interface ClientExtensionContext extends ExtensionMiddlewareHooks<ClientContext> {
     /** The client the extension is set up on. */
     readonly client: Client;
     /** The ids of every extension on this client, in `extensions` order, including those not set up yet. */
@@ -91,26 +86,15 @@ export interface ClientExtensionContext {
     /** Declares that this extension needs a core capability of this client. `connect` rejects, naming both, when it isn't enabled by then. */
     requireCapability(name: 'elicitation' | 'roots' | 'sampling'): void;
     /**
-     * Middleware around a core request only a client sends, such as
-     * `tools/call`. Runs outside middleware the application adds, and inside
-     * middleware from extensions earlier in `extensions`. See `Client.use`.
-     */
-    use<M extends ClientOutgoingMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
-        method: M,
-        middleware: F
-    ): void;
-    /**
      * Middleware around whatever handler serves a server-to-client request
      * `method`. Throws a `TypeError` for a method it could never wrap, such as
-     * a notification or `initialize`. Runs outside middleware
+     * a notification or a request the client sends. Runs outside middleware
      * the application adds with `client.use`, and inside middleware from
      * extensions earlier in `extensions`. See `Protocol.use`.
+     *
+     * @deprecated Use `useIncoming`.
      */
     use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): void;
-    /** Middleware around each `method` request this client sends: inside all `use` middleware, outside `client.useOutgoing`. See `Protocol.useOutgoing`. */
-    useOutgoing(method: RequestMethod | (string & {}), middleware: OutgoingMiddleware): void;
-    /** Middleware around each `method` notification this client sends or receives, outside the application's. See `Protocol.useNotification`. */
-    useNotification(method: NotificationMethod | (string & {}), middleware: NotificationMiddleware): void;
     /** Registers the handler for a custom notification. Throws when `name` is a core method or already has a handler. */
     setNotificationHandler<P extends StandardSchemaV1>(
         name: string,
@@ -120,7 +104,7 @@ export interface ClientExtensionContext {
     /**
      * Registers the handler for a custom server-to-client request, like
      * `Client.setRequestHandler` with schemas, but checked: throws when `name`
-     * is a core request (wrap those with `use` instead) or notification, or when a handler
+     * is a core request (wrap those with `useIncoming` instead) or notification, or when a handler
      * already serves it, such as another extension's. Served on 2025-11-25
      * connections only: 2026-07-28 has no server-to-client request channel.
      */
@@ -166,17 +150,14 @@ function contextFor(client: Client, id: string, installed: ReadonlySet<string>):
         requireCapability(name) {
             requireCoreCapability(client, id, name, () => client['_capabilities'][name] !== undefined);
         },
-        use(method: string, middleware: unknown) {
-            useAsExtension(client, method, middleware as RequestMiddleware<ClientContext>);
-            client['_cache'].keepLocal(method);
+        use(method, middleware) {
+            useAsExtension(client, method, middleware);
         },
-        useOutgoing(method, middleware) {
-            assertSendable('client', method);
-            client['_wireMiddleware'].add('useOutgoing', method, middleware, 'extension');
-            client['_cache'].keepLocal(method);
+        useIncoming(method: string, middleware: unknown) {
+            client['_useIncoming'](method, middleware, 'extension');
         },
-        useNotification(method, middleware) {
-            client['_wireMiddleware'].add('useNotification', method, middleware, 'extension');
+        useOutgoing(method: string, middleware: unknown) {
+            client['_useOutgoing'](method, middleware, 'extension');
         },
         setNotificationHandler(name, schemas, handler) {
             setExtensionNotificationHandler(client, id, name, schemas, handler);

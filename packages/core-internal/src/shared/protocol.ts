@@ -58,14 +58,14 @@ import {
     isSpecRequestMethod,
     MODERN_WIRE_REVISION
 } from '../wire/codec';
+import type { MiddlewareHook } from './extensions';
 import { assertExtensionRequirements, extensionStateOf } from './extensions';
 import { manualInputRequiredValue, partitionInputResponses } from './inputRequiredEngine';
 import type { GuardedScope, ProtocolInstrumentation } from './instrumentation';
 import { outcomeForAbort, outcomeForError, runInScope, startScope, traceContextCarrier } from './instrumentation';
-import { isCacheableResultMethod } from './resultCacheHints';
 import type { Transport, TransportSendOptions } from './transport';
-import type { NotificationMiddleware, OutgoingMiddleware } from './wireMiddleware';
-import { WireMiddleware } from './wireMiddleware';
+import type { IncomingMiddleware, MiddlewareMethod, OutgoingMiddleware, OutgoingRequestMiddleware, PendingRequest } from './wireMiddleware';
+import { handled, WireMiddleware } from './wireMiddleware';
 
 /**
  * Callback for progress notifications.
@@ -259,26 +259,9 @@ export type RequestMiddleware<ContextT> = (
     next: (request: JSONRPCRequest, ctx: ContextT) => Promise<Result>
 ) => Result | Promise<Result>;
 
-/**
- * Middleware around a request a client sends (see `Client.use`): receives the
- * request, the call's options, and `next`, which sends it, and returns the
- * result the caller gets.
- *
- * Experimental: may change in a minor release while the extensions SEPs settle.
- *
- * @experimental
- */
-export type OutgoingRequestMiddleware<M extends RequestMethod> = (
-    request: RequestTypeMap[M],
-    call: RequestOptions,
-    next: (request: RequestTypeMap[M], call: RequestOptions) => Promise<ResultTypeMap[M]>
-) => ResultTypeMap[M] | Promise<ResultTypeMap[M]>;
-
 // Keys the option that derives headers from the params as middleware left them; package-internal.
 export const PARAM_HEADERS = Symbol('paramHeaders');
 export type MirroredRequestOptions = RequestOptions & { [PARAM_HEADERS]?: (params: Request['params']) => Record<string, string> };
-
-const ANY_RESULT: StandardSchemaV1 = { '~standard': { version: 1, vendor: 'mcp', validate: value => ({ value }) } };
 
 /**
  * Lift wire-only material out of an inbound message so handlers see exactly
@@ -979,11 +962,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
     }
 
     private _onnotificationThroughMiddleware(notification: JSONRPCNotification, extra?: MessageExtraInfo): void {
-        if (!this._wireMiddleware.has('useNotification', notification.method)) return this._onnotification(notification, extra);
+        const { method } = notification;
+        const namesRequest =
+            this._requestHandlers.has(method) && !this._notificationHandlers.has(method) && !this.fallbackNotificationHandler;
+        if (namesRequest || !this._wireMiddleware.has('incoming', method)) return this._onnotification(notification, extra);
         // `_onnotification` reports what the handler throws.
         let reported: unknown;
         this._wireMiddleware
-            .notify(notification, { direction: 'incoming', authInfo: extra?.authInfo }, message => {
+            .notify('incoming', notification, extra?.authInfo, message => {
                 const previous = this._notificationDispatch;
                 this._onnotification(message, extra);
                 if (this._notificationDispatch === previous) return;
@@ -1204,7 +1190,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 authInfo
             );
         const sendRequest = <U extends StandardSchemaV1>(r: Request, resultSchema: U, options?: RequestOptions, explicitSchema = false) =>
-            this._requestThroughMiddleware(
+            this._requestWithSchemaViaCodec(
                 this._resolveOutboundCodec(r.method),
                 r,
                 resultSchema,
@@ -1469,14 +1455,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
         if (isStandardSchema(schemaOrOptions)) {
             // Only the Tasks extension names skip the era gate here; every other spec method stays gated.
             if (!isExtensionReusedRequestMethod(request.method)) this._assertOutboundRequestInEra(codec, request.method);
-            return this._requestThroughMiddleware(codec, request, schemaOrOptions, maybeOptions, true);
+            return this._requestWithSchemaViaCodec(codec, request, schemaOrOptions, maybeOptions, true);
         }
         this._assertOutboundRequestInEra(codec, request.method);
         const validate = codecResultValidator(codec, request.method);
         if (validate === undefined) {
             throw new TypeError(`'${request.method}' is not a spec method; pass a result schema as the second argument to request().`);
         }
-        return this._requestThroughMiddleware(codec, request, validate, schemaOrOptions);
+        return this._requestWithSchemaViaCodec(codec, request, validate, schemaOrOptions);
     }
 
     /**
@@ -1550,70 +1536,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
     ): Promise<StandardSchemaV1.InferOutput<T>> {
         const codec = this._resolveOutboundCodec(request.method);
         this._assertOutboundRequestInEra(codec, request.method);
-        return this._requestThroughMiddleware(codec, request, resultSchema, options);
-    }
-
-    // The request funnel with outgoing middleware around it; multi-round-trip retries re-enter below this.
-    private _requestThroughMiddleware<T extends StandardSchemaV1>(
-        codec: WireCodec,
-        request: Request,
-        resultSchema: T,
-        options?: MirroredRequestOptions,
-        explicitSchema = false
-    ): Promise<StandardSchemaV1.InferOutput<T>> {
-        const { method } = request;
-        const stack = this._middlewareFor(method, 'outgoing');
-        if (stack.length === 0 || options?.signal?.aborted) {
-            return this._requestWithSchemaViaCodec(codec, request, resultSchema, options, explicitSchema);
-        }
-
-        // Headers that mirror params come off here and are derived again from the params middleware sends.
-        const { [PARAM_HEADERS]: paramHeaders, ...callerOptions } = options ?? {};
-        if (paramHeaders !== undefined) {
-            const mirrored = paramHeaders(request.params);
-            callerOptions.headers = Object.fromEntries(Object.entries(callerOptions.headers ?? {}).filter(([name]) => !(name in mirrored)));
-        }
-
-        type Send = (request: Request, call: RequestOptions) => Promise<unknown>;
-        let send: Send = async ({ params }, call) => {
-            // The client may have reconnected while middleware waited.
-            const current = this._resolveOutboundCodec(method);
-            this._assertOutboundRequestInEra(current, method);
-            if (!this._transport) throw new Error('Not connected');
-            if (current !== codec && !explicitSchema) resultSchema = (codecResultValidator(current, method) ?? resultSchema) as T;
-            codec = current;
-            // A caller's own schema may strip or transform the result, so it applies only after middleware.
-            const innerSchema = explicitSchema ? ANY_RESULT : resultSchema;
-            return this._requestWithSchemaViaCodec(
-                current,
-                { method, ...(params && { params }) },
-                innerSchema,
-                paramHeaders === undefined ? call : { ...call, headers: { ...call?.headers, ...paramHeaders(params) } },
-                explicitSchema
-            );
-        };
-        for (const middleware of stack.toReversed() as unknown as Array<(...args: [...Parameters<Send>, Send]) => unknown>) {
-            const next = send;
-            send = async (request, call) => middleware(request, call, next);
-        }
-
-        return send(request, callerOptions).then(async result => {
-            const resultType = isPlainObject(result) ? result['resultType'] : undefined;
-            if (resultType === 'input_required' && options?.allowInputRequired === true) return result;
-            if (resultType !== undefined && resultType !== 'complete' && !(explicitSchema && this._isAcceptedResultType(method, result))) {
-                throw new SdkError(SdkErrorCode.UnsupportedResultType, `Unsupported result type '${String(resultType)}' for ${method}`, {
-                    resultType,
-                    method
-                });
-            }
-            // The 2026-07-28 wire requires cache fields that the result types leave optional.
-            if (!explicitSchema && codec.era === MODERN_WIRE_REVISION && isCacheableResultMethod(method) && isPlainObject(result)) {
-                result = { ...result, ttlMs: result['ttlMs'] ?? 0, cacheScope: result['cacheScope'] ?? 'private' };
-            }
-            const parsed = await validateStandardSchema(resultSchema, result);
-            if (!parsed.success) throw new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${method}: ${parsed.error}`);
-            return parsed.data;
-        });
+        return this._requestWithSchemaViaCodec(codec, request, resultSchema, options);
     }
 
     /**
@@ -1625,7 +1548,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         codec: WireCodec,
         request: Request,
         resultSchema: T,
-        options?: RequestOptions,
+        options?: MirroredRequestOptions,
         // Whether an `acceptResultType` kind reaches the caller's schema (explicit-schema calls) or is refused (typed calls).
         acceptExtensionResultTypes = false
     ): Promise<StandardSchemaV1.InferOutput<T>> {
@@ -1639,7 +1562,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         let cleanupMessageId: number | undefined;
 
         // Ends `useOutgoing` middleware with the error the caller gets.
-        const wrapped = this._wireMiddleware.has('useOutgoing', request.method) ? new AbortController() : undefined;
+        const wrapped = this._wireMiddleware.has('outgoing', request.method) ? new AbortController() : undefined;
 
         // Send the request
         return new Promise<StandardSchemaV1.InferOutput<T>>((resolve, fail) => {
@@ -1732,13 +1655,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     // rejects below, but nothing goes on the wire. Only the
                     // legacy era can reach this — `initialize` is absent from the
                     // modern registry, which negotiates via `server/discover`.
-                    if (request.method !== 'initialize' && (wrapped === undefined || this._wireMiddleware.isAwaiting(messageId))) {
+                    const requestId = wrapped === undefined ? messageId : this._wireMiddleware.awaitedId(messageId);
+                    if (request.method !== 'initialize' && requestId !== undefined) {
                         this._sendNotificationMessage(
                             this._envelopeOutbound({
                                 jsonrpc: '2.0',
                                 method: 'notifications/cancelled',
                                 params: {
-                                    requestId: messageId,
+                                    requestId,
                                     reason: String(reason)
                                 }
                             }),
@@ -1841,7 +1765,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                                 codec,
                                 params === undefined ? { method: request.method } : { method: request.method, params },
                                 resultSchema,
-                                legOptions,
+                                { ...legOptions, [PARAM_HEADERS]: options?.[PARAM_HEADERS] },
                                 acceptExtensionResultTypes
                             )
                     };
@@ -1889,7 +1813,15 @@ export abstract class Protocol<ContextT extends BaseContext> {
             runInScope(scope, () =>
                 wrapped === undefined
                     ? transport.send(outbound, sendOptions)
-                    : this._sendThroughMiddleware(transport, outbound, sendOptions, wrapped.signal, requestAbort)
+                    : this._sendThroughMiddleware(transport, outbound, sendOptions, wrapped.signal, {
+                          stream: requestAbort,
+                          headers: options?.[PARAM_HEADERS],
+                          nextId: () => {
+                              if (this._transport !== transport) reject(new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed'));
+                              wrapped.signal.throwIfAborted();
+                              return this._requestMessageId++;
+                          }
+                      })
             ).catch(error => {
                 this._progressHandlers.delete(messageId);
                 scope?.end({ type: 'failed', error });
@@ -1917,14 +1849,15 @@ export abstract class Protocol<ContextT extends BaseContext> {
         request: JSONRPCRequest,
         options: TransportSendOptions,
         signal: AbortSignal,
-        stream?: AbortController
+        { stream, ...pending }: Pick<PendingRequest, 'headers' | 'nextId'> & { stream?: AbortController } = {}
     ): Promise<void> {
-        const { id: requestId, method } = request;
+        const { method } = request;
         return this._wireMiddleware.send(transport, request, options, {
             signal,
             codec: this._resolveOutboundCodec(method),
             onresponse: response => this._onresponse(response),
-            cancel: () => {
+            ...pending,
+            cancel: requestId => {
                 if (stream !== undefined || method === 'initialize') return stream?.abort();
                 const { relatedRequestId } = options;
                 this.notification({ method: 'notifications/cancelled', params: { requestId } }, { relatedRequestId }).catch(error =>
@@ -2012,10 +1945,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
     }
 
     private _sendNotificationMessage(message: JSONRPCNotification, options?: TransportSendOptions, authInfo?: AuthInfo): Promise<void> {
-        if (!this._wireMiddleware.has('useNotification', message.method)) return this._writeNotificationMessage(message, options);
-        return this._wireMiddleware.notify(message, { direction: 'outgoing', authInfo }, changed =>
-            this._writeNotificationMessage(changed, options)
-        );
+        if (!this._wireMiddleware.has('outgoing', message.method)) return this._writeNotificationMessage(message, options);
+        return this._wireMiddleware.notify('outgoing', message, authInfo, changed => this._writeNotificationMessage(changed, options));
     }
 
     /** Writes an outbound notification to the transport, observed by the instrumentation when one is configured. */
@@ -2202,7 +2133,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
      *
      * It wraps requests this side receives. A core notification
      * and a core request this side is never sent
-     * throw a `TypeError`, except the requests `Client.use` wraps on their way out.
+     * throw a `TypeError`.
      *
      * Middleware sits at the JSON-RPC level, before the handler's own
      * steps: wire-only material (the reserved `_meta` envelope keys,
@@ -2227,6 +2158,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
      * Experimental: may change in a minor release while the extensions SEPs settle.
      *
      * @returns A function that removes the middleware.
+     * @deprecated Use `useIncoming`.
      * @experimental
      */
     use(method: RequestMethod | string, middleware: RequestMiddleware<ContextT>): () => void {
@@ -2243,27 +2175,73 @@ export abstract class Protocol<ContextT extends BaseContext> {
     }
 
     /**
-     * Installs middleware around each `method` request this side sends, core or
-     * custom. It runs once per JSON-RPC request, so it sees every round of an
-     * `input_required` exchange. What it returns is validated as the peer's result.
+     * Installs middleware around each `method` request or notification this
+     * side receives, core or custom, before its params are validated.
+     *
+     * For a request, `await next(request)` runs the handler, and the middleware
+     * returns the result to send. For a notification, call `next` before any
+     * `await` to forward it, or return without calling it to drop it.
      *
      * @returns A function that removes the middleware.
      * @experimental
      */
-    useOutgoing(method: RequestMethod | (string & {}), middleware: OutgoingMiddleware): () => void {
-        return this._wireMiddleware.add('useOutgoing', method, middleware, 'app');
+    useIncoming(method: RequestMethod, middleware: IncomingMiddleware<ContextT, RequestMethod>): () => void;
+    /** The same, for a notification or a custom method. */
+    useIncoming<M extends MiddlewareMethod>(method: M, middleware: IncomingMiddleware<ContextT, M>): () => void;
+    useIncoming(method: MiddlewareMethod, middleware: IncomingMiddleware<ContextT>): () => void;
+    useIncoming(method: string, middleware: unknown): () => void {
+        return this._useIncoming(method, middleware, 'app');
     }
 
     /**
-     * Installs middleware around each `method` notification this side sends or
-     * receives, core or custom. It forwards one by calling `next` before any
-     * `await`, and drops one by not calling it.
+     * Installs middleware around each `method` request or notification this
+     * side sends, core or custom.
+     *
+     * For a request, `await next(request)` sends it and yields the peer's
+     * unvalidated result, and what the middleware returns is validated as the
+     * peer's. It runs for every round of an `input_required` exchange. For a
+     * notification, call `next` before any `await` to forward it, or return
+     * without calling it to drop it.
      *
      * @returns A function that removes the middleware.
      * @experimental
      */
-    useNotification(method: NotificationMethod | (string & {}), middleware: NotificationMiddleware): () => void {
-        return this._wireMiddleware.add('useNotification', method, middleware, 'app');
+    useOutgoing<M extends RequestMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
+        method: M,
+        middleware: F
+    ): () => void;
+    /** The same, for a notification or a custom method. */
+    useOutgoing<M extends MiddlewareMethod, F extends OutgoingMiddleware<M> = OutgoingMiddleware<M>>(method: M, middleware: F): () => void;
+    useOutgoing(method: MiddlewareMethod, middleware: OutgoingMiddleware): () => void;
+    useOutgoing(method: string, middleware: unknown): () => void {
+        return this._useOutgoing(method, middleware, 'app');
+    }
+
+    private _useIncoming(method: string, middleware: unknown, owner: 'extension' | 'app'): () => void {
+        if (typeof middleware !== 'function') throw new TypeError('useIncoming: middleware is required');
+        this.assertMiddlewareMethod(method, 'useIncoming');
+        const aroundRequest: RequestMiddleware<ContextT> = async (request, ctx, next) => {
+            const namesNotification =
+                this._notificationHandlers.has(method) && !this._requestHandlers.has(method) && !this.fallbackRequestHandler;
+            if (namesNotification) return next(request, ctx);
+            const run = middleware as IncomingMiddleware<ContextT, RequestMethod>;
+            const result = await run(request, ctx, (changed, nextCtx = ctx) => handled(next(changed, nextCtx)));
+            if (typeof result !== 'object' || result === null) throw new Error(`useIncoming: middleware on "${method}" returned no result`);
+            return result;
+        };
+        const entry = { method, middleware: aroundRequest };
+        if (!isSpecNotificationMethod(method)) (owner === 'app' ? this._requestMiddleware : this._extensionMiddleware).push(entry);
+        const remove = this._wireMiddleware.add('incoming', method, middleware as OutgoingMiddleware, owner);
+        return () => {
+            this._requestMiddleware = this._requestMiddleware.filter(other => other !== entry);
+            remove();
+        };
+    }
+
+    protected _useOutgoing(method: string, middleware: unknown, owner: 'extension' | 'app'): () => void {
+        if (typeof middleware !== 'function') throw new TypeError('useOutgoing: middleware is required');
+        this.assertMiddlewareMethod(method, 'useOutgoing');
+        return this._wireMiddleware.add('outgoing', method, middleware as OutgoingMiddleware, owner);
     }
 
     /**
@@ -2304,7 +2282,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
     /** The handler `_onrequest` dispatches `method` to, middleware included; `undefined` when there is none. */
     private _resolveRequestHandler(method: string): ((request: JSONRPCRequest, ctx: ContextT) => Promise<Result>) | undefined {
         const base = this._requestHandlers.get(method) ?? this.fallbackRequestHandler;
-        if (this._middlewareFor(method, 'incoming').length === 0) return base;
+        if (this._middlewareFor(method).length === 0) return base;
         return this._withMiddleware(
             method,
             base ??
@@ -2326,16 +2304,10 @@ export abstract class Protocol<ContextT extends BaseContext> {
     }
 
     /** Throws when middleware on `method` could never run on this side; `Client` and `Server` check. */
-    protected assertMiddlewareMethod(_method: string): void {}
-
-    // Whether middleware on `method` wraps the request this side receives or the one it sends.
-    protected _middlewareDirection(_method: string): 'incoming' | 'outgoing' {
-        return 'incoming';
-    }
+    protected assertMiddlewareMethod(_method: string, _hook?: MiddlewareHook): void {}
 
     /** The middleware for `method`, outermost first: extension middleware (`ctx.use`), then `use()`. */
-    private _middlewareFor(method: string, direction: 'incoming' | 'outgoing'): RequestMiddleware<ContextT>[] {
-        if (this._middlewareDirection(method) !== direction) return [];
+    private _middlewareFor(method: string): RequestMiddleware<ContextT>[] {
         return [...this._extensionMiddleware, ...this._requestMiddleware]
             .filter(entry => entry.method === method)
             .map(entry => entry.middleware);
@@ -2346,7 +2318,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         method: string,
         handler: (request: JSONRPCRequest, ctx: ContextT) => Promise<Result>
     ): (request: JSONRPCRequest, ctx: ContextT) => Promise<Result> {
-        const stack = this._middlewareFor(method, 'incoming');
+        const stack = this._middlewareFor(method);
         let composed = handler;
         // Wrap innermost first, so the first middleware ends up outermost.
         for (const middleware of stack.toReversed()) {

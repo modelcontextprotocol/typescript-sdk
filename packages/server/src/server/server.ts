@@ -25,9 +25,9 @@ import type {
     LoggingLevel,
     LoggingMessageNotification,
     MessageExtraInfo,
+    MiddlewareHook,
     NotificationMethod,
     NotificationOptions,
-    OutgoingMiddleware,
     ProtocolOptions,
     RequestMethod,
     RequestOptions,
@@ -41,7 +41,6 @@ import type {
 } from '@modelcontextprotocol/core-internal';
 import {
     assertExtensionCapabilitiesUnowned,
-    assertSendable,
     assertValidCacheHint,
     assertWrappable,
     attachCacheHintFallback,
@@ -891,13 +890,8 @@ export class Server extends Protocol<ServerContext> {
         }
     }
 
-    protected override assertMiddlewareMethod(method: string): void {
-        assertWrappable('server', method);
-    }
-
-    override useOutgoing(method: RequestMethod | (string & {}), middleware: OutgoingMiddleware): () => void {
-        assertSendable('server', method);
-        return super.useOutgoing(method, middleware);
+    protected override assertMiddlewareMethod(method: string, hook?: MiddlewareHook): void {
+        assertWrappable('server', method, hook);
     }
 
     protected assertRequestHandlerCapability(method: string): void {

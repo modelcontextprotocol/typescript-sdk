@@ -78,48 +78,22 @@ export function writeExtensionCapability(
     }
 }
 
-const CLIENT_OUTGOING_METHODS = [
-    'completion/complete',
-    'logging/setLevel',
-    'prompts/get',
-    'prompts/list',
-    'resources/list',
-    'resources/read',
-    'resources/subscribe',
-    'resources/templates/list',
-    'resources/unsubscribe',
-    'tools/call',
-    'tools/list'
-] as const;
-
-/** The core requests only a client sends, less the handshake and the `subscriptions/listen` stream. */
-export type ClientOutgoingMethod = (typeof CLIENT_OUTGOING_METHODS)[number];
-
-export function isClientOutgoingMethod(method: string): boolean {
-    return (CLIENT_OUTGOING_METHODS as readonly string[]).includes(method);
-}
+export type MiddlewareHook = 'use' | 'useIncoming' | 'useOutgoing';
 
 /**
- * Throws a `TypeError` for a method `use()` and `ctx.use` could never wrap on
- * this side: a core notification, or a core request this side neither receives
- * nor sends through middleware.
+ * Throws a `TypeError` for a method `hook` could never wrap on this side: a
+ * core request that travels the other way, or a core notification for `use`.
  */
-export function assertWrappable(side: 'server' | 'client', method: string): void {
-    if (isSpecNotificationMethod(method)) {
-        throw new TypeError(`use: "${method}" is a notification; use() wraps requests, useNotification() wraps notifications`);
+export function assertWrappable(side: 'server' | 'client', method: string, hook: MiddlewareHook = 'use'): void {
+    if (hook === 'use' && isSpecNotificationMethod(method)) {
+        throw new TypeError(`use: "${method}" is a notification; wrap it with useIncoming() or useOutgoing()`);
     }
-    if (isSpecRequestMethod(method) && !isCoreRequestReceivedBy(side, method)) {
-        if (side === 'client') {
-            if (isClientOutgoingMethod(method)) return;
-            throw new TypeError(`use: this client sends "${method}"; wrap it with useOutgoing()`);
-        }
-        throw new TypeError(`use: this ${side} never receives "${method}"; use() wraps requests this ${side} receives`);
+    if (!isSpecRequestMethod(method)) return;
+    if (hook !== 'useOutgoing' && !isCoreRequestReceivedBy(side, method)) {
+        throw new TypeError(`${hook}: this ${side} never receives "${method}"; wrap it with useOutgoing()`);
     }
-}
-
-export function assertSendable(side: 'server' | 'client', method: string): void {
-    if (isSpecRequestMethod(method) && !isCoreRequestReceivedBy(side === 'server' ? 'client' : 'server', method)) {
-        throw new TypeError(`useOutgoing: this ${side} never sends "${method}"; wrap it with use()`);
+    if (hook === 'useOutgoing' && !isCoreRequestReceivedBy(side === 'server' ? 'client' : 'server', method)) {
+        throw new TypeError(`${hook}: this ${side} never sends "${method}"; wrap it with useIncoming()`);
     }
 }
 
@@ -211,7 +185,7 @@ export function requireExtension(side: 'server' | 'client', installed: ReadonlyS
 
 /**
  * `setRequestHandler` on the extension path. It refuses a core method name
- * of any protocol version, which an extension wraps with `use` instead (except
+ * of any protocol version, which an extension wraps with `useIncoming` instead (except
  * the names SEP-2663 reuses for the Tasks extension), and a method that
  * already has a handler, such as another extension's.
  */
@@ -251,7 +225,7 @@ function assertMethodUnclaimed<ContextT extends BaseContext>(
         throw new Error(`Extension "${extension}" cannot register "${name}": it is a core notification`);
     }
     if (isSpecRequestMethod(name) && !(kind === 'request' && isExtensionReusedRequestMethod(name))) {
-        throw new Error(`Extension "${extension}" cannot register "${name}": it is a core method; wrap it with use() instead`);
+        throw new Error(`Extension "${extension}" cannot register "${name}": it is a core method; wrap it with useIncoming() instead`);
     }
     if (protocol['_requestHandlers'].has(name) || protocol['_notificationHandlers'].has(name)) {
         throw new Error(`Extension "${extension}" cannot register "${name}": another handler already serves it`);

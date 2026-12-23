@@ -284,7 +284,7 @@ class ProbeWindow {
             this._pending = { id, resolve: settle };
             const request = buildRequest(id);
             const onSendError = (error: unknown) => settle({ kind: 'send-error', error });
-            if (!this._middleware?.has('useOutgoing', request.method)) return void this._transport.send(request).catch(onSendError);
+            if (!this._middleware?.has('outgoing', request.method)) return void this._transport.send(request).catch(onSendError);
 
             let sendError: unknown;
             const send: Transport['send'] = message =>

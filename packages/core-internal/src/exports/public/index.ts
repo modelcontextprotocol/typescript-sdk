@@ -75,7 +75,7 @@ export type { Variables } from '../../shared/uriTemplate';
 export { UriTemplate } from '../../shared/uriTemplate';
 
 // Middleware types
-export type { NotificationMiddleware, OutgoingMiddleware } from '../../shared/wireMiddleware';
+export type { IncomingMiddleware, OutgoingMiddleware } from '../../shared/wireMiddleware';
 
 // Types — all TypeScript types (standalone interfaces + schema-derived).
 // This is the one intentional `export *`: types.ts contains only spec-derived TS

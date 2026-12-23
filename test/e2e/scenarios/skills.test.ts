@@ -933,7 +933,7 @@ verifies('typescript:skills:extension:wrapped', async ({ transport }: TestArgs) 
     const wrapper: ServerExtension = {
         id: catalog.id,
         setup(ctx) {
-            ctx.use('skills/list', async (request, requestCtx, next) => {
+            ctx.useIncoming('skills/list', async (request, requestCtx, next) => {
                 const result = await next(request, requestCtx);
                 return { ...result, skills: (result['skills'] as Skill[]).filter(entry => entry.uri === GIT) };
             });

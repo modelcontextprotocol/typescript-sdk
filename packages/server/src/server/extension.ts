@@ -1,17 +1,14 @@
 import type {
+    ExtensionMiddlewareHooks,
     InferHandlerResult,
     JSONObject,
     Notification,
-    NotificationMethod,
-    NotificationMiddleware,
-    OutgoingMiddleware,
     RequestMethod,
     RequestMiddleware,
     ServerContext,
     StandardSchemaV1
 } from '@modelcontextprotocol/core-internal';
 import {
-    assertSendable,
     installExtensions,
     requireCoreCapability,
     requireExtension,
@@ -64,7 +61,7 @@ export interface ServerExtension {
  *
  * @experimental
  */
-export interface ServerExtensionContext {
+export interface ServerExtensionContext extends ExtensionMiddlewareHooks<ServerContext> {
     /** The server the extension is set up on: `registerTool`, `registerResource`, `ResourceTemplate`. */
     readonly mcp: McpServer;
     /** The ids of every extension on this server, in `extensions` order, including those not set up yet. */
@@ -92,12 +89,10 @@ export interface ServerExtensionContext {
      * outside middleware the application adds with `mcp.server.use`, and
      * inside middleware from extensions earlier in `extensions`. See
      * `Protocol.use` for how middleware composes.
+     *
+     * @deprecated Use `useIncoming`.
      */
     use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ServerContext>): void;
-    /** Middleware around each `method` request this server sends, outside the application's. See `Protocol.useOutgoing`. */
-    useOutgoing(method: RequestMethod | (string & {}), middleware: OutgoingMiddleware): void;
-    /** Middleware around each `method` notification this server sends or receives, outside the application's. See `Protocol.useNotification`. */
-    useNotification(method: NotificationMethod | (string & {}), middleware: NotificationMiddleware): void;
     /** Registers the handler for a custom notification. Throws when `name` is a core method or already has a handler. */
     setNotificationHandler<P extends StandardSchemaV1>(
         name: string,
@@ -107,7 +102,7 @@ export interface ServerExtensionContext {
     /**
      * Registers the handler for a custom request method, like
      * `Server.setRequestHandler` with schemas, but checked: throws when `name`
-     * is a core request (wrap those with `use` instead) or notification, or when a handler
+     * is a core request (wrap those with `useIncoming` instead) or notification, or when a handler
      * already serves it, such as another extension's.
      */
     setRequestHandler<P extends StandardSchemaV1, R extends StandardSchemaV1 | undefined = undefined>(
@@ -147,12 +142,11 @@ function contextFor(mcp: McpServer, id: string, installed: ReadonlySet<string>):
         use(method, middleware) {
             useAsExtension(server, method, middleware);
         },
-        useOutgoing(method, middleware) {
-            assertSendable('server', method);
-            server['_wireMiddleware'].add('useOutgoing', method, middleware, 'extension');
+        useIncoming(method: string, middleware: unknown) {
+            server['_useIncoming'](method, middleware, 'extension');
         },
-        useNotification(method, middleware) {
-            server['_wireMiddleware'].add('useNotification', method, middleware, 'extension');
+        useOutgoing(method: string, middleware: unknown) {
+            server['_useOutgoing'](method, middleware, 'extension');
         },
         setNotificationHandler(name, schemas, handler) {
             setExtensionNotificationHandler(server, id, name, schemas, handler);

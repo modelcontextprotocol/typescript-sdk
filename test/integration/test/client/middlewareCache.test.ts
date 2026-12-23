@@ -17,7 +17,7 @@ it('refetches a public result that middleware rewrote once the token changes', a
         return server;
     });
     const client = new Client(info, { versionNegotiation: { mode: 'auto' } });
-    client.use('resources/read', async (request, call, next) => ({ ...(await next(request, call)), contents: [{ uri, text: user }] }));
+    client.useOutgoing('resources/read', async (request, _ctx, next) => ({ ...(await next(request)), contents: [{ uri, text: user }] }));
     await client.connect(
         new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
             authProvider: { token: async () => user },
@@ -55,7 +55,7 @@ async function connected(token = () => 'alice') {
 it('drops a wrapped list on list_changed and on close', async () => {
     const { client, connect } = await connected();
     let runs = 0;
-    client.use('tools/list', () => ({ tools: [], ttlMs: 60_000, run: ++runs }));
+    client.useOutgoing('tools/list', () => ({ tools: [], ttlMs: 60_000, run: ++runs }));
     await client.listTools();
     expect(await client.listTools()).toMatchObject({ run: 1 });
     client.transport?.onmessage?.({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
@@ -68,8 +68,8 @@ it('drops a wrapped list on list_changed and on close', async () => {
 it('never serves a local answer made under another token', async () => {
     let user = 'alice';
     const { client } = await connected(() => user);
-    client.use('tools/list', () => ({ tools: [], ttlMs: 60_000, user }));
-    client.use('resources/read', () => ({ contents: [], ttlMs: 60_000, user }));
+    client.useOutgoing('tools/list', () => ({ tools: [], ttlMs: 60_000, user }));
+    client.useOutgoing('resources/read', () => ({ contents: [], ttlMs: 60_000, user }));
     for (const call of [() => client.listTools(), () => client.readResource({ uri: 'note://a' })]) {
         for (user of ['bob', 'alice']) expect(await call()).toMatchObject({ user });
     }
@@ -78,8 +78,8 @@ it('never serves a local answer made under another token', async () => {
 it('validates output against the earlier list until a wrapped one replaces it', async () => {
     const { client } = await connected();
     await client.listTools();
-    client.use('tools/list', () => ({ tools: [] }));
-    client.use('tools/call', () => ({ content: [] }));
+    client.useOutgoing('tools/list', () => ({ tools: [] }));
+    client.useOutgoing('tools/call', () => ({ content: [] }));
     await expect(client.callTool({ name: 'count' })).rejects.toThrow('has an output schema');
     await client.listTools();
     expect(await client.callTool({ name: 'count' })).toEqual({ content: [] });
@@ -102,13 +102,13 @@ it('does not cache a result that middleware held across a reconnect', async () =
     };
     const held: (() => void)[] = [];
     const hold = () => held.length < 2 && new Promise<void>(resolve => held.push(resolve));
-    client.use('resources/read', (request, call, next) => next(request, call).finally(hold));
-    client.use('resources/list', (request, call, next) => next(request, call).finally(hold));
+    client.useOutgoing('resources/read', (request, _ctx, next) => next(request).finally(hold));
+    client.useOutgoing('resources/list', (request, _ctx, next) => next(request).finally(hold));
     const fetchBoth = () => Promise.all([client.readResource({ uri }), client.listResources()]);
     onTestFinished(() => client.close());
 
     await connect('old');
-    const pending = fetchBoth();
+    const pending = expect(fetchBoth()).rejects.toThrow('Connection closed');
     await expect.poll(() => held.length).toBe(2);
     await client.close();
     await connect('new');

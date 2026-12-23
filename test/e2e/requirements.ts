@@ -135,14 +135,14 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'extensions:registration:refused-method-names': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
-            'ctx.setRequestHandler refuses core request and notification names; use() and ctx.use throw a TypeError for a method they could never wrap: a notification, subscriptions/listen or the handshake on a client, or a core request a server is never sent.',
+            'ctx.setRequestHandler refuses core request and notification names; a middleware hook throws a TypeError for a core request that travels the other way, and use() for a core notification.',
         transports: ['inMemory'],
         note: 'local API; the transport plays no part'
     },
     'extensions:middleware:order': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
-            'Middleware on a request runs extension middleware first, in extension order, then middleware the application adds with use(), then the handler.'
+            'Middleware on a request runs extension middleware first, in extension order, then middleware the application adds, then the handler; useIncoming() and the deprecated use() share that order.'
     },
     'extensions:middleware:outgoing:meta': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
@@ -154,8 +154,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     },
     'typescript:extensions:middleware:outgoing:input-required': {
         source: 'sdk',
-        behavior:
-            'use() runs once around all the rounds of a multi-round-trip call and useOutgoing() once per round; input_required reaches only a caller that allowed it.',
+        behavior: 'useOutgoing runs once per round of a multi-round-trip call; input_required reaches only a caller that allowed it.',
         addedInSpecVersion: '2026-07-28',
         transports: ['entryModern'],
         note: 'input_required exists on 2026-07-28 only'
@@ -199,7 +198,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     },
     'extensions:middleware:outgoing:custom': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
-        behavior: 'useOutgoing layers rewrite or answer a custom request in order; errors pass through and results are validated.'
+        behavior: 'useOutgoing layers rewrite, answer or retry a custom request in order, and errors pass through.'
     },
     'extensions:middleware:outgoing:handshake': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
@@ -213,13 +212,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     },
     'extensions:middleware:outgoing:cancel': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
-        behavior: 'Cancelling ends useOutgoing middleware and reaches the handler; a request still held is never sent.',
+        behavior: 'Cancelling ends useOutgoing middleware and reaches the handler, also on a retry; a request still held is never sent.',
         transports: ['inMemory', 'stdio', 'entryModern'],
         note: 'covers cancelling by notification and by closing the stream'
     },
     'extensions:middleware:notifications': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
-        behavior: 'useNotification rewrites or drops notifications in both directions, in order, without ending the request.'
+        behavior: 'useIncoming and useOutgoing rewrite or drop notifications in their own direction, in order, without ending the request.'
     },
     'typescript:extensions:middleware:outgoing:close': {
         source: 'sdk',
@@ -227,11 +226,24 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['inMemory', 'streamableHttp', 'entryModern'],
         note: 'needs a client transport that reports its own close, which the in-process stdio one does not'
     },
+    'typescript:extensions:middleware:stray-messages': {
+        source: 'sdk',
+        behavior: 'Middleware decides the outcome when a response is repeated, or a request uses the name of a notification.',
+        transports: ['inMemory'],
+        note: 'local API; the transport plays no part'
+    },
     'typescript:extensions:middleware:notification-errors': {
         source: 'sdk',
         behavior: 'Calling next after an await is an error, and a handler error reaches onerror once.',
         transports: ['inMemory'],
         note: 'local API; the transport plays no part'
+    },
+    'typescript:extensions:middleware:message-kind': {
+        source: 'sdk',
+        behavior:
+            'useIncoming middleware skips a notification named like a request and the reverse, and must return a result for a request.',
+        transports: ['inMemory'],
+        note: 'local dispatch; the transport plays no part'
     },
     'extensions:middleware:listen': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',

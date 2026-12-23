@@ -19,7 +19,7 @@ import * as z from 'zod/v4';
 process.chdir(fileURLToPath(new URL('../servers', import.meta.url)));
 
 //#region wrap_adminOnly
-import type { ServerContext, ServerExtension } from '@modelcontextprotocol/server';
+import type { AuthInfo, ServerExtension } from '@modelcontextprotocol/server';
 import { ResourceNotFoundError } from '@modelcontextprotocol/server';
 import type { SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 
@@ -27,24 +27,24 @@ function adminOnly(skills: SkillCatalog, folder: `${string}/`): ServerExtension 
     if (!skills.entries.some(skill => skill.uri.startsWith(folder))) throw new Error(`No skills under ${folder}`);
 
     // Compare normalized URIs, as the catalog does, so `../` can't get around the check.
-    const hidden = (uri: string, requestCtx: ServerContext) =>
-        !requestCtx.http?.authInfo?.scopes.includes('admin') && URL.canParse(uri) && `${new URL(uri).href}/`.startsWith(folder);
+    const hidden = (uri: string, authInfo?: AuthInfo) =>
+        !authInfo?.scopes.includes('admin') && URL.canParse(uri) && `${new URL(uri).href}/`.startsWith(folder);
 
     return {
         id: skills.id,
         setup(ctx) {
             for (const method of ['skills/get', 'resources/read', 'resources/directory/read']) {
-                ctx.use(method, (request, requestCtx, next) => {
+                ctx.useIncoming(method, (request, { http }, next) => {
                     const uri = String(request.params?.uri);
-                    if (hidden(uri, requestCtx)) throw new ResourceNotFoundError(uri);
-                    return next(request, requestCtx);
+                    if (hidden(uri, http?.authInfo)) throw new ResourceNotFoundError(uri);
+                    return next(request);
                 });
             }
             for (const key of ['skills', 'resources']) {
-                ctx.use(`${key}/list`, async (request, requestCtx, next) => {
-                    const result = await next(request, requestCtx);
+                ctx.useIncoming(`${key}/list`, async (request, { http }, next) => {
+                    const result = await next(request);
                     const items = result[key] as { uri: string }[];
-                    return { ...result, [key]: items.filter(item => !hidden(item.uri, requestCtx)) };
+                    return { ...result, [key]: items.filter(item => !hidden(item.uri, http?.authInfo)) };
                 });
             }
             return skills.setup(ctx);

@@ -581,7 +581,7 @@ verifies('extensions:middleware:events-stream', async ({ transport }: TestArgs) 
     const { client, clientEvents } = eventsClient();
     const ended = vi.fn();
     client.useOutgoing('events/stream', (request, _ctx, next) => next(request).finally(ended));
-    client.useNotification('notifications/events/event', (event, _ctx, next) =>
+    client.useIncoming('notifications/events/event', (event, _ctx, next) =>
         next({ ...event, params: { ...event.params, data: { text: 'redacted' }, _meta: {} } })
     );
     await using _ = await wire(transport, serving(events), client, EVENTS_WIRE);

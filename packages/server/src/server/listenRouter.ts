@@ -102,14 +102,13 @@ export function parseListenFilter(message: JSONRPCRequest): SubscriptionFilter |
 const ACKNOWLEDGED = 'notifications/subscriptions/acknowledged';
 
 // Whether `server` wraps the listen request or a notification its stream carries.
-export function hasListenMiddleware(server: Server, ...alsoCarried: string[]): boolean {
+export function hasListenMiddleware(server: Server, ...received: string[]): boolean {
     // An instance from an older copy of the SDK has none.
     if (server['_wireMiddleware'] === undefined) return false;
     return (
-        server['_middlewareFor']('subscriptions/listen', 'incoming').length > 0 ||
-        [ACKNOWLEDGED, ...CHANGE_NOTIFICATION_METHODS, ...alsoCarried].some(method =>
-            server['_wireMiddleware'].has('useNotification', method)
-        )
+        server['_middlewareFor']('subscriptions/listen').length > 0 ||
+        [ACKNOWLEDGED, ...CHANGE_NOTIFICATION_METHODS].some(method => server['_wireMiddleware'].has('outgoing', method)) ||
+        received.some(method => server['_wireMiddleware'].has('incoming', method))
     );
 }
 

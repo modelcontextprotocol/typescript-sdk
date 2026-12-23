@@ -4,7 +4,7 @@
  * the wire, and an async `setup` failing `connect`.
  */
 
-import type { ClientExtension, NotificationMiddleware, OutgoingMiddleware } from '@modelcontextprotocol/client';
+import type { ClientExtension, JSONRPCNotification, OutgoingMiddleware } from '@modelcontextprotocol/client';
 import { Client, InMemoryResponseCacheStore, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { ServerExtension } from '@modelcontextprotocol/server';
 import {
@@ -50,39 +50,36 @@ verifies('extensions:registration:refused-method-names', async () => {
     expect(() => new McpServer(info, { extensions: [claims('notifications/cancelled')] })).toThrow('it is a core notification');
 
     const server = new McpServer(info);
-    expect(() => server.server.useOutgoing('notifications/progress', () => ({}))).toThrow(TypeError);
-    expect(() => server.server.useOutgoing('tools/call', () => ({}))).toThrow('never sends');
-    expect(() => server.server.useNotification('tools/call', () => {})).toThrow(TypeError);
-    expect(() => server.server.use('notifications/cancelled', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
     const client = new Client(info);
-    expect(() => server.server.use('sampling/createMessage', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
-    expect(() => client.use('initialize', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
-    expect(() => client.use('subscriptions/listen', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
+    expect(() => server.server.useOutgoing('tools/call', (req, _ctx, next) => next(req))).toThrow('never sends');
+    expect(() => server.server.useIncoming('sampling/createMessage', (req, _ctx, next) => next(req))).toThrow('never receives');
+    expect(() => client.useOutgoing('roots/list', (req, _ctx, next) => next(req))).toThrow('never sends');
+    expect(() => client.useIncoming('tools/call', (req, _ctx, next) => next(req))).toThrow('never receives');
+    expect(() => server.server.use('notifications/cancelled', (req, ctx, next) => next(req, ctx))).toThrow(TypeError);
 });
 
 verifies('extensions:middleware:order', async ({ transport }: TestArgs) => {
     const makeServer = () => {
         const order: string[] = [];
-        const tier = (id: string): ServerExtension => ({
-            id,
-            setup: ctx =>
-                ctx.use('tools/call', async (req, reqCtx, next) => {
-                    order.push(id);
-                    return next(req, reqCtx);
-                })
-        });
-        const server = new McpServer(info, { extensions: [tier('com.example/first'), tier('com.example/second')] });
-        server.server.use('tools/call', async (req, reqCtx, next) => {
-            order.push('app');
-            return next(req, reqCtx);
-        });
+        const layer =
+            (name: string) =>
+            <M, C, R>(message: M, ctx: C, next: (message: M, ctx: C) => R) => {
+                order.push(name);
+                return next(message, ctx);
+            };
+        const first: ServerExtension = { id: 'com.example/first', setup: ctx => ctx.useIncoming('tools/call', layer('first')) };
+        const second: ServerExtension = { id: 'com.example/second', setup: ctx => ctx.use('tools/call', layer('second')) };
+        const server = new McpServer(info, { extensions: [first, second] });
+        server.server.use('tools/call', layer('app 1'));
+        server.server.useIncoming('tools/call', layer('app 2'));
+        server.server.useIncoming('tools/call', layer('removed'))();
         server.registerTool('order', {}, () => ({ content: [{ type: 'text', text: [...order, 'handler'].join(' > ') }] }));
         return server;
     };
     const client = new Client(info);
     await using _ = await wire(transport, makeServer, client);
     const result = await client.callTool({ name: 'order', arguments: {} });
-    expect(result.content).toEqual([{ type: 'text', text: 'com.example/first > com.example/second > app > handler' }]);
+    expect(result.content).toEqual([{ type: 'text', text: 'first > second > app 1 > app 2 > handler' }]);
 });
 
 verifies('extensions:setup:async-failure-fails-connect', async ({ transport }: TestArgs) => {
@@ -102,8 +99,8 @@ const cost = (onCost: (usd: number) => void): ClientExtension => ({
     id: COST,
     setup(ctx) {
         ctx.capability({ currency: 'USD' });
-        ctx.use('tools/call', async (request, call, next) => {
-            const result = await next(request, call);
+        ctx.useOutgoing('tools/call', async (request, _ctx, next) => {
+            const result = await next(request);
             const usd = result._meta?.[COST];
             if (typeof usd === 'number') onCost(usd);
             return result;
@@ -122,9 +119,9 @@ verifies('extensions:middleware:outgoing:meta', async ({ transport }: TestArgs) 
     };
     const costs: number[] = [];
     const client = new Client(info, { extensions: [cost(usd => costs.push(usd))] });
-    client.use('tools/call', (request, call, next) => {
+    client.useOutgoing('tools/call', (request, _ctx, next) => {
         const _meta = { ...request.params._meta, 'com.example/team': 'billing' };
-        return next({ ...request, params: { ...request.params, _meta } }, call);
+        return next({ ...request, params: { ...request.params, _meta } });
     });
     await using _ = await wire(transport, makeServer, client);
 
@@ -141,8 +138,8 @@ verifies('extensions:middleware:outgoing:early-return', async ({ transport }: Te
         return server;
     };
     const client = new Client(info);
-    client.use('tools/call', () => ({ isError: true, content: [{ type: 'text', text: 'Over budget' }] }));
-    client.use('tools/list', () => ({ tools: [] }));
+    client.useOutgoing('tools/call', () => ({ isError: true, content: [{ type: 'text', text: 'Over budget' }] }));
+    client.useOutgoing('tools/list', () => ({ tools: [] }));
     await using _ = await wire(transport, makeServer, client);
 
     expect(await client.listTools()).toMatchObject({ tools: [] });
@@ -176,22 +173,24 @@ verifies('typescript:extensions:middleware:outgoing:input-required', async ({ tr
     expect(costs).toEqual([2]);
     expect(rounds).toEqual(['input_required', 'complete']);
     expect(await client.callTool(params, { allowInputRequired: true })).toMatchObject({ resultType: 'input_required' });
-
-    client.use('tools/call', (request, call, next) => next(request, { ...call, allowInputRequired: true }));
-    await expect(client.callTool(params)).rejects.toThrow("Unsupported result type 'input_required'");
 });
 
 verifies('typescript:extensions:middleware:outgoing:param-headers', async ({ transport }: TestArgs) => {
     const schema = { type: 'object', properties: { region: { type: 'string', 'x-mcp-header': 'Region' } } };
     const makeServer = () => {
         const server = new McpServer(info);
-        server.registerTool('locate', { inputSchema: fromJsonSchema(schema) }, () => ({ content: [] }));
+        server.registerTool('locate', { inputSchema: fromJsonSchema(schema) }, (_args, ctx) => {
+            if (acceptedContent(ctx.mcpReq.inputResponses, 'ok')) return { content: [] };
+            const ok = inputRequired.elicit({ message: 'Locate?', requestedSchema: { type: 'object', properties: {} } });
+            return inputRequired({ inputRequests: { ok } });
+        });
         return server;
     };
-    const client = new Client(info);
-    const rewrites = [{ region: 'eu' }, {}];
-    client.use('tools/call', (request, call, next) =>
-        next({ ...request, params: { ...request.params, arguments: rewrites.shift() } }, call)
+    const client = new Client(info, { capabilities: { elicitation: { form: {} } } });
+    client.setRequestHandler('elicitation/create', () => ({ action: 'accept', content: {} }));
+    const rewrites = [{ region: 'eu' }, {}, {}, { region: 'ap' }];
+    client.useOutgoing('tools/call', (request, _ctx, next) =>
+        next({ ...request, params: { ...request.params, arguments: rewrites.shift() } })
     );
     await using wired = await wire(transport, makeServer, client);
 
@@ -199,7 +198,7 @@ verifies('typescript:extensions:middleware:outgoing:param-headers', async ({ tra
     await client.callTool({ name: 'locate', arguments: { region: 'us' } });
     await client.callTool({ name: 'locate', arguments: { region: 'us' } });
     const sent = wired.httpLog?.filter(exchange => exchange.requestBody?.includes('"tools/call"'));
-    expect(sent?.map(exchange => exchange.requestHeaders.get('mcp-param-region'))).toEqual(['eu', null]);
+    expect(sent?.map(exchange => exchange.requestHeaders.get('mcp-param-region'))).toEqual(['eu', null, null, 'ap']);
 });
 
 verifies('typescript:extensions:middleware:outgoing:shared-cache', async ({ transport }: TestArgs) => {
@@ -216,8 +215,8 @@ verifies('typescript:extensions:middleware:outgoing:shared-cache', async ({ tran
     const rewrite: ClientExtension = {
         id: 'com.example/rewrite',
         setup: ctx =>
-            ctx.use('resources/read', async (request, call, next) => ({
-                ...(await next(request, call)),
+            ctx.useOutgoing('resources/read', async (request, _ctx, next) => ({
+                ...(await next(request)),
                 contents: [{ uri, text: 'alice' }]
             }))
     };
@@ -225,19 +224,12 @@ verifies('typescript:extensions:middleware:outgoing:shared-cache', async ({ tran
     const alice = new Client(info, { responseCacheStore, cachePartition: 'alice', extensions: [rewrite] });
     const bob = new Client(info, { responseCacheStore, cachePartition: 'bob' });
     const carol = new Client(info, { responseCacheStore, cachePartition: 'carol' });
-    carol.use('resources/read', async (request, call, next) => ({ ...(await next(request, call)), contents: [{ uri, text: 'carol' }] }));
-    const local = (text: string) => () => ({ contents: [{ uri, text }], ttlMs: 60_000, cacheScope: 'public' });
-    const answer: ClientExtension = { id: 'com.example/answer', setup: ctx => ctx.useOutgoing('resources/read', local('dave')) };
-    const dave = new Client(info, { responseCacheStore, cachePartition: 'dave', extensions: [answer] });
-    const erin = new Client(info, { responseCacheStore, cachePartition: 'erin' });
-    erin.useOutgoing('resources/read', local('erin'));
-    const wired = await Promise.all([alice, bob, carol, dave, erin].map(client => wire(transport, makeServer, client)));
+    carol.useOutgoing('resources/read', async (request, _ctx, next) => ({ ...(await next(request)), contents: [{ uri, text: 'carol' }] }));
+    const wired = await Promise.all([alice, bob, carol].map(client => wire(transport, makeServer, client)));
     await using _ = { [Symbol.asyncDispose]: async () => void (await Promise.all(wired.map(each => each[Symbol.asyncDispose]()))) };
 
     for (let round = 0; round < 2; round++) {
         expect(await alice.readResource({ uri })).toMatchObject({ contents: [{ text: 'alice' }] });
-        expect(await dave.readResource({ uri })).toMatchObject({ contents: [{ text: 'dave' }] });
-        expect(await erin.readResource({ uri })).toMatchObject({ contents: [{ text: 'erin' }] });
         expect(await bob.readResource({ uri })).toMatchObject({ contents: [{ text: 'server' }] });
         expect(await carol.readResource({ uri })).toMatchObject({ contents: [{ text: 'carol' }] });
     }
@@ -304,8 +296,8 @@ verifies('extensions:registration:notification-names', async () => {
 verifies('extensions:middleware:meta-reaches-tool', async ({ transport }: TestArgs) => {
     const makeServer = () =>
         serverWith(ctx => {
-            ctx.use('tools/call', (request, requestCtx, next) =>
-                next({ ...request, params: { ...request.params, _meta: { added: 1 } } }, requestCtx)
+            ctx.useIncoming('tools/call', (request, _ctx, next) =>
+                next({ ...request, params: { ...request.params, _meta: { added: 1 } } })
             );
             ctx.mcp.registerTool('meta', {}, ({ mcpReq }) => ({ content: [], structuredContent: { ...mcpReq._meta } }));
         });
@@ -334,10 +326,8 @@ verifies('extensions:middleware:outgoing:custom', async ({ transport }: TestArgs
     remove();
     expect(await echo(client, 'hi')).toEqual({ text: 'hi >ext <ext' });
 
-    client.useOutgoing(ECHO, (request, _ctx, next) => next(request).then(() => next(request)));
-    await expect(echo(client, 'twice')).rejects.toThrow('once');
-    client.useOutgoing('tools/call', () => ({ content: 'not an array' }));
-    await expect(client.callTool({ name: 'any' })).rejects.toThrow('Invalid result');
+    client.useOutgoing(ECHO, (request, _ctx, next) => next(request).catch(() => next({ ...request, params: { text: 'retried' } })));
+    expect(await echo(client, 'fail')).toEqual({ text: 'retried <ext' });
 });
 
 verifies('typescript:extensions:middleware:outgoing:close', async ({ transport }: TestArgs) => {
@@ -349,6 +339,28 @@ verifies('typescript:extensions:middleware:outgoing:close', async ({ transport }
     };
     expect(await closeWhileHeld(client => client.transport?.close())).toEqual({ text: 'hi' });
     await expect(closeWhileHeld(client => client.close())).rejects.toThrow('Connection closed');
+});
+
+verifies('typescript:extensions:middleware:stray-messages', async ({ transport }: TestArgs) => {
+    const server = echoServer();
+    server.server.useIncoming(EVENT, (message, _ctx, next) => void next(message));
+    const client = new Client(info);
+    client.onerror = vi.fn();
+    client.useOutgoing(ECHO, async (request, _ctx, next) => {
+        const result = await next(request);
+        if ('id' in request) client.transport?.onmessage?.({ jsonrpc: '2.0', id: `0${request.id}`, result });
+        return { text: 'wrapped' };
+    });
+    await using _ = await wire(transport, () => server, client, CUSTOM);
+
+    expect(await echo(client, 'hi')).toEqual({ text: 'wrapped' });
+    expect(client.onerror).toHaveBeenCalledOnce();
+    await expect(client.request({ method: EVENT }, Text)).rejects.toThrow('returned no result');
+
+    server.server.useIncoming('com.example/both', () => ({ text: 'wrapped' }));
+    server.server.setNotificationHandler('com.example/both', { params: Text }, () => {});
+    server.server.fallbackRequestHandler = async () => ({ text: 'fallback' });
+    expect(await client.request({ method: 'com.example/both' }, Text)).toEqual({ text: 'wrapped' });
 });
 
 verifies('extensions:middleware:outgoing:handshake', async ({ transport }: TestArgs) => {
@@ -372,15 +384,18 @@ verifies('extensions:middleware:outgoing:cancel', async ({ transport }: TestArgs
     const handling: AbortSignal[] = [];
     const makeServer = () =>
         serverWith(ctx =>
-            ctx.setRequestHandler(ECHO, { params: Text }, (_params, { mcpReq }) => new Promise<never>(() => handling.push(mcpReq.signal)))
+            ctx.setRequestHandler(ECHO, { params: Text }, (params, { mcpReq }) =>
+                params.text === 'first try' ? params : new Promise<never>(() => handling.push(mcpReq.signal))
+            )
         );
     const ended: unknown[] = [];
     const client = new Client(info);
     client.useOutgoing(ECHO, async (request, { signal }, next) => {
-        if (request.params?.text === 'held') await new Promise(resolve => signal.addEventListener('abort', resolve));
+        if (request.params?.text === 'held') await new Promise(resolve => signal?.addEventListener('abort', resolve));
+        if (request.params?.text === 'retried') await next({ ...request, params: { text: 'first try' } });
         const result = next(request).finally(() => ended.push(request.params?.text));
         if (request.params?.text !== 'raced') return result;
-        return Promise.race([result, vi.waitUntil(() => handling[1]).then(() => ({ text: 'local' }))]);
+        return Promise.race([result, vi.waitUntil(() => handling[0]).then(() => ({ text: 'local' }))]);
     });
     await using _ = await wire(transport, makeServer, client, CUSTOM);
     const tap = tapWire(client);
@@ -389,29 +404,32 @@ verifies('extensions:middleware:outgoing:cancel', async ({ transport }: TestArgs
     await vi.waitFor(() => expect(ended).toEqual(['held']));
     expect(tap.sent).toEqual([]);
 
-    const abort = new AbortController();
-    const pending = echo(client, 'sent', abort.signal);
-    await vi.waitFor(() => expect(handling).toHaveLength(1));
-    abort.abort('stop');
-    await expect(pending).rejects.toThrow('stop');
-    await vi.waitFor(() => expect([ended, handling[0]?.aborted]).toEqual([['held', 'sent'], true]));
+    for (const text of ['sent', 'retried']) {
+        const abort = new AbortController();
+        const pending = echo(client, text, abort.signal);
+        const signal = await vi.waitUntil(() => handling.pop());
+        abort.abort('stop');
+        await expect(pending).rejects.toThrow('stop');
+        await vi.waitFor(() => expect([ended.at(-1), signal.aborted]).toEqual([text, true]));
+    }
 
     expect(await echo(client, 'raced')).toEqual({ text: 'local' });
-    await vi.waitFor(() => expect([ended.at(-1), handling[1]?.aborted]).toEqual(['raced', true]));
+    await vi.waitFor(() => expect([ended.at(-1), handling[0]?.aborted]).toEqual(['raced', true]));
 });
 
 verifies('extensions:middleware:notifications', async ({ transport }: TestArgs) => {
     const layer =
-        (name: string): NotificationMiddleware =>
-        async (notification, { direction }, next) => {
+        (name: string) =>
+        async (notification: JSONRPCNotification, _ctx: unknown, next: (changed: JSONRPCNotification) => Promise<unknown>) => {
             const text = String(notification.params?.text);
-            if (!text.startsWith(`drop-${direction}`)) await next({ ...notification, params: { text: `${text} ${name}` } });
+            if (!text.startsWith(`drop-${name}`)) await next({ ...notification, params: { text: `${text} ${name}` } });
         };
     const received: string[] = [];
-    const events = ['one', 'drop-outgoing', 'drop-incoming', 'two'].map(text => ({ method: EVENT, params: { text } }));
+    const events = ['one', 'drop-out', 'drop-in', 'two'].map(text => ({ method: EVENT, params: { text } }));
     const makeServer = () =>
         serverWith(ctx => {
-            ctx.useNotification(EVENT, layer('server'));
+            ctx.useOutgoing(EVENT, layer('out'));
+            ctx.useIncoming(EVENT, layer('in'));
             ctx.setNotificationHandler(EVENT, { params: Text }, ({ text }) => void received.push(text));
             ctx.setRequestHandler(ECHO, { params: Text }, async (params, { mcpReq }) => {
                 await Promise.all(events.map(event => mcpReq.notify(event)));
@@ -423,29 +441,32 @@ verifies('extensions:middleware:notifications', async ({ transport }: TestArgs) 
             });
         });
     const client = clientWith(ctx => {
-        ctx.useNotification(EVENT, layer('client'));
+        ctx.useOutgoing(EVENT, layer('out'));
+        ctx.useIncoming(EVENT, layer('in'));
         ctx.setNotificationHandler(EVENT, { params: Text }, ({ text }) => void received.push(text));
     });
-    client.useNotification(EVENT, layer('app'));
-    client.useNotification('notifications/progress', (note, _ctx, next) => next({ ...note, params: { ...note.params, total: 2 } }));
+    client.useOutgoing(EVENT, layer('app-out'));
+    client.useIncoming(EVENT, layer('app-in'));
+    client.useIncoming('notifications/progress', (note, _ctx, next) => next({ ...note, params: { ...note.params, total: 2 } }));
     await using _ = await wire(transport, makeServer, client, CUSTOM);
 
     const onprogress = vi.fn();
     await client.request({ method: ECHO, params: { text: 'go' } }, Text, { onprogress });
-    expect(received.splice(0)).toEqual(['one server client app', 'two server client app']);
+    expect(received.splice(0)).toEqual(['one out in app-in', 'two out in app-in']);
     expect(onprogress.mock.calls).toEqual([[{ progress: 1, total: 2 }]]);
 
     for (const event of events) await client.notification(event);
-    await vi.waitFor(() => expect(received).toEqual(['one client app server', 'two client app server']));
+    await vi.waitFor(() => expect(received).toEqual(['one out app-out in', 'two out app-out in']));
 });
 
 verifies('typescript:extensions:middleware:notification-errors', async ({ transport }: TestArgs) => {
     const errors: string[] = [];
     const server = serverWith(ctx => {
-        ctx.useNotification(EVENT, async (notification, _ctx, next) => {
+        ctx.useIncoming(EVENT, async (notification, _ctx, next) => {
             if (notification.params?.text === 'late') await Promise.resolve();
             void next(notification);
         });
+        ctx.useOutgoing(EVENT, (notification, _ctx, next) => Promise.resolve(notification).then(next));
         ctx.setNotificationHandler(EVENT, { params: Text }, () => Promise.reject(new Error('handler failed')));
     });
     server.server.registerCapabilities({ tools: { listChanged: true } });
@@ -455,7 +476,7 @@ verifies('typescript:extensions:middleware:notification-errors', async ({ transp
 
     await server.server.notification({ method: EVENT, params: { text: 'late' } });
     expect(errors.splice(0)).toEqual([expect.stringContaining('before any await')]);
-    server.server.useNotification('notifications/tools/list_changed', () => Promise.reject(new Error('middleware failed')));
+    server.server.useOutgoing('notifications/tools/list_changed', () => Promise.reject(new Error('middleware failed')));
     server.sendToolListChanged();
     await vi.waitFor(() => expect(errors.splice(0)).toEqual(['middleware failed']));
     await client.notification({ method: EVENT, params: { text: 'now' } });
@@ -466,6 +487,24 @@ verifies('typescript:extensions:middleware:notification-errors', async ({ transp
     );
 });
 
+verifies('typescript:extensions:middleware:message-kind', async ({ transport }: TestArgs) => {
+    const seen: string[] = [];
+    const server = echoServer();
+    server.server.setNotificationHandler(EVENT, { params: Text }, () => {});
+    for (const method of [ECHO, 'tools/call', EVENT, 'notifications/progress']) {
+        server.server.useIncoming(method, () => void seen.push(method));
+    }
+    const client = new Client(info);
+    await using _ = await wire(transport, () => server, client, { ...CUSTOM, strictValidation: false });
+
+    for (const method of [ECHO, 'tools/call']) await client.transport?.send({ jsonrpc: '2.0', method });
+    for (const method of [EVENT, 'notifications/progress']) {
+        await expect(client.request({ method }, Text)).rejects.toThrow('Method not found');
+    }
+    expect(seen).toEqual([]);
+    await expect(echo(client, 'hi')).rejects.toThrow('returned no result');
+});
+
 verifies('extensions:middleware:listen', async ({ transport }: TestArgs) => {
     const UPDATED = 'notifications/resources/updated';
     const ended = { client: 0, server: 0 };
@@ -474,14 +513,14 @@ verifies('extensions:middleware:listen', async ({ transport }: TestArgs) => {
     const makeServer = () =>
         serverWith(ctx => {
             ctx.mcp.server.registerCapabilities({ resources: { subscribe: true } });
-            ctx.use('subscriptions/listen', (request, requestCtx, next) => {
+            ctx.useIncoming('subscriptions/listen', (request, _ctx, next) => {
                 if (request.params?._meta?.[ID] !== 'pass') throw new ProtocolError(42, 'refused');
                 const expired = new Promise<never>((_resolve, reject) => (expire = () => reject(new ProtocolError(43, 'expired'))));
-                return Promise.race([next(request, requestCtx).finally(() => ended.server++), expired]);
+                return Promise.race([next(request).finally(() => ended.server++), expired]);
             });
-            ctx.useNotification(UPDATED, async (notification, { authInfo }, next) => {
-                callers.add(authInfo?.clientId);
-                if (notification.params?.uri !== 'note://secret') await next(notification);
+            ctx.useOutgoing(UPDATED, async (notification, { http }, next) => {
+                callers.add(http?.authInfo?.clientId);
+                if (notification.params.uri !== 'note://secret') await next(notification);
             });
         });
     const client = new Client(info, MODERN);

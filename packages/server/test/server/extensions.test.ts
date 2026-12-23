@@ -146,7 +146,7 @@ describe('McpServerOptions.extensions', () => {
         });
         for (const name of ['tools/list', 'logging/setLevel', 'resources/subscribe', 'tasks/list']) {
             expect(() => new McpServer(info, { extensions: [claims(name)] })).toThrow(
-                `Extension "com.example/core" cannot register "${name}": it is a core method; wrap it with use() instead`
+                `Extension "com.example/core" cannot register "${name}": it is a core method; wrap it with useIncoming() instead`
             );
         }
     });
@@ -192,11 +192,8 @@ describe('methods middleware can never wrap', () => {
         setup: ctx => ctx.use(method, (req, reqCtx, next) => next(req, reqCtx))
     });
     const cases: [string, string][] = [
-        [
-            'notifications/cancelled',
-            'use: "notifications/cancelled" is a notification; use() wraps requests, useNotification() wraps notifications'
-        ],
-        ['sampling/createMessage', 'use: this server never receives "sampling/createMessage"; use() wraps requests this server receives']
+        ['notifications/cancelled', 'use: "notifications/cancelled" is a notification; wrap it with useIncoming() or useOutgoing()'],
+        ['sampling/createMessage', 'use: this server never receives "sampling/createMessage"; wrap it with useOutgoing()']
     ];
 
     it.each(cases)('use(%s) throws a TypeError', (method, message) => {

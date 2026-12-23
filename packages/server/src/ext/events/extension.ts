@@ -345,9 +345,9 @@ export class EventsExtension implements ServerExtension {
         );
         // Measured as the protocol layer keeps it, as a push stream does, before the params parse drops anything.
         for (const method of NAMED_EVENT_METHODS) {
-            ctx.use(method, (request, requestCtx, next) => {
-                assertRequestLength(request, requestCtx);
-                return next(request, requestCtx);
+            ctx.useIncoming(method, (request, requestCtx, next) => {
+                if ('id' in request && requestCtx.mcpReq) assertRequestLength(request, requestCtx);
+                return next(request);
             });
         }
         markModernOnlyExtension(server, EVENTS_EXTENSION_ID);

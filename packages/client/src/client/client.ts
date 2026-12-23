@@ -6,7 +6,6 @@ import type {
     ClientCapabilities,
     ClientContext,
     ClientNotification,
-    ClientOutgoingMethod,
     ClientRequest,
     CompleteRequest,
     CompleteResult,
@@ -34,17 +33,15 @@ import type {
     ListToolsResult,
     LoggingLevel,
     MessageExtraInfo,
+    MiddlewareHook,
     MirroredRequestOptions,
     NonCompleteResultFlow,
     NotificationMethod,
-    OutgoingMiddleware,
-    OutgoingRequestMiddleware,
     ProtocolEra,
     ProtocolOptions,
     ReadResourceRequest,
     ReadResourceResult,
     RequestMethod,
-    RequestMiddleware,
     RequestOptions,
     ResolvedInputRequiredDriverConfig,
     Result,
@@ -61,7 +58,6 @@ import type {
 import {
     assertExtensionCapabilitiesUnowned,
     assertExtensionRequirements,
-    assertSendable,
     assertWrappable,
     buildMcpParamHeaders,
     codecForVersion,
@@ -70,7 +66,6 @@ import {
     extensionStateOf,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
-    isClientOutgoingMethod,
     isInputRequiredResult,
     isJSONRPCErrorResponse,
     isJSONRPCRequest,
@@ -362,7 +357,7 @@ export type ClientOptions = ProtocolOptions & {
      * another's `name`/`version` shares its `'public'` slot; the
      * per-principal isolation via `cachePartition` holds regardless.
      *
-     * A method that has had `use` middleware is cached in the client's own
+     * A method that has had `useOutgoing` middleware is cached in the client's own
      * memory instead of this store.
      */
     responseCacheStore?: ResponseCacheStore;
@@ -1630,50 +1625,14 @@ export class Client extends Protocol<ClientContext> {
         }
     }
 
-    /**
-     * Installs middleware around a core request only a client sends, such as
-     * `tools/call`. `await next(request, call)` sends it and yields the result;
-     * what the middleware returns goes to the caller. `call`
-     * holds the request options. A response-cache hit sends nothing and runs
-     * no middleware. `initialize`, `server/discover` and `subscriptions/listen`
-     * throw a `TypeError`; wrap those with `useOutgoing`.
-     *
-     * Experimental: may change in a minor release while the extensions SEPs settle.
-     *
-     * @returns A function that removes the middleware.
-     * @experimental
-     */
-    override use<M extends ClientOutgoingMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
-        method: M,
-        middleware: F
-    ): () => void;
-    /**
-     * Installs middleware around the handler for a request this client
-     * receives, including `ping` and custom methods. See `Protocol.use`.
-     *
-     * @returns A function that removes the middleware.
-     * @experimental
-     */
-    override use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): () => void;
-    override use(method: string, middleware: unknown): () => void {
-        const remove = super.use(method, middleware as RequestMiddleware<ClientContext>);
+    protected override _useOutgoing(method: string, middleware: unknown, owner: 'extension' | 'app'): () => void {
+        const remove = super._useOutgoing(method, middleware, owner);
         this._cache.keepLocal(method);
         return remove;
     }
 
-    override useOutgoing(method: RequestMethod | (string & {}), middleware: OutgoingMiddleware): () => void {
-        assertSendable('client', method);
-        const remove = super.useOutgoing(method, middleware);
-        this._cache.keepLocal(method);
-        return remove;
-    }
-
-    protected override _middlewareDirection(method: string): 'incoming' | 'outgoing' {
-        return isClientOutgoingMethod(method) ? 'outgoing' : 'incoming';
-    }
-
-    protected override assertMiddlewareMethod(method: string): void {
-        assertWrappable('client', method);
+    protected override assertMiddlewareMethod(method: string, hook?: MiddlewareHook): void {
+        assertWrappable('client', method, hook);
     }
 
     protected assertRequestHandlerCapability(method: string): void {
@@ -2720,7 +2679,11 @@ export class Client extends Protocol<ClientContext> {
             const paramHeaders = (sent?: Record<string, unknown>) =>
                 buildMcpParamHeaders(declarations, sent?.arguments as typeof params.arguments);
             const headers = { ...options?.headers, ...paramHeaders(params) };
-            return { ...options, ...(Object.keys(headers).length > 0 && { headers }), [PARAM_HEADERS]: paramHeaders };
+            return {
+                ...options,
+                ...(Object.keys(headers).length > 0 && { headers }),
+                [PARAM_HEADERS]: sent => ({ ...options?.headers, ...paramHeaders(sent) })
+            };
         };
 
         // SEP-2106: resolve the output validator BEFORE the request so a tool whose outputSchema
