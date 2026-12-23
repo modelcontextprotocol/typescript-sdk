@@ -6,6 +6,7 @@ import type {
     ClientCapabilities,
     ClientContext,
     ClientNotification,
+    ClientOutgoingMethod,
     ClientRequest,
     CompleteRequest,
     CompleteResult,
@@ -33,13 +34,16 @@ import type {
     ListToolsResult,
     LoggingLevel,
     MessageExtraInfo,
+    MirroredRequestOptions,
     NonCompleteResultFlow,
     NotificationMethod,
+    OutgoingRequestMiddleware,
     ProtocolEra,
     ProtocolOptions,
     ReadResourceRequest,
     ReadResourceResult,
     RequestMethod,
+    RequestMiddleware,
     RequestOptions,
     ResolvedInputRequiredDriverConfig,
     Result,
@@ -63,6 +67,7 @@ import {
     extensionStateOf,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
+    isClientOutgoingMethod,
     isInputRequiredResult,
     isJSONRPCErrorResponse,
     isJSONRPCRequest,
@@ -72,6 +77,7 @@ import {
     ListChangedOptionsBaseSchema,
     mergeCapabilities,
     modernProtocolVersions,
+    PARAM_HEADERS,
     parseSchema,
     Protocol,
     ProtocolError,
@@ -352,6 +358,9 @@ export type ClientOptions = ProtocolOptions & {
      * server that deliberately impersonates
      * another's `name`/`version` shares its `'public'` slot; the
      * per-principal isolation via `cachePartition` holds regardless.
+     *
+     * A method that has had `use` middleware is cached in the client's own
+     * memory instead of this store.
      */
     responseCacheStore?: ResponseCacheStore;
 
@@ -701,8 +710,8 @@ export class Client extends Protocol<ClientContext> {
         this._listChangedDebounceTimers.clear();
         // A user-supplied store is NOT cleared on reconnect/close — that would
         // defeat the only reason to supply one. The per-instance default IS
-        // cleared (it is connection-scoped); derived indices and the
-        // generation map are dropped regardless. The default impl is
+        // cleared (it is connection-scoped); derived indices and unwrapped
+        // methods' generations are dropped regardless. The default impl is
         // synchronous, so the call returns plain void here.
         this._cache.resetForReconnect();
     }
@@ -1616,6 +1625,41 @@ export class Client extends Protocol<ClientContext> {
         }
     }
 
+    /**
+     * Installs middleware around a core request only a client sends, such as
+     * `tools/call`. `await next(request, call)` sends it and yields the result;
+     * what the middleware returns goes to the caller. `call`
+     * holds the request options. A response-cache hit sends nothing and runs
+     * no middleware. `initialize`, `server/discover` and `subscriptions/listen`
+     * throw a `TypeError`.
+     *
+     * Experimental: may change in a minor release while the extensions SEPs settle.
+     *
+     * @returns A function that removes the middleware.
+     * @experimental
+     */
+    override use<M extends ClientOutgoingMethod, F extends OutgoingRequestMiddleware<M> = OutgoingRequestMiddleware<M>>(
+        method: M,
+        middleware: F
+    ): () => void;
+    /**
+     * Installs middleware around the handler for a request this client
+     * receives, including `ping` and custom methods. See `Protocol.use`.
+     *
+     * @returns A function that removes the middleware.
+     * @experimental
+     */
+    override use(method: RequestMethod | (string & {}), middleware: RequestMiddleware<ClientContext>): () => void;
+    override use(method: string, middleware: unknown): () => void {
+        const remove = super.use(method, middleware as RequestMiddleware<ClientContext>);
+        this._cache.keepLocal(method);
+        return remove;
+    }
+
+    protected override _middlewareDirection(method: string): 'incoming' | 'outgoing' {
+        return isClientOutgoingMethod(method) ? 'outgoing' : 'incoming';
+    }
+
     protected override assertMiddlewareMethod(method: string): void {
         assertWrappable('client', method);
     }
@@ -1868,6 +1912,7 @@ export class Client extends Protocol<ClientContext> {
         // while the freshness gate in `_serveFromCache` never serves it.
         // Page-1 carries the result-level `ttlMs`/`cacheScope` (`acc` IS the
         // mutated page-1 object).
+        if (this._cache.localFollowsToken(method)) await this._observeToken(options);
         await this._cache.write(method, acc, generation, this._freshness(acc), epoch);
         return acc;
     }
@@ -1960,6 +2005,12 @@ export class Client extends Protocol<ClientContext> {
         return undefined;
     }
 
+    // Middleware may answer without a send, which is what normally notices a token change.
+    private async _observeToken(options: RequestOptions | undefined): Promise<void> {
+        const tracker = tokenTrackerOf(this.transport);
+        if (tracker !== undefined) await currentEpoch(tracker, options);
+    }
+
     /** Route a custom-store failure to `onerror` without aborting the surrounding dispatch. */
     private _reportStoreError(e: unknown): void {
         this.onerror?.(e instanceof Error ? e : new Error(String(e)));
@@ -2047,6 +2098,7 @@ export class Client extends Protocol<ClientContext> {
         if (options?.cacheMode !== 'bypass') {
             const freshness = this._freshness(result, params.uri);
             if (freshness.expiresAt > this._cache.now()) {
+                if (this._cache.localFollowsToken('resources/read')) await this._observeToken(options);
                 await this._cache.write('resources/read', result, generation, freshness, epoch);
             } else if (options?.cacheMode === 'refresh') {
                 // ttl≤0 → drop any held positive-TTL entry so the next
@@ -2622,7 +2674,8 @@ export class Client extends Protocol<ClientContext> {
         // server relaxes the missing-header check. This is a known limitation
         // of running SEP-2243 from a browser; pass `null` for the designated
         // argument or supply `options.toolDefinition` against a relaxed server.
-        const mirroringActive = this.getProtocolEra() === 'modern' && detectProbeEnvironment() !== 'browser';
+        const environment = detectProbeEnvironment();
+        const mirroringActive = () => this.getProtocolEra() === 'modern' && environment !== 'browser';
         // Mirroring (and output-schema validation below) read the cached
         // `tools/list` entry directly via `_cache.toolDefinition` /
         // `_cache.outputValidator`. `callTool` never issues a `tools/list`
@@ -2633,8 +2686,8 @@ export class Client extends Protocol<ClientContext> {
         // "client SHOULD send without custom headers" guidance) and without
         // output-schema validation (the v1.x opportunistic behaviour, kept so
         // a legacy/stdio `callTool` still issues zero extra requests).
-        const buildSendOptions = async (): Promise<CallToolRequestOptions | undefined> => {
-            if (!mirroringActive) return options;
+        const buildSendOptions = async (): Promise<MirroredRequestOptions | undefined> => {
+            if (!mirroringActive()) return options;
             // A custom store's `get()` may reject (the documented store
             // contract); route that to `onerror` and degrade to sending
             // without `Mcp-Param-*` headers — same posture as a cold cache —
@@ -2646,8 +2699,11 @@ export class Client extends Protocol<ClientContext> {
                 this._reportStoreError(error);
             }
             if (!scan?.valid || scan.declarations.length === 0) return options;
-            const paramHeaders = buildMcpParamHeaders(scan.declarations, params.arguments);
-            return Object.keys(paramHeaders).length === 0 ? options : { ...options, headers: { ...options?.headers, ...paramHeaders } };
+            const { declarations } = scan;
+            const paramHeaders = (sent?: Record<string, unknown>) =>
+                buildMcpParamHeaders(declarations, sent?.arguments as typeof params.arguments);
+            const headers = { ...options?.headers, ...paramHeaders(params) };
+            return { ...options, ...(Object.keys(headers).length > 0 && { headers }), [PARAM_HEADERS]: paramHeaders };
         };
 
         // SEP-2106: resolve the output validator BEFORE the request so a tool whose outputSchema
@@ -2688,7 +2744,7 @@ export class Client extends Protocol<ClientContext> {
             // Never on the legacy era; never when the caller supplied
             // `toolDefinition` (their schema is authoritative).
             const isHeaderMismatch = error instanceof ProtocolError && error.code === HEADER_MISMATCH_ERROR_CODE;
-            if (!mirroringActive || !isHeaderMismatch || options?.toolDefinition !== undefined) {
+            if (!mirroringActive() || !isHeaderMismatch || options?.toolDefinition !== undefined) {
                 throw error;
             }
             // `cacheMode: 'refresh'` so the recovery refetch always reaches
