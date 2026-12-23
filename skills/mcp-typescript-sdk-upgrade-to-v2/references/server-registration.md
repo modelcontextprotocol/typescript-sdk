@@ -29,6 +29,14 @@ server.registerTool('ping', { description: 'Liveness check' }, async ctx => ({ c
 A one-parameter callback typechecks under either reading, so remember that the first
 parameter here is the context object, not an args object.
 
+#### Checking `structuredContent` against `outputSchema` is opt-in
+
+`registerTool` types `structuredContent` as `unknown`, as earlier v2 releases did. To check a
+callback's successful result at compile time, type it as
+`ToolCallback<typeof inputSchema, typeof outputSchema>`, or its result as
+`ToolResultFor<typeof outputSchema>`. `isError: true` and input-required results are not
+checked. Runtime validation always runs.
+
 #### Standard Schema objects (raw shapes deprecated)
 
 v2 expects schema objects implementing the [Standard Schema spec](https://standardschema.dev/)
@@ -95,8 +103,8 @@ and fails at the first `tools/list`** (the quiet runtime path above). With
 `~standard.jsonSchema` (zod 4.0–4.1, and zod 3.25.x via the `zod/v4` subpath) — the
 same code **runs** through the bundled fallback but **fails to compile**:
 `registerTool`/`registerPrompt` reject the schema with `TS2769: No overload matches
-this call` listing both overloads. The real cause is buried in the first overload's
-elaboration — `Property 'jsonSchema' is missing in type …` (that property is
+this call` listing both overloads. The real cause is buried in the Standard Schema
+overload's elaboration (listed first) — `Property 'jsonSchema' is missing in type …` (that property is
 `~standard.jsonSchema`, added in zod 4.2.0) — and a follow-on implicit-`any` error on
 the handler's arguments usually appears below it. If you see that two-overload error on
 a registration call with a zod schema, check the installed zod version before anything
