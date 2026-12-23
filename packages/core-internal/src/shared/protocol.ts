@@ -243,6 +243,23 @@ export function useAsExtension<ContextT extends BaseContext>(
     addExtensionMiddleware(protocol, method, middleware);
 }
 
+type Dispatch<ContextT> = (request: JSONRPCRequest, ctx: ContextT) => Promise<Result>;
+
+/** Sees a received request before its middleware does, and returns what the innermost `next` calls in place of `handler`. */
+export type MiddlewareExit<ContextT> = (
+    request: JSONRPCRequest,
+    ctx: ContextT,
+    handler: Dispatch<ContextT>,
+    rawRequest: JSONRPCRequest
+) => Dispatch<ContextT>;
+
+const middlewareExits = new WeakMap<object, unknown>();
+
+/** Sets the {@linkcode MiddlewareExit} of `protocol`; package-internal. */
+export function setMiddlewareExit<ContextT extends BaseContext>(protocol: Protocol<ContextT>, exit: MiddlewareExit<ContextT>): void {
+    middlewareExits.set(protocol, exit);
+}
+
 /**
  * Request middleware (see `Protocol.use`): receives the JSON-RPC request,
  * with wire-only material lifted onto `ctx.mcpReq` and params not yet
@@ -1156,7 +1173,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
             return;
         }
 
-        const handler = this._resolveRequestHandler(request.method);
+        const handler = this._resolveRequestHandler(request.method, rawRequest);
 
         if (handler === undefined) {
             sendErrorResponse(ProtocolErrorCode.MethodNotFound, 'Method not found');
@@ -2292,9 +2309,13 @@ export abstract class Protocol<ContextT extends BaseContext> {
     }
 
     /** The handler `_onrequest` dispatches `method` to, middleware included; `undefined` when there is none. */
-    private _resolveRequestHandler(method: string): ((request: JSONRPCRequest, ctx: ContextT) => Promise<Result>) | undefined {
+    private _resolveRequestHandler(method: string, rawRequest: JSONRPCRequest): Dispatch<ContextT> | undefined {
         const base = this._requestHandlers.get(method) ?? this.fallbackRequestHandler;
         if (this._middlewareFor(method).length === 0) return base;
+        const exit = middlewareExits.get(this) as MiddlewareExit<ContextT> | undefined;
+        if (base !== undefined && exit !== undefined) {
+            return (request, ctx) => this._withMiddleware(method, exit(request, ctx, base, rawRequest))(request, ctx);
+        }
         return this._withMiddleware(
             method,
             base ??

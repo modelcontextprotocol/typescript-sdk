@@ -275,6 +275,7 @@ Middleware on a received request works at the JSON-RPC level, before the handler
 - `requestCtx.mcpReq.requestState()` is the raw wire value. The `requestState.verify` hook runs inside the handler, so don't trust that state in middleware.
 - `_meta` you change on the request you pass to `next` also reaches the handler as `mcpReq._meta`, which keeps its progress token. Leaving `_meta` out changes nothing there.
 - A result the middleware returns without calling `next` skips the handler's result validation.
+- When middleware changes the params, [`scopeChallenge`](../serving/authorization.md#enforce-per-operation-scopes) also runs for the changed request. A challenge at that point is a JSON-RPC error (`-32600`), not a `403`.
 
 With no underlying handler, `next` throws `MethodNotFound`. If the middleware lets it through, the request is answered as an unknown method (HTTP 404 on a per-request HTTP exchange), the way a web framework answers 404 through route middleware. If the middleware answers instead, its answer goes out. Over 2026-07-28, a request that lacks the `_meta` envelope is refused with `-32602` before middleware runs, even for a method only middleware serves.
 

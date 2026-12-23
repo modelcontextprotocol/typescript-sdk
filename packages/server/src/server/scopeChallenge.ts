@@ -1,5 +1,5 @@
-import type { AuthInfo, JSONRPCRequest } from '@modelcontextprotocol/core-internal';
-import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/core-internal';
+import type { AuthInfo, JSONRPCRequest, MiddlewareExit, ServerContext } from '@modelcontextprotocol/core-internal';
+import { OAuthError, OAuthErrorCode, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/core-internal';
 
 import { bearerAuthChallengeResponse } from './middleware/bearerAuth';
 import { getOAuthProtectedResourceMetadataUrl } from './middleware/oauthMetadata';
@@ -86,6 +86,71 @@ export async function findScopeChallenge(
         }
     }
     return undefined;
+}
+
+function serializeParams(request: JSONRPCRequest): string | undefined {
+    try {
+        return JSON.stringify(request.params, (_key, value) => (typeof value === 'object' ? value : `${typeof value} ${String(value)}`));
+    } catch {
+        return undefined;
+    }
+}
+
+function copyJson<T>(value: T): T {
+    if (Array.isArray(value)) return value.map(item => copyJson(item)) as T;
+    if (typeof value !== 'object' || value === null || Object.getPrototypeOf(value) !== Object.prototype) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyJson(item)])) as T;
+}
+
+// Puts back the fields that dispatch lifts onto the context.
+function toWireRequest(request: JSONRPCRequest, { mcpReq }: ServerContext): JSONRPCRequest {
+    const params = { ...request.params };
+    if (mcpReq.envelope !== undefined) params._meta = { ...params._meta, ...mcpReq.envelope };
+    if (mcpReq.inputResponses !== undefined) params.inputResponses = mcpReq.inputResponses;
+    if (mcpReq.requestState() !== undefined) params.requestState = mcpReq.requestState();
+    return { ...request, params };
+}
+
+/**
+ * Runs `scopeChallenge` for the request middleware passes on, unless its params and callback are the ones already run.
+ *
+ * @internal
+ */
+export function scopeChallengeAfterMiddleware(
+    findTarget: (request: JSONRPCRequest) => { scopeChallenge?: ScopeChallengeHandler } | undefined,
+    alreadyRun: WeakMap<JSONRPCRequest, ScopeChallengeHandler | undefined>,
+    onerror: (error: Error) => void
+): MiddlewareExit<ServerContext> {
+    return (received, { http }, handler, rawRequest) => {
+        if (http === undefined) return handler;
+        const { authInfo } = http;
+        const callback = alreadyRun.get(rawRequest);
+        const params = callback && serializeParams(received);
+
+        return async (passed, ctx) => {
+            // Copied, since middleware may go on changing its request before the handler reads it.
+            const request = { ...passed, ...(passed.params !== undefined && { params: { ...passed.params } }) };
+            const target = findTarget(request);
+            if (target?.scopeChallenge === undefined) return handler(request, ctx);
+            request.params = copyJson(request.params);
+            if (target.scopeChallenge === callback && params !== undefined && params === serializeParams(request)) {
+                return handler(request, ctx);
+            }
+
+            let challenge: ScopeChallenge | undefined;
+            try {
+                challenge = await findScopeChallenge([toWireRequest(request, ctx)], authInfo, context => target.scopeChallenge?.(context));
+            } catch (error) {
+                onerror(error instanceof Error ? error : new Error(String(error)));
+                throw new ProtocolError(ProtocolErrorCode.InternalError, 'Internal server error');
+            }
+            if (challenge === undefined) return handler(request, ctx);
+            // The HTTP response may have started, so this cannot be a 403.
+            throw new ProtocolError(ProtocolErrorCode.InvalidRequest, challenge.errorDescription ?? 'Insufficient scope', {
+                requiredScopes: challenge.scopes
+            });
+        };
+    };
 }
 
 /**
