@@ -31,13 +31,16 @@ Both only find what is wrong. They leave errors and anything unusual to the shar
 
 ## Untrusted input
 
-`SchemaValidator` runs everything on a meter (`meter.ts`). Each loop charges for what it does, and when the allowance runs out the meter throws, so that no `not` or `if` can mistake that for a failure. Stamped loops and generated code are not metered, so they are given only to schemas that go over each value a few times at most (`load.ts`).
+`SchemaValidator` runs everything on a meter (`meter.ts`). Each loop charges for what it does, and when the allowance runs out the meter throws, so that no `not` or `if` can mistake that for a failure. The `allowance` option is the meter's scale, by which the limits are multiplied. Stamped loops and generated code are not metered, so they are given only to schemas that go over each value a few times at most (`load.ts`).
+
+Once a metered call is long, a wide union whose branches have a literal or a literal tag tries only the branches that the value allows (`tags.ts`).
 
 Patterns run in a backtracking matcher that charges for its steps and remembers where it has been (`pattern.ts`). Its programs are made on first use, and are all dropped when they take too much memory.
 
 The client compiles every tool in a list at once, and keeps the validators and the errors, so a limit for each schema is not enough (`src/provider`):
 
 - A compile's allowance is in proportion to the schema's text. One that needs more draws on a pool that lasts until the caller yields.
+- The targets of a long chain of references are built afterwards, so that the chain does not use up the stack.
 - The meter also counts what a compile keeps. A schema that keeps a lot for its text is stored as text, and its compiled form lives in a small cache. For that count to be right, compiles do not reuse each other's rules.
 - Calls add to a compiled schema: error text, the walker's steps, fusions and code. A metered call lists these (`growth.ts`), and once they are much for the schema's text, they are undone when other schemas have grown enough.
 - The error that `getValidator` throws is a short copy, because the original's stack trace holds on to what was being built.

@@ -1,5 +1,5 @@
 // Regular expressions whose time and memory are limited: a backtracking matcher that counts its steps and avoids repeating them.
-import { charge } from './meter';
+import { charge, meter } from './meter';
 import type { Step } from './patternProgram';
 import {
     BELOW,
@@ -28,8 +28,8 @@ const MAX_NAMES = 1000;
 const FREE_STEPS = 5_000_000;
 const STEPS_PER_CHARACTER = 32;
 const BATCH = 1024;
-// These come to 12 MB and 8 MB, and last for one test.
-const MAX_STACK = 3 << 20;
+// These come to 24 MB, or half that for a text under 1 MB, and 8 MB. They last for one test.
+const MAX_ENTRIES = 1 << 21;
 const MAX_VISITS = 1 << 26;
 
 // An entry is a step to resume, its position and how far it can give back, or the complement of a register and its old value.
@@ -50,9 +50,9 @@ function pay(): void {
     state.paid += unpaid;
     state.unpaid = 0;
     charge(unpaid);
-    if (state.paid > FREE_STEPS + STEPS_PER_CHARACTER * text.length) throw new RangeError('pattern takes too many steps');
+    if (state.paid > meter.scale * (FREE_STEPS + STEPS_PER_CHARACTER * text.length)) throw new RangeError('pattern takes too many steps');
     const size = state.program!.rows * (text.length + 1);
-    if (state.visits !== null || state.paid < text.length >> 1 || size > MAX_VISITS) return;
+    if (state.visits !== null || state.paid < text.length >> 1 || size > MAX_VISITS * Math.min(meter.scale, 16)) return;
     state.unpaid = size >> 8;
     state.visits = new Int32Array((size >> 5) + 1);
 }
@@ -68,8 +68,9 @@ function revisits({ row }: Step, at: number): boolean {
 
 function push(top: number, id: number, value: number, floor: number): number {
     if (top === state.stack.length) {
-        if (top >= MAX_STACK) throw new RangeError('pattern takes too much memory');
-        const larger = new Int32Array(top * 4);
+        const most = 3 * Math.ceil(Math.min(Math.max(state.text.length, MAX_ENTRIES / 2), MAX_ENTRIES) * meter.scale);
+        if (top >= most) throw new RangeError('pattern takes too much memory');
+        const larger = new Int32Array(Math.min(top * 4, most));
         larger.set(state.stack);
         state.stack = larger;
     }
@@ -318,7 +319,7 @@ function checkSyntax(pattern: string): void {
     let references = 0;
     const plain = pattern.replaceAll(COSTLY, token => {
         if (/^\\[1-9k]/.test(token)) references++;
-        if (token === '(?<' && ++names > MAX_NAMES) throw new RangeError('pattern is too complex');
+        if (token === '(?<' && ++names > MAX_NAMES * meter.scale) throw new RangeError('pattern is too complex');
         if (token.startsWith('[')) charge(costOf(token));
         if (!token.startsWith('(')) return token.includes('{') ? token.replaceAll(ESCAPE, plainEscape) : token;
         if (token === '(?<') return token;
@@ -342,7 +343,7 @@ function checkSyntax(pattern: string): void {
  */
 export function safeRegExp(pattern: string, flags = 'u'): { test(text: string): boolean } {
     if (flags !== 'u') throw new Error('safeRegExp only supports the "u" flag');
-    if (pattern.length > MAX_LENGTH) throw new RangeError(`pattern is longer than ${MAX_LENGTH} characters`);
+    if (pattern.length > MAX_LENGTH * meter.scale) throw new RangeError(`pattern is longer than ${MAX_LENGTH * meter.scale} characters`);
     charge(32 + 2 * pattern.length);
     checkSyntax(pattern);
     return new SafeRegExp(pattern);

@@ -425,6 +425,8 @@ const isOpen = ({ rest }: Rule) => rest === null || (rest !== false && rest.pass
 function isLiteral({ values, logic, extra, limits, plain }: Rule): boolean {
     // Trying each value against other keywords takes quadratic time.
     if (values === null || (values.length > MAX_KEYS && (limits !== null || plain === 0))) return false;
+    // V8 hashes a very long string by its length alone, so a set of them is no quicker than a list.
+    if (values.some(value => typeof value === 'string' && value.length > 16_383)) return false;
     return logic === null && !extra?.formatTest && !values.some(value => isContainer(value) || Number.isNaN(value));
 }
 

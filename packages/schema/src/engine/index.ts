@@ -41,7 +41,7 @@ function contextualValidator(
     { draft, self, Settlement, opts: { ...opts } }: Host
 ): unknown {
     // Without a keyword or option that words them differently, the errors are those of the shared loops.
-    const plainErrors = !hooked && !opts.verbose && opts.messages !== false && !opts.jsPropertySyntax && !opts.discriminator;
+    const plainErrors = !hooked && !opts.verbose && !opts.jsPropertySyntax && !opts.discriminator;
     const settles = !hooked && (effects > 0 || opts.coerceTypes || opts.removeAdditional);
     const ordinary = effects === 0 || plainErrors ? (validator(rule, opts) as Validator) : null;
     return function validate(this: unknown, data: unknown, context?: DataValidationCxt) {

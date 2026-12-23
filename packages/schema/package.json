@@ -100,6 +100,7 @@
         "./dist/runtime/equal": "./dist/equal.cjs",
         "./dist/standalone": "./dist/unsupported.cjs",
         "./dist/refs/*": "./dist/refs/*",
+        "./lib/refs/*": "./dist/refs/*",
         "./package.json": "./package.json"
     },
     "typesVersions": {

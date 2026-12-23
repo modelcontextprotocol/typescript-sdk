@@ -1,6 +1,6 @@
 // The function that compile() returns, and the choice of when it gets code of its own.
 import { emit, evaluation, sizeOf } from './emit';
-import { under } from './errors';
+import { under, withoutMessage } from './errors';
 import { grow } from './growth';
 import { ALL, FIRST } from './kinds';
 import { isLight } from './load';
@@ -92,6 +92,7 @@ export function validator(rule: Rule, opts: EngineOptions): (data: unknown, cont
     const when = opts.eval ?? DEFAULT_EVAL;
     const mode = opts.allErrors ? ALL : FIRST;
     const metered = opts.metered === true;
+    const terse = opts.messages === false;
     let tiers =
         when === 'always' || (when === 'eager' && inAdvance > SMALL && !evaluation.refused) ? new Tiers(rule, mode, when, metered) : null;
     let own = when === 'always' ? tiers!.generated : stamping.reuse && (!metered || isLight(rule)) ? stamp(rule, mode) : null;
@@ -118,6 +119,7 @@ export function validator(rule: Rule, opts: EngineOptions): (data: unknown, cont
             return true;
         }
         failures++;
+        if (terse) for (let i = 0; i !== errors.length; i++) errors[i] = withoutMessage(errors[i]!);
         self.errors = context?.instancePath ? under(context.instancePath, errors) : errors;
         return false;
     };

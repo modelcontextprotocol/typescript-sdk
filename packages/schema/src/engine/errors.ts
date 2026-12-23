@@ -69,6 +69,13 @@ export function error(schemaPath: string, keyword: string, params: Params, messa
     return { instancePath: '', schemaPath, keyword, params, message };
 }
 
+// Copying is much quicker than deleting the property.
+export function withoutMessage({ instancePath, schemaPath, keyword, params, propertyName }: ErrorObject): ErrorObject {
+    return propertyName === undefined
+        ? { instancePath, schemaPath, keyword, params }
+        : { instancePath, schemaPath, keyword, params, propertyName };
+}
+
 export function siteOf(rule: Rule, keyword: string, params: Params): Site {
     let site = rule.sites;
     while (site !== null && site.keyword !== keyword) site = site.next;

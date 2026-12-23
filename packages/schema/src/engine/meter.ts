@@ -18,7 +18,8 @@ const MANY_KEYS = 127;
 const HUGE = 50_000;
 const MAX_DEPTH = 64;
 
-export const meter = { left: UNLIMITED, kept: 0, running: false, held: 0, maxErrors: MAX_ERRORS, data: undefined as unknown };
+// Every limit on work or memory is multiplied by `scale`, which is 1 unless the meter is running.
+export const meter = { left: UNLIMITED, scale: 1, kept: 0, running: false, held: 0, maxErrors: MAX_ERRORS, data: undefined as unknown };
 
 // Throws if a metered call has used up its allowance, so that no `not` or `if` can mistake that for a failure.
 export function charge(units: number): void {
@@ -35,6 +36,15 @@ export function chargeKeys(count: number): void {
     charge(count > MANY_KEYS ? (count > HUGE ? 16 : 8) * count : count + 1);
 }
 
+// Engines can hash a numeral by its value, and a string longer than this by its length, so those can be chosen to collide.
+export const MAX_HASHED = 16_383;
+export const maybeNumeral = (text: string): boolean => text.codePointAt(0)! <= 57;
+
+// For looking up the name of a property in a table of so many.
+export function chargeLookup(key: string, size: number): void {
+    if (meter.running && (key.length > MAX_HASHED || maybeNumeral(key))) charge(size >> 2);
+}
+
 // Starting on the keys of an object can cost as much as going through them all.
 export function chargeObject(object: object): void {
     if (meter.running) chargeKeys(Object.keys(object).length);
@@ -43,7 +53,7 @@ export function chargeObject(object: object): void {
 // Counts the keys or indexes that are kept in lists while further subschemas are tried. Returns what to pass to release().
 export function hold(count: number): number {
     const before = meter.held;
-    if (meter.running && before > MAX_HELD) throw new RangeError('validation takes too much memory');
+    if (meter.running && before > MAX_HELD * meter.scale) throw new RangeError('validation takes too much memory');
     meter.held += count;
     return before;
 }
@@ -55,13 +65,14 @@ export function release(before: number): void {
 const unitsFor = (size: number) => Math.max(UNITS_PER_VALUE * size, Math.min(EARLY_UNITS_PER_VALUE * size, MAX_EARLY_UNITS));
 
 function refill(): void {
-    meter.left = meter.running ? meter.left + unitsFor(sizeOf(meter.data)) : UNLIMITED;
+    meter.left = meter.running ? meter.left + meter.scale * unitsFor(sizeOf(meter.data)) : UNLIMITED;
     meter.data = undefined;
     if (meter.left < 0) throw new RangeError('validation takes too many steps');
 }
 
-export function metered(validate: (data: unknown) => boolean, data: unknown): boolean {
-    meter.left = FREE_UNITS;
+export function metered(validate: (data: unknown) => boolean, data: unknown, scale = 1): boolean {
+    meter.left = FREE_UNITS * scale;
+    meter.scale = scale;
     meter.running = true;
     meter.held = 0;
     meter.maxErrors = MAX_METERED_ERRORS;
@@ -70,13 +81,15 @@ export function metered(validate: (data: unknown) => boolean, data: unknown): bo
         return validate(data);
     } finally {
         meter.running = false;
+        meter.scale = 1;
         meter.maxErrors = MAX_ERRORS;
         meter.data = undefined;
     }
 }
 
 // Runs a task on a fixed number of units, and leaves in the account what remains of them, which is negative if they ran out.
-export function allowing<T>(account: { units: number }, task: () => T): T {
+export function allowing<T>(account: { units: number }, task: () => T, scale = 1): T {
+    meter.scale = scale;
     meter.left = account.units;
     meter.kept = 0;
     meter.running = true;
@@ -84,6 +97,7 @@ export function allowing<T>(account: { units: number }, task: () => T): T {
         return task();
     } finally {
         account.units = meter.left;
+        meter.scale = 1;
         meter.running = false;
     }
 }

@@ -10,6 +10,8 @@ const PASS = 32;
 const MAX_LOAD = 256;
 const MAX_RULES = 2000;
 const MAX_ROUNDS = 8;
+// A long chain of references would run out of stack.
+const MAX_DEPTH = 300;
 
 const present = (rules: unknown[]) => rules.filter(rule => rule && !Array.isArray(rule)) as Rule[];
 
@@ -18,6 +20,7 @@ export function isLight(root: Rule): boolean {
     const visited = new Set<Rule>();
     let changed = true;
     let heavy = false;
+    let depth = 0;
     const peak = (rule: Rule) => Math.max(...loadOf(rule));
     const largest = (rules: unknown[]) => {
         let most = 0;
@@ -28,9 +31,10 @@ export function isLight(root: Rule): boolean {
 
     function loadOf(rule: Rule): Load {
         const known = loads.get(rule) ?? [0, 0, 0];
-        heavy ||= visited.size > MAX_RULES;
+        heavy ||= visited.size > MAX_RULES || depth > MAX_DEPTH;
         if (heavy || visited.has(rule)) return known;
         visited.add(rule);
+        depth++;
         const { logic, items, rest } = rule;
         const extra = rule.extra ?? {};
         const patterns = extra.patternProperties?.map(entry => entry[1]) ?? [];
@@ -54,6 +58,7 @@ export function isLight(root: Rule): boolean {
         changed ||= load.some((work, i) => work !== known[i]);
         heavy ||= Math.max(...load) > MAX_LOAD;
         loads.set(rule, load);
+        depth--;
         return load;
     }
 

@@ -1,7 +1,7 @@
 // Splitting a rule in two keeps its ordinary keywords in the shared loops when it also has rare ones.
 import { unevaluatedKeys } from './keywords';
 import { ARRAY, QUIET } from './kinds';
-import { charge, chargeObject } from './meter';
+import { charge, chargeLookup, chargeObject } from './meter';
 import type { Extra, Pattern } from './rule';
 import { ALWAYS, CONST, ENUM, LARGE, Rule, UNEVALUATED } from './rule';
 import { check, read } from './scan';
@@ -19,7 +19,7 @@ export interface Split {
     others: MaybeTest;
 }
 
-const RARE = /^(?:(?:prefix|additional|unique)Items|contains|(?:pattern|unevaluated)Properties|dependen\w+|steps|fusions)$/;
+const RARE = /^(?:(?:prefix|additional|unique)Items|contains|(?:pattern|unevaluated)Properties|dependen\w+|steps|fusions|choices)$/;
 const UNSPLITTABLE = ['unevaluatedItems', 'precision', 'custom', 'discriminator', '$comment', 'itemDefaults', 'propertyDefaults'] as const;
 const MAX_NAMES = 256;
 const MAX_BRANCHES = 16;
@@ -97,6 +97,7 @@ function patternTest(rule: Rule, patterns: [Pattern, Rule][]): Test {
         chargeObject(v);
         for (const key in v) {
             charge(patterns.length * (1 + (key.length >> 3)));
+            chargeLookup(key, names.size);
             const member = read(v, key);
             let declared = rest === null;
             for (const entry of patterns) {

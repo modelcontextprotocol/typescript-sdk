@@ -4,7 +4,7 @@ import { locate, MissingRefError, resourceOf } from './document';
 import { pathOf } from './errors';
 import { DataReference, extend, mutates } from './extensions';
 import { ANY, ARRAY, BOOLEAN, INFINITE, kindOf, kindsOf, NAN, NULL, NUMBER, OBJECT, OTHER, STRING, TYPES } from './kinds';
-import { charge, chargeObject, keep } from './meter';
+import { charge, chargeObject, keep, meter } from './meter';
 import type { Limits, Logic } from './rule';
 import { ALWAYS, CONST, ENUM, INERT, LARGE, LIMITS, LOGIC, OVERFLOW, Rule, Slot, UNEVALUATED, WEIGHED, WIDE } from './rule';
 import type { AnySchema, EngineOptions, Format, Host, Loose, SchemaObject } from './types';
@@ -119,6 +119,11 @@ const MAX_EXPANSION = 4;
 // What the parts of a compiled schema cost on the meter.
 const RULE_UNITS = 12;
 const SLOT_UNITS = 7;
+
+// V8 hashes a longer string by its length alone.
+const MAX_REUSED_PATTERN = 16_383;
+// Keeps a long chain of references off the stack.
+const MAX_NESTED_TARGETS = 40;
 const TOP: Position = { scope: null, state: undefined, level: 0 };
 const MAX_SPELLINGS = 8;
 const NONE: readonly Rule[] = [];
@@ -138,6 +143,7 @@ export class Builder {
     declare private doubts: number;
     // Counts the subschemas that coerce or remove what they would reject.
     declare private mutators: number;
+    declare private patterns: Map<string, { test(text: string): boolean }> | null;
     declare private readonly table: Table;
     declare private readonly numbers: number;
     // The flags that every rule starts with.
@@ -155,15 +161,17 @@ export class Builder {
     // The targets that were built by earlier compiles.
     declare borrowed: Set<Rule> | null;
     declare private documents: Set<SchemaDocument> | null;
+    // How many targets are being built inside one another, and the ones that wait because that would be too many.
+    declare private depth: number;
+    declare private postponed: (() => void)[] | null;
 
     constructor(host: Host, document: SchemaDocument) {
         const { opts } = host;
         this.host = host;
         this.opts = opts;
         this.document = document;
-        this.contextual =
-            !!(opts.verbose || opts.coerceTypes || opts.removeAdditional || opts.ownProperties || opts.jsPropertySyntax) ||
-            opts.messages === false;
+        this.patterns = null;
+        this.contextual = !!(opts.verbose || opts.coerceTypes || opts.removeAdditional || opts.ownProperties || opts.jsPropertySyntax);
         this.effects = 0;
         this.hooked = !!opts.ownProperties;
         this.doubts = 0;
@@ -181,12 +189,15 @@ export class Builder {
         this.origin = null;
         this.borrowed = null;
         this.documents = null;
+        this.depth = 0;
+        this.postponed = null;
     }
 
     private expand(values: number): void {
         if ((this.expansion += values) <= this.room) return;
         this.room = FREE_VALUES;
         for (const { schema } of this.documents!) this.room += MAX_EXPANSION * countValues(schema);
+        this.room *= meter.scale;
         if (this.expansion > this.room) throw new Error('schema is too complex');
     }
 
@@ -194,6 +205,7 @@ export class Builder {
         const custom = this.metaSchemaOf(this.document.schema) !== undefined;
         const scope = resource ? this.enter(null, resource) : custom ? this.scopeAt(TOP) : null;
         const rule = this.rule(schema, null, '#', '', scope ? { ...TOP, scope } : TOP, '');
+        for (const task of this.postponed ?? []) task();
         const { origin, size, contextual, effects, hooked } = this;
         if (origin !== null) Object.assign(origin, { size, contextual, effects: effects > 0, hooked });
         return rule;
@@ -355,7 +367,11 @@ export class Builder {
 
     regExp(pattern: string): { test(text: string): boolean } {
         keep(SLOT_UNITS);
-        return regExp(this.opts, pattern);
+        if (!this.opts.metered || pattern.length > MAX_REUSED_PATTERN) return regExp(this.opts, pattern);
+        charge(pattern.length >> 7);
+        const made = (this.patterns ??= new Map());
+        if (!made.has(pattern)) made.set(pattern, regExp(this.opts, pattern));
+        return made.get(pattern);
     }
 
     private child(rule: Rule, schema: SchemaObject, keyword: string, at: Position, tentative = false): Rule | null {
@@ -466,6 +482,7 @@ export class Builder {
     }
 
     private metaSchemaOf({ $schema }: Loose): Loose {
+        if (typeof $schema === 'string') charge($schema.length >> 1);
         return typeof $schema === 'string' && !isMetaUri($schema) ? this.host.lookup($schema.split('#')[0]!)?.schema : undefined;
     }
 
@@ -553,7 +570,16 @@ export class Builder {
         const start = isContainer(schema) && (dynamic || sizeOf(schema) > (inlineRefs === true ? LARGE : inlineRefs || -1)) ? '#' : ref;
         const rule = new Rule(null, start, '', undefined, schema === false ? 0 : ANY);
         spellings.set(start === '#' ? alone : inline, [rule, origin]);
-        this.rule(schema, null, start, ref, { scope, state: at.state, level: start === '#' ? 0 : at.level }, '$ref', rule);
+        const inside = { scope, state: at.state, level: start === '#' ? 0 : at.level };
+        if (this.opts.metered && this.depth >= MAX_NESTED_TARGETS && isContainer(schema)) {
+            // Until then it is like a target that contains itself, of which nothing is taken for granted.
+            rule.pass = rule.plain = 0;
+            (this.postponed ??= []).push(() => this.rule(schema, null, start, ref, inside, '$ref', rule));
+            return this.reuse(rule);
+        }
+        this.depth++;
+        this.rule(schema, null, start, ref, inside, '$ref', rule);
+        this.depth--;
         return rule;
     }
 }

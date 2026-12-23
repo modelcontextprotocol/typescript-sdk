@@ -1,11 +1,12 @@
 // Fusion judges all the subschemas that apply to one value in one pass. Each is a bit, so their combination is mask arithmetic.
 import { cache, extraOf, grow } from './growth';
 import { ARRAY, kindOf, OBJECT, QUIET } from './kinds';
-import { charge, chargeKeys } from './meter';
+import { charge, chargeKeys, chargeLookup } from './meter';
 import type { Rule } from './rule';
 import { UNEVALUATED, WIDE } from './rule';
-import { check, inspect, read, sameText } from './scan';
+import { check, inspect, read } from './scan';
 import type { Loose } from './types';
+import { sameText } from './values';
 
 const WIDTH = 30;
 const MAX_FUSIONS = 8;
@@ -235,6 +236,7 @@ function addMembers(plan: Plan, keyBits: Map<string, number>): void {
 function sift(sieve: Sieve, v: unknown): number {
     let literal = sieve.literals;
     if (literal === null) return sieve.failed;
+    charge(2);
     if (typeof v === 'string') while (literal !== null && !sameText(literal.value, v)) literal = literal.next;
     else while (literal !== null && literal.value !== v) literal = literal.next;
     return literal === null ? sieve.failed : literal.failed;
@@ -271,7 +273,10 @@ function descend(sieve: Sieve, v: unknown, failed: number): number {
 }
 
 function seek(plan: Plan, expected: Member, key: string): Member {
-    if (plan.index !== null) return plan.index.get(key) ?? plan.other!;
+    if (plan.index !== null) {
+        chargeLookup(key, plan.index.size);
+        return plan.index.get(key) ?? plan.other!;
+    }
     for (let member = expected.next; member !== expected; member = member.next) if (member.key === key) return member;
     return plan.other!;
 }

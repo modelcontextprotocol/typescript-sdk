@@ -134,7 +134,7 @@ export function sharedValidator(rule: Rule, opts: EngineOptions, borrowed: Set<R
     if (++compiled <= SHARE_AFTER || (borrowed && !WEAK)) return validator(rule, opts);
     const trace = new Trace(rule, borrowed);
     trace.value(rule);
-    for (const option of [opts.allErrors, opts.eval, opts.metered, opts.code?.regExp]) trace.value(option);
+    for (const option of [opts.allErrors, opts.eval, opts.metered, opts.messages, opts.code?.regExp]) trace.value(option);
     const { tokens } = trace;
     const hash = trace.hash >> 2;
     const known = table.get(hash)?.held.deref();

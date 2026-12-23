@@ -14,6 +14,7 @@ import {
     dropGrowth,
     Growth,
     isHeavy,
+    MAX_KEPT,
     MAX_UNITS,
     mayKeep,
     measure,
@@ -30,6 +31,12 @@ export type ValidationResult<T> =
     | { valid: true; data: T; errorMessage: undefined }
     | { valid: false; data: undefined; errorMessage: string };
 
+export interface SchemaValidatorOptions extends Pick<EngineOptions, 'eval'> {
+    /** Multiplies the limits on work and memory, for schemas and for data. An integer from 1, the default, to 1000. */
+    allowance?: number;
+}
+
+const MAX_ALLOWANCE = 1000;
 const MAX_WARNINGS = 32;
 const MAX_FULL_ERRORS = 100;
 
@@ -84,23 +91,34 @@ function build(document: SchemaDocument, opts: EngineOptions, find: Host['lookup
     return validate;
 }
 
-function rebuilt(schema: object, opts: EngineOptions, referenced: Map<string, SchemaDocument> | undefined, units: number): Rebuilt {
+function rebuilt(
+    schema: object,
+    opts: EngineOptions,
+    referenced: Map<string, SchemaDocument> | undefined,
+    units: number,
+    scale: number
+): Rebuilt {
     const load = stored(schema);
     const task = () => build(new SchemaDocument(load()), opts, uri => referenced?.get(uri));
-    return new Rebuilt(units, () => allowing({ units: 2 * MAX_UNITS }, task));
+    return new Rebuilt(units, scale, () => allowing({ units: 2 * MAX_UNITS * scale }, task, scale));
 }
 
-const reasonOf = (error: unknown, length = MAX_TEXT) => clip(error instanceof Error ? error.message : 'unknown error', length);
+const LIMIT = /^(?:validation|pattern|schema) (?:takes too|is too|is nested too|is longer)/;
+
+function reasonOf(error: unknown, length = MAX_TEXT): string {
+    const reason = clip(error instanceof Error ? error.message : 'unknown error', length);
+    return LIMIT.test(reason) ? `${reason} (the "allowance" option of SchemaValidator raises this limit)` : reason;
+}
 
 type Check = (input: unknown) => ValidationResult<unknown>;
 
-function adapt(source: Validator | Rebuilt, weight: number, size: number): Check {
+function adapt(source: Validator | Rebuilt, weight: number, size: number, scale: number): Check {
     let grown: Growth | undefined;
     return input => {
         let errorMessage: string;
         try {
             const validate = typeof source === 'function' ? source : source.get();
-            if (metered(validate, input)) return { valid: true, data: input, errorMessage: undefined };
+            if (metered(validate, input, scale)) return { valid: true, data: input, errorMessage: undefined };
             const errors = validate.errors!;
             // Otherwise they would stay in memory until the next call.
             validate.errors = null;
@@ -111,7 +129,10 @@ function adapt(source: Validator | Rebuilt, weight: number, size: number): Check
             if (growth.units !== 0) {
                 // A validator that can be rebuilt is dropped whole.
                 if (typeof source === 'function') (grown ??= new Growth(weight, size)).claim();
-                else dropGrowth();
+                else {
+                    source.grow(growth.units);
+                    dropGrowth();
+                }
             }
         }
         return { valid: false, data: undefined, errorMessage };
@@ -127,11 +148,18 @@ function adapt(source: Validator | Rebuilt, weight: number, size: number): Check
 export class SchemaValidator {
     readonly #options: EngineOptions;
     readonly #validators = new WeakMap<object, Check>();
-    readonly #registry = new Registry();
+    readonly #scale: number;
+    readonly #registry: Registry;
+    // In units before scaling.
     #spare = SPARE_UNITS;
     #failures = 0;
 
-    constructor(options: Pick<EngineOptions, 'eval'> = {}) {
+    constructor(options: SchemaValidatorOptions = {}) {
+        const { allowance = 1 } = options;
+        if (!Number.isInteger(allowance) || allowance < 1 || allowance > MAX_ALLOWANCE)
+            throw new RangeError(`allowance must be an integer from 1 to ${MAX_ALLOWANCE}`);
+        this.#scale = allowance;
+        this.#registry = new Registry(allowance);
         this.#options = { ...HOST.opts, eval: options.eval };
     }
 
@@ -150,8 +178,9 @@ export class SchemaValidator {
 
     #compile(schema: object): Check {
         if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) throw new Error('schema must be an object');
-        const size = measure(schema);
-        const allowed = Math.min(allowanceFor(size) + this.#spare, MAX_UNITS);
+        const scale = this.#scale;
+        const size = measure(schema, scale);
+        const allowed = scale * Math.min(allowanceFor(size) + this.#spare, MAX_UNITS);
         const account = { units: allowed };
         // Work counts for a little, in case it leaves more behind than it declares.
         const weight = (left: number) => Math.max(meter.kept, (allowed - left) >> 2);
@@ -164,19 +193,22 @@ export class SchemaValidator {
             return found;
         };
         try {
-            const validate = allowing(account, () => {
+            const task = () => {
                 const document = new SchemaDocument(schema);
                 const built = build(document, this.#options, find, () => !isHeavy(weight(meter.left), size));
+                if (meter.kept > MAX_KEPT * scale) throw tooComplex();
                 if (document.uri !== '') this.#registry.add(document, document.ids(), size);
                 return built;
-            });
+            };
+            const validate = allowing(account, task, scale);
             const kept = weight(account.units);
-            return adapt(mayKeep(kept, size) ? validate : rebuilt(schema, this.#options, referenced, kept).hold(validate), kept, size);
+            const source = mayKeep(kept, size) ? validate : rebuilt(schema, this.#options, referenced, kept, scale).hold(validate);
+            return adapt(source, kept, size, scale);
         } catch (error) {
             throw account.units < 0 ? tooComplex() : error;
         } finally {
             if (growth.units !== 0) dropGrowth();
-            this.#draw(allowed - account.units - allowanceFor(size));
+            this.#draw(Math.ceil((allowed - account.units) / scale) - allowanceFor(size));
         }
     }
 

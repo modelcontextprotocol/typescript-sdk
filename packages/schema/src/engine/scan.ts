@@ -3,11 +3,11 @@ import type { Result } from './errors';
 import { append, describe, error, fail, FAILED, pathOf, siteOf, surplus, under, underIndex, underKey } from './errors';
 import { cache, grow } from './growth';
 import { ALL, ANY, ARRAY, BRANCH, FIRST, kindOf, NAN, OBJECT, OTHER, QUIET, STRING } from './kinds';
-import { charge, chargeKeys, chargeObject } from './meter';
+import { charge, chargeKeys, chargeLookup, chargeObject } from './meter';
 import type { Limits, Rule, Slot, SlotText } from './rule';
 import { CONST, ENUM, LARGE, LOGIC, OVERFLOW, WEIGHED, WIDE } from './rule';
 import type { ErrorObject, Loose } from './types';
-import { codePoints, escapeKey, has, keysOf, LONG_TEXT } from './values';
+import { codePoints, escapeKey, has, includes, keyOf, keysOf, sameText } from './values';
 import { effort, unionErrors, walk } from './walk';
 
 // Roughly how much data the shared loops have been through, so that a few large values can make a schema busy.
@@ -28,32 +28,27 @@ export function inspect(rule: Rule, v: Loose, kind: number, mode: number): Resul
     return rule.logic !== null && rule.types & kind ? walk(rule, v, kind, mode) : reject(rule, v, kind, mode);
 }
 
-export function sameText(value: unknown, text: string): boolean {
-    if (typeof value !== 'string' || value.length !== text.length) return false;
-    if (text.length > LONG_TEXT) charge(text.length >> 7);
-    return value === text;
-}
-
 const MANY_VALUES = 32;
+const MANY_NUMBERS = 64;
 const sets = new WeakMap<unknown[], Set<unknown>>();
 
 function amongMany(values: unknown[], v: unknown): boolean {
-    // Numbers can be chosen so that they collide in a Set.
-    charge(typeof v === 'string' ? 1 + (v.length >> 3) : values.length >> 4);
-    if (typeof v !== 'string') return values.includes(v);
+    const key = keyOf(v);
+    if (key === undefined) return includes(values, v);
     if (!sets.has(values)) addSet(values);
-    return sets.get(values)!.has(v);
+    return sets.get(values)!.has(key);
 }
 
 function addSet(values: unknown[]): void {
-    grow(16 + 2 * values.length, () => sets.delete(values));
-    sets.set(values, new Set(values.filter(value => typeof value === 'string')));
+    charge(8 * values.length);
+    grow(16 + 5 * values.length, () => sets.delete(values));
+    sets.set(values, new Set(values.map(value => keyOf(value))));
 }
 
 export function listed(values: unknown[], v: unknown): boolean {
-    if (values.length > MANY_VALUES) return amongMany(values, v);
+    if (values.length > (typeof v === 'string' ? MANY_VALUES : MANY_NUMBERS)) return amongMany(values, v);
+    if (values.length > 7) charge(values.length >> 3);
     if (typeof v !== 'string') return values.includes(v);
-    if (values.length > 3) charge(values.length >> 1);
     for (let i = 0; i !== values.length; i++) if (sameText(values[i], v)) return true;
     return false;
 }
@@ -161,8 +156,10 @@ function scanObject(rule: Rule, object: Record<string, Loose>, mode: number): Re
         const v = read(object, key);
         let slot = expected;
         if (slot.key !== key) {
-            if (rule.size > WIDE) slot = rule.extra!.index!.get(key) ?? expected;
-            else {
+            if (rule.size > WIDE) {
+                chargeLookup(key, rule.size);
+                slot = rule.extra!.index!.get(key) ?? expected;
+            } else {
                 do slot = slot.next;
                 while (slot.key !== key && slot !== expected);
             }

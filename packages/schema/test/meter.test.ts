@@ -9,7 +9,7 @@ import { loadCorpus } from './helpers';
 const times = <T>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
 const keyed = <T>(count: number, make: (i: number) => T) => Object.fromEntries(times(count, i => [`k${i}`, make(i)]));
 const x = { $ref: '#/$defs/x' };
-const STEPS = 'data could not be validated: validation takes too many steps';
+const STEPS = 'data could not be validated: validation takes too many steps (the "allowance" option of SchemaValidator raises this limit)';
 
 function validate(schema: object, data: unknown, tier = 'shared') {
     stamping.reuse = tier === 'stamped';

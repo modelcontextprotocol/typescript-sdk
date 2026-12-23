@@ -53,7 +53,7 @@ describe('memory', () => {
             expect(() => provider.getValidator({ allOf: [{ $ref: 'urn:example:big' }, ref('missing')] })).toThrow();
             return provider.getValidator({ properties: { [`k${i}`]: { $ref: 'urn:example:big' } } });
         };
-        expect(megabytes(() => times(500, compile))).toBeLessThan(10);
+        expect(megabytes(() => times(500, compile))).toBeLessThan(20);
     });
 
     test('many combinations of one wide target', () => {

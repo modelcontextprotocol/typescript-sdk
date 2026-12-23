@@ -39,6 +39,28 @@ describe.each([false, 'always'] as const)('with eval: %s', mode => {
         expect(new Set(Array.from({ length: 2000 }, messages))).toEqual(new Set([first]));
     });
 
+    test('messages: false leaves out the message and does not validate twice', () => {
+        const never = vi.fn(() => false);
+        const ajv = new Ajv2020({ eval: mode, allErrors: true, strict: false, messages: false, formats: { never } });
+        const validate = ajv.compile({ properties: { a: { ...TEXT, format: 'never' }, b: { propertyNames: { maxLength: 1 } } } });
+        for (let call = 0; call < 2000; call++) validate({ a: 'a', b: { long: 0 } });
+        expect(validate.errors).toStrictEqual([
+            { instancePath: '/a', schemaPath: '#/properties/a/format', keyword: 'format', params: { format: 'never' } },
+            {
+                instancePath: '/b',
+                schemaPath: '#/properties/b/propertyNames/maxLength',
+                keyword: 'maxLength',
+                params: { limit: 1 },
+                propertyName: 'long'
+            },
+            { instancePath: '/b', schemaPath: '#/properties/b/propertyNames', keyword: 'propertyNames', params: { propertyName: 'long' } }
+        ]);
+        const lone = ajv.compile({ type: 'object', properties: { a: { ...TEXT, format: 'never' } } });
+        never.mockClear();
+        expect(lone({ a: 'a' })).toBe(false);
+        expect(never).toHaveBeenCalledTimes(1);
+    });
+
     test('a format that fails is not run again to explain the failure', () => {
         const never = vi.fn(() => false);
         expect(compile({ ...TEXT, format: 'never' }, never)({ a: 'a' })).toBe(false);

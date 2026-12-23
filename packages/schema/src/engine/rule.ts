@@ -4,6 +4,7 @@ import type { DataReference, Default } from './extensions';
 import type { Fusion } from './fuse';
 import { ANY } from './kinds';
 import type { Plan } from './settle';
+import type { Choices } from './tags';
 import type { Loose, SchemaObject } from './types';
 import { copy } from './values';
 import type { Step, Visit } from './walk';
@@ -166,6 +167,7 @@ export interface Extra extends Partial<Record<Bound, number | DataReference>> {
     plan?: Plan;
     reach?: Set<string>;
     quick?: (v: unknown) => boolean;
+    choices?: Choices | null;
 }
 
 // One subschema.

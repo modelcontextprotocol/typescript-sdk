@@ -1,4 +1,5 @@
 // Finding the target of a reference. All of this happens in compile().
+import { meter } from './meter';
 import type { AnySchema, Host, Loose } from './types';
 import { normalizeId, resolveUri, respell, withoutFragment } from './uri';
 import { equal, isContainer, unescapeKey } from './values';
@@ -100,9 +101,13 @@ function collect(schema: Loose, at: Resource, resources: Map<unknown, Resource>,
     }
 }
 
+const MAX_ANCHOR = 1024;
+
 const ambiguous = (uri: string) => new Error(`reference "${uri}" resolves to more than one schema`);
 
 function addAnchor(at: Resource, name: string, schema: AnySchema, ifFree: boolean): void {
+    // V8 hashes a very long name by its length alone, and every dynamic scope copies a table of these.
+    if (meter.running && name.length > MAX_ANCHOR) throw new Error(`an anchor is longer than ${MAX_ANCHOR} characters`);
     at.anchors ??= new Map();
     if (ifFree && at.anchors.has(name)) return;
     if (at.anchors.has(name) && !equal(at.anchors.get(name), schema)) throw ambiguous(`${at.uri}#${name}`);

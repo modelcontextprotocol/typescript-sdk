@@ -81,6 +81,7 @@ test.each([
     [`const A = require('ajv'), f = require('ajv-formats');`, FORMATS],
     [`const A = require('ajv/dist/2020'), f = require('ajv-formats').default;`, FORMATS],
     [`const meta = require('ajv/dist/refs/json-schema-draft-07.json');`, 'console.log(meta.$id);'],
+    [`const meta = require('ajv/lib/refs/json-schema-draft-06.json');`, 'console.log(meta.$id);'],
     [
         `const A = require('ajv'), meta = require('ajv/dist/refs/json-schema-draft-06.json');`,
         `console.log(new A().addMetaSchema(meta).validate({ $schema: meta.$id, type: 'string' }, 1));`
@@ -148,12 +149,12 @@ test("Ajv's types carry over", async () => {
 test.each([
     {
         name: 'everything',
-        limit: 55_500,
+        limit: 56_500,
         source: `import A from 'ajv/dist/2020.js'; import f from 'ajv-formats'; export * from 'ajv'; ${FORMATS}`
     },
     {
         name: 'the MCP entry',
-        limit: 48_000,
+        limit: 49_500,
         source: `import { SchemaValidator } from '${NAME}/mcp'; console.log(new SchemaValidator().getValidator({ format: 'date' })('x').valid);`
     }
 ])('a minified bundle of $name works and gzips to under $limit bytes', async ({ source, limit }) => {

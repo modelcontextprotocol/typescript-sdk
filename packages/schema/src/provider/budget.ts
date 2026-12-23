@@ -5,7 +5,8 @@ import type { Loose, Validator } from '../engine/types';
 const MAX_SIZE = 2_000_000;
 const MAX_DEPTH = 256;
 
-export const MAX_UNITS = 250_000;
+export const MAX_UNITS = 1_250_000;
+export const MAX_KEPT = 500_000;
 export const allowanceFor = (size: number): number => 64 + 4 * size;
 
 // Small schemas that refer to large ones draw on this. It is restored whenever the caller yields.
@@ -14,16 +15,16 @@ export const SPARE_UNITS = 24_000_000;
 export const tooComplex = (): Error => new Error('schema is too complex');
 
 // About the length of a schema's JSON text, and never more.
-export function measure(schema: object): number {
+export function measure(schema: object, scale: number): number {
     let size = 0;
     (function visit(container: Loose, depth: number): void {
-        if (depth > MAX_DEPTH) throw new Error('schema is nested too deeply');
+        if (depth > MAX_DEPTH * scale) throw new Error('schema is nested too deeply');
         const keys = Array.isArray(container) ? null : Object.keys(container);
         const { length } = keys ?? container;
         for (let i = 0; i !== length; i++) {
             const v = container[keys === null ? i : keys[i]!];
             size += (keys === null ? 2 : 5 + keys[i]!.length) + (typeof v === 'string' ? v.length + 1 : 0);
-            if (size > MAX_SIZE) throw new Error('schema is too large');
+            if (size > MAX_SIZE * scale) throw new Error('schema is too large');
             if (typeof v === 'object' && v !== null) visit(v, depth + 1);
         }
     })(schema, 1);
@@ -32,7 +33,7 @@ export function measure(schema: object): number {
 
 // A compiled schema that is large, or large for its text, is heavy. An isolate keeps the first of those, and the latest used.
 const LARGE_UNITS = 20_000;
-let unclaimed = MAX_UNITS;
+let unclaimed = 250_000;
 
 export const isHeavy = (units: number, size: number): boolean => units > Math.min(LARGE_UNITS, 32 + 0.75 * size);
 
@@ -55,15 +56,18 @@ export function stored(schema: object): () => object {
     return () => (typeof kept === 'string' ? JSON.parse(kept) : kept);
 }
 
+const MAX_RESIDENT = 750_000;
 const resident = new Set<Rebuilt>();
 let residentUnits = 0;
 
 // A validator that gives way to later ones, and is compiled again when it is needed.
 export class Rebuilt {
     private validate: Validator | null = null;
+    private held = 0;
 
     constructor(
         private readonly units: number,
+        private readonly scale: number,
         private readonly compile: () => Validator
     ) {}
 
@@ -72,16 +76,21 @@ export class Rebuilt {
     }
 
     hold(validate: Validator): this {
-        for (const oldest of resident) {
-            if (residentUnits + this.units <= MAX_UNITS) break;
+        this.validate = validate;
+        this.grow(this.units);
+        return this;
+    }
+
+    grow(units: number): void {
+        this.held += units;
+        residentUnits += units;
+        for (const oldest of resident.add(this)) {
+            if (residentUnits <= MAX_RESIDENT * this.scale) break;
             resident.delete(oldest);
-            residentUnits -= oldest.units;
+            residentUnits -= oldest.held;
+            oldest.held = 0;
             oldest.validate = null;
         }
-        this.validate = validate;
-        resident.add(this);
-        residentUnits += this.units;
-        return this;
     }
 }
 

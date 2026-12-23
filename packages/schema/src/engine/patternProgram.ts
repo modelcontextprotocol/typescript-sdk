@@ -1,5 +1,5 @@
 // Turns a regular expression in Unicode mode into a graph of steps. Its syntax has already been checked.
-import { charge } from './meter';
+import { charge, meter } from './meter';
 import { LARGE } from './rule';
 
 export const RUN = 0;
@@ -117,7 +117,8 @@ export class Program {
     private grow(weight: number): void {
         charge(weight >> 3);
         compiled.weight += weight;
-        if (compiled.weight > 2 * MAX_WEIGHT || this.steps.length > MAX_STEPS) throw new RangeError('pattern is too complex');
+        if (compiled.weight > 2 * MAX_WEIGHT * meter.scale || this.steps.length > MAX_STEPS * meter.scale)
+            throw new RangeError('pattern is too complex');
     }
 
     private add(kind: number, fields?: Partial<Step>): Step {
@@ -147,6 +148,8 @@ export class Program {
             if (token === '|') options.push([]);
             else options.at(-1)!.push(this.quantified(this.atom(token, flags), groups));
         }
+        // A group around one character is then repeated as a run, which keeps nothing for each round.
+        if (options.length === 1 && options[0]!.length === 1) return options[0]![0]!;
         return {
             empty: options.some(parts => parts.every(part => part.empty)),
             link: (exit, direction, pure) => {

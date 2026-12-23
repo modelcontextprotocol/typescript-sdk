@@ -4,7 +4,7 @@ import { append, FAILED, pathOf } from './errors';
 import { coerce, DataReference, fillDefaults } from './extensions';
 import { cache, extraOf, grow } from './growth';
 import { ANY, ARRAY, BOOLEAN, BRANCH, FIRST, kindOf, NUMBER, OBJECT, QUIET, STRING, TYPES } from './kinds';
-import { charge, hold, release } from './meter';
+import { charge, chargeLookup, hold, release } from './meter';
 import type { Extra, Logic, Pattern, Slot } from './rule';
 import { ALWAYS, CONST, ENUM, Rule, UNEVALUATED } from './rule';
 import { check } from './scan';
@@ -413,8 +413,10 @@ function patternProperties(visit: Visit, entries: [RegExp, Rule][]): boolean {
     return false;
 }
 
-const declares = (rule: Rule, key: string) =>
-    propertiesOf(rule).has(key) || rule.extra!.patternProperties?.some(([pattern]) => matches(pattern, key));
+function declares(rule: Rule, key: string): boolean | undefined {
+    chargeLookup(key, rule.size);
+    return propertiesOf(rule).has(key) || rule.extra!.patternProperties?.some(([pattern]) => matches(pattern, key));
+}
 
 function matches(pattern: Pattern, key: string): boolean {
     charge(1 + (key.length >> 3));

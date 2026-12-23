@@ -1,5 +1,5 @@
 // The formats of ajv-formats, in linear time. They follow the RFCs, except where ajv-formats is seen to accept or reject otherwise.
-import { charge } from './engine/meter';
+import { charge, meter } from './engine/meter';
 
 type Test = (text: string) => boolean;
 type Compare = (a: string, b: string) => number | undefined;
@@ -18,7 +18,7 @@ function whole(source: string, flags = 'i'): Test {
 }
 
 // Pays for work that takes many times the memory of a text. A metered call cannot afford that for a long one.
-const chargeHeavily = ({ length }: string) => charge(length > 16_384 ? 1e9 : 64 + 8 * length);
+const chargeHeavily = ({ length }: string) => charge(length > 16_384 * meter.scale ? 1e9 * meter.scale : 64 + 8 * length);
 
 // ---- Dates and times ----
 
@@ -166,7 +166,7 @@ function regex(text: string): boolean {
     if (/[^\\]\\Z/.test(text)) return false;
     chargeHeavily(text);
     // Parsing a class takes quadratic time.
-    charge((Math.min(text.length, 16_384) ** 2) >> 6);
+    charge(Math.min(Math.floor(text.length ** 2 / 64), 1e9 * meter.scale));
     try {
         return Boolean(new RegExp(text));
     } catch {

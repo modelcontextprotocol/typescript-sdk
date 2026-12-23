@@ -115,6 +115,25 @@ test('a schema is refused if its patterns have many references inside many group
     expect(() => new SchemaValidator().getValidator({ pattern })).toThrow('too complex');
 });
 
+test.each([
+    [raw`^(\s*([0-9a-zA-Z+/=]){4}\s*)+$`, `${a(76)}\r\n`],
+    ['^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$', 'QUJD'],
+    [raw`^\S+( \S+)* ?$`, 'plain words ']
+])('/%s/ accepts five megabytes', { timeout: 30_000 }, (pattern, unit) => {
+    expect(accepts({ pattern }, unit.repeat(5_000_000 / unit.length))).toBe(true);
+});
+
+test('a pattern that a schema repeats is paid for once', () => {
+    const pattern = `^(?:${'abc|'.repeat(100)}z)$`;
+    const properties = Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [`p${i}`, { pattern: i === 7 ? '^y$' : pattern }]));
+    const validate = new SchemaValidator().getValidator({ properties });
+    expect([{ p0: 'z', p7: 'y', p1499: 'abc' }, { p7: 'z' }, { p1499: 'y' }].map(data => validate(data).valid)).toEqual([
+        true,
+        false,
+        false
+    ]);
+});
+
 test('patterns keep working after their programs have been dropped', () => {
     const all = Array.from({ length: 5000 }, (_, i) => safeRegExp(`^[a${String.fromCodePoint(0x4e_00 + i)}]$`));
     for (let round = 0; round < 2; round++) expect(all.every(pattern => pattern.test('a') && !pattern.test('b'))).toBe(true);

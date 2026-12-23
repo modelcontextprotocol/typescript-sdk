@@ -2,7 +2,7 @@
 
 A JSON Schema validator with [Ajv](https://ajv.js.org) 8's API and error objects. It has no dependencies and works with or without `eval`, so it also runs in Cloudflare Workers. It supports JSON Schema 2020-12, 2019-09, draft-07 and draft-06.
 
-The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped it is about 55 kB, or 47 kB for the SDK entry alone. [DESIGN.md](DESIGN.md) explains how it works.
+The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped it is about 56 kB, or 49 kB for the SDK entry alone. [DESIGN.md](DESIGN.md) explains how it works.
 
 ## With the MCP SDK
 
@@ -58,7 +58,7 @@ Replacing `ajv` everywhere with an npm alias or override works only for some pac
 
 - webpack's `schema-utils`, Spectral and `ajv-errors`, which define keywords with `code`.
 - RJSF's precompiled validators, and the standalone modes of Fastify and `fast-json-stringify`.
-- `ajv-draft-04`, and anything else that imports a file that this package lacks, such as `dist/core`, `dist/compile/names`, `dist/compile/ref_error`, `dist/runtime/uri`, `dist/runtime/ucs2length` or `lib/refs`. The `formats` entry has no `fullFormats`.
+- `ajv-draft-04`, and anything else that imports a file that this package lacks, such as `dist/core`, `dist/compile/names`, `dist/compile/ref_error`, `dist/runtime/uri` or `dist/runtime/ucs2length`. The `formats` entry has no `fullFormats`.
 
 ## Cloudflare Workers and `eval`
 
@@ -120,7 +120,7 @@ These differ without throwing:
 - `uriResolver.resolve` is asked where each reference points, but not about `$id`s, and `parse` and `serialize` are never called.
 - Options that only tune generated code or JSON Type Definition have no effect, and neither has `dynamicRef`.
 - A non-enumerable property of a plain object can be ignored unless it is required. Getters on class instances are seen.
-- The meta-schemas, including those in `dist/refs`, have no annotations, defaults or formats, so a `$ref` to one checks no formats and fills in no defaults.
+- The meta-schemas, including those in `dist/refs` and `lib/refs`, have no annotations, defaults or formats, so a `$ref` to one checks no formats and fills in no defaults.
 - Other schemas cannot refer to an `$id` inside a schema that has neither an `$id` nor a key itself, or to a schema that failed its meta-schema.
 - If `addSchema` is given a key such as `#/definitions/A` and a schema has that pointer itself, its `$ref` goes to its own definition. Ajv uses the added one.
 - Strict mode reports each finding once. Their order and exact location can differ, and so can `strictRequired` when neighbouring subschemas define the property.
@@ -139,19 +139,23 @@ As in Ajv, and unlike the specifications, keywords beside a `$ref` apply in draf
 
 Use `SchemaValidator` for schemas or data from a peer that you do not trust. It limits its work and memory. At a limit, `getValidator` throws an `Error`, or the validator returns an invalid result, even under `not` or `if`. A validator never throws and never returns a promise.
 
+If your own schemas or data reach a limit, the message names the `allowance` option. `new SchemaValidator({ allowance: 4 })` multiplies the limits below by four, apart from those on anchors, errors and the stack. That also lets a peer cause four times the work.
+
 Schemas:
 
 - Nothing in a schema becomes code, other than as a quoted string or a number.
-- A schema can have about 2 MB of JSON, 256 levels of nesting, and from a few thousand to 30,000 subschemas, depending on their keywords. What it refers to counts too.
-- Small schemas that refer to large ones share an allowance, which is restored whenever the caller yields.
-- A `pattern` can have 32,768 characters and 1,000 named groups.
+- A schema can have about 2 MB of JSON, 256 levels of nesting, and 8 MB of compiled form, including what it refers to. That is about 1,000 OpenAPI models of 15 properties, 8,000 small definitions, or a `oneOf` of 38,000 constants.
+- Small schemas that refer to large ones share a further limit, which is restored whenever the caller yields.
+- A `pattern` can have 32,768 characters and 1,000 named groups, and an anchor 1,024 characters.
 - A `$ref` to another schema goes to the first one that claimed the `$id`. An `$id` that has been forgotten can be claimed again, so compile trusted schemas first, or give untrusted ones their own instance.
 
 Data:
 
 - A call gets 5 million steps, and more for each value or 4 characters of its input: 256 each up to 32 million, or 16 each if that comes to more. Data that needs more is invalid even if it matches the schema, with a message that starts `data could not be validated`. Near the limit, that can depend on how much the validator has been used.
-- The same goes for data that is too deep for the stack. With Node 24's default, a recursive object can nest about 3,000 levels, and a recursive `anyOf` about 500.
+- That is enough for 5 MB of data under a tagged union of 200 variants, a choice of 200 constants, an `enum` of 5,000 values or `uniqueItems`. A union without a literal tag costs steps for every branch, and so does a list of `if`s: with 100 of those for each item, 1 MB passes and 5 MB does not.
+- Data that is too deep for the stack is invalid too. With Node 24's default, a recursive object can nest about 3,000 levels, and a recursive `anyOf` about 500.
 - `pattern` and `patternProperties` run in the package's own matcher. Most patterns take linear time even if they can match in very many ways, such as `^(a+)+$`. Lookarounds, backreferences and counted groups can use up the steps.
+- Most common patterns accept 5 MB of input. One that repeats a group can fill the matcher's stack: Zod's `base64` pattern at about 8 MB, and `^(.|\s)*\S(.|\s)*$` at 2 MB. A list of Zod's `ipv6` strings runs out of steps at about 2.9 MB.
 - A `regex`, or a `uri-template` that is not a simple one, is invalid if it has more than 16,384 characters.
 - After about 1,000 errors in one call, further errors are left out. The verdict is not affected.
 
@@ -161,7 +165,7 @@ Time and memory still grow in proportion to what a peer sends, so limit the size
 
 This package's `Ajv` classes have fewer limits, and throw a `RangeError` for data that reaches one, or that is too deep for the stack.
 
-- They have no allowance of steps for a call, and run patterns with `RegExp`. Pass `code: { regExp: safeRegExp }` to give them the package's matcher.
+- They have no limit on the steps of a call, and run patterns with `RegExp`. Pass `code: { regExp: safeRegExp }` to give them the package's matcher.
 - `compile()` throws for a schema whose references expand it to several times the size of the documents involved.
 - References that would take exponential time are cut short by remembering verdicts, and a repeated failure is summarised as one `$ref` error. Options that change data, `verbose`, `$data`, custom keywords and `formatMinimum` with its siblings cannot remember verdicts, so they throw instead.
 - Errors stop at about 100,000 in one call, or fewer with very deep data.

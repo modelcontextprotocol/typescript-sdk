@@ -11,9 +11,11 @@ import { charge, chargeKeys, meter } from './meter';
 import type { Logic, Rule } from './rule';
 import { ALWAYS, isInert, UNEVALUATED } from './rule';
 import { check, inspect, modeIn } from './scan';
+import type { Choices } from './tags';
+import { candidates, choicesOf } from './tags';
 import type { EngineOptions, ErrorObject, Loose } from './types';
 import { validator } from './validator';
-import { countValues, has } from './values';
+import { countValues, has, sameText } from './values';
 
 // One keyword of one rule.
 export interface Step {
@@ -42,6 +44,7 @@ export function resetEffort(): void {
     if ((effort.steps | effort.errors) === 0) return;
     effort.steps = effort.errors = effort.moves = 0;
     effort.verdicts = null;
+    if (latest.value !== undefined) latest = {};
 }
 
 export function walk(rule: Rule, v: unknown, kind: number, mode: number): Result {
@@ -51,13 +54,13 @@ export function walk(rule: Rule, v: unknown, kind: number, mode: number): Result
 
 const MAX_REMEMBERED = 100_000;
 let remembered = 0;
-let latest = { number: 0 };
+let latest: { value?: unknown } = {};
 
 function recall(rule: Rule, v: unknown, kind: number, mode: number): Result {
-    // Numbers can be chosen so that they collide in a Map, so only the latest is remembered.
-    if (typeof v === 'number' && !Object.is(v, latest.number)) latest = { number: v };
-    charge(typeof v === 'string' ? 4 + (v.length >> 7) : 4);
-    const key = typeof v === 'number' ? latest : v;
+    // Scalars can be chosen so that they collide in a Map, so only the latest is remembered.
+    if (kind < ARRAY && !(typeof v === 'string' ? sameText(latest.value, v) : Object.is(v, latest.value))) latest = { value: v };
+    charge(4);
+    const key = kind < ARRAY ? latest : v;
     const verdict = effort.verdicts?.get(rule)?.get(key);
     if (verdict === 'valid') return null;
     if (verdict !== undefined && mode === QUIET) return FAILED;
@@ -77,6 +80,7 @@ function recall(rule: Rule, v: unknown, kind: number, mode: number): Result {
 
 // Building a fusion costs many ordinary visits, so a rule earns one by being used.
 const FUSE_AFTER = 20;
+const LONG_CALL = 64;
 
 function judge(rule: Rule, v: unknown, kind: number, mode: number): Result {
     const { logic } = rule;
@@ -85,9 +89,10 @@ function judge(rule: Rule, v: unknown, kind: number, mode: number): Result {
         logic.visits = 0;
         cache(logic, 'fusion', fuse([rule]), 0);
     }
-    const fusion = logic.fusion ?? null;
+    const choices = effort.steps > LONG_CALL && meter.running ? choicesOf(rule) : null;
+    const fusion = choices === null ? (logic.fusion ?? null) : null;
     const failed = fusion === null ? 0 : scanFused(fusion, v, kind);
-    if (fusion === null ? holds(logic, v) : (failed & fusion.rootBits[0]!) === 0) return null;
+    if (fusion === null ? holds(logic, v, choices) : (failed & fusion.rootBits[0]!) === 0) return null;
     if (mode === QUIET) return FAILED;
     // A oneOf can also fail by matching twice, and finding that out twice would double the work at every level.
     return (logic.anyOf && unionErrors(rule, v, mode)) ?? new Visit(rule, v, kind, mode, fusion, failed, null).run();
@@ -111,7 +116,10 @@ export function unionErrors(rule: Rule, v: unknown, mode: number): Result {
     return append(causes, anyOf ? fail(rule, 'anyOf', {}) : fail(rule, 'oneOf', { passingSchemas: null }));
 }
 
-function holds({ body, refs, allOf, not, anyOf, oneOf, condition, whenTrue, whenFalse }: Logic, v: unknown): boolean {
+function holds(logic: Logic, v: unknown, choices: Choices | null): boolean {
+    const { body, refs, allOf, not, condition, whenTrue, whenFalse } = logic;
+    const anyOf = logic.anyOf && candidates(logic.anyOf, choices?.anyOf, v);
+    const oneOf = logic.oneOf && candidates(logic.oneOf, choices?.oneOf, v);
     const passes = (rule: Rule | null) => rule === null || check(rule, v, QUIET) === null;
     charge(allOf.length + (anyOf?.length ?? 0) + (oneOf?.length ?? 0));
     return (
@@ -147,7 +155,7 @@ export function visitAt(rule: Rule, place: Place, mode: number): Result {
 function spend(run: Run, steps: number): void {
     if ((run.fuel -= steps) > 0) return;
     if (run.rules === 0) throw new RangeError('validation takes too many steps');
-    run.fuel = 4 * run.rules * countValues(run.rootData);
+    run.fuel = 4 * meter.scale * run.rules * countValues(run.rootData);
     run.rules = 0;
 }
 

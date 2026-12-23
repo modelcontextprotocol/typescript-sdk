@@ -1,5 +1,5 @@
 // Operations on JSON values.
-import { charge, chargeKeys, keep, meter } from './meter';
+import { charge, chargeKeys, keep, MAX_HASHED, maybeNumeral, meter } from './meter';
 import type { Loose } from './types';
 
 // Inherited properties count, as they do in Ajv, except for those that every object has.
@@ -53,11 +53,26 @@ const unwrap = (v: object) => (v.valueOf() === v ? String(v) : v.valueOf());
 // Inside for-in, V8 makes this free, unlike Object.hasOwn.
 const { hasOwnProperty } = Object.prototype;
 
-// Comparing strings is only worth counting from this length on.
-export const LONG_TEXT = 256;
+export function sameText(value: unknown, text: string): boolean {
+    if (typeof value !== 'string' || value.length !== text.length) return false;
+    charge(1 + (text.length >> 3));
+    return value === text;
+}
+
+// Stands for a scalar in a Map or Set, and cannot be chosen to collide there. Undefined if the value has no such key.
+export function keyOf(v: unknown): unknown {
+    if (typeof v === 'number') {
+        charge(4);
+        return `#${v}`;
+    }
+    if (typeof v !== 'string') return isContainer(v) ? undefined : v;
+    if (v.length > MAX_HASHED - 1) return undefined;
+    charge(2 + (v.length >> 3));
+    return maybeNumeral(v) ? `!${v}` : v;
+}
 
 export function equal(a: unknown, b: unknown): boolean {
-    if (typeof a === 'string' && a.length > LONG_TEXT) charge(a.length >> 7);
+    if (typeof a === 'string') return sameText(b, a);
     if (a === b) return true;
     if (!isContainer(a) || !isContainer(b)) return Number.isNaN(a) && Number.isNaN(b);
     if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && equalItems(a, b);
@@ -94,11 +109,11 @@ const FEW_ITEMS = 12;
 const MANY_ITEMS = 256;
 const HASH_DEPTH = 32;
 
-// A Set takes a lot of memory and items can be chosen to collide in it, so a metered call uses findTwins() for a long list.
+// A Set takes a lot of memory and items can be chosen to collide in it, so a metered call uses findTwins().
 export const isCrowd = (items: unknown[]): boolean => items.length > MANY_ITEMS && meter.running;
 
 export function findTwins(items: unknown[]): { i: number; j: number } | null {
-    charge(2 * items.length);
+    charge(32 + 2 * items.length);
     const shift = Math.clz32(items.length + (items.length >> 1));
     const table = new Int32Array(2 ** (32 - shift));
     const hashes = new Int32Array(items.length);
@@ -135,8 +150,7 @@ function hashOf(v: unknown, depth: number): number {
 }
 
 export function isUnique(items: unknown[]): boolean {
-    if (isCrowd(items)) return findTwins(items) === null;
-    if (items.length > FEW_ITEMS) return new Set(identities(items)).size === items.length;
+    if (items.length > FEW_ITEMS) return meter.running ? findTwins(items) === null : new Set(identities(items)).size === items.length;
     charge(3 * items.length);
     for (let i = 1; i < items.length; i++) for (let j = 0; j < i; j++) if (equal(items[i], items[j])) return false;
     return true;
@@ -148,7 +162,9 @@ export function identities(items: unknown[]): unknown[] {
     for (let i = 0; i !== items.length; i++) {
         const item = items[i];
         if (isContainer(item)) containers.push(i);
-        charge(typeof item === 'string' ? 4 + (item.length >> 3) : 4);
+        const length = typeof item === 'string' ? item.length : 0;
+        // In a Map, an item may be compared with each one before it.
+        if (meter.running) charge(4 + i + (length >> 3) * (length > MAX_HASHED ? 1 + i : 1));
     }
     if (containers.length < 2) return items;
     const ids = [...items];
@@ -184,7 +200,7 @@ function regroup(indexes: number[], keys: unknown[], compared: number, into: Ali
 function partsOf(v: Loose): unknown[] {
     if (Array.isArray(v)) return v;
     const keys = keysOf(v).toSorted();
-    for (const key of keys) charge(key.length >> 3);
+    for (const key of keys) charge((key.length >> 3) * (32 - Math.clz32(keys.length)));
     return [...keys.map(key => v[key]), ...keys, isPlain(v) || v.constructor, isPlain(v) || unwrap(v)];
 }
 
