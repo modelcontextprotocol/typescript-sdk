@@ -28,7 +28,8 @@ const DIST_SENTINELS: Record<string, string[]> = {
         'shimsNode.cjs',
         'shimsBrowser.mjs',
         'shimsBrowser.cjs'
-    ]
+    ],
+    core: ['index.mjs', 'internal.mjs', 'index.d.mts', 'internal.d.mts']
 };
 
 /** The build is killed after this long; execFile's kill still runs our finally. */

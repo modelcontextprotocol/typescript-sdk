@@ -131,6 +131,28 @@ Already tracing MCP yourself? Leave `openTelemetry` off for that `Client`, `McpS
 
 The `examples/opentelemetry` story runs a traced client and server in separate processes over stdio and Streamable HTTP, and checks the trace crosses the wire.
 
+## Leave it out of a server bundle
+
+A bundled server includes the instrumentation and `@opentelemetry/api` even with `openTelemetry` off. Define `MCP_NO_OTEL` as `true` in your bundler to drop them.
+
+```sh
+esbuild server.ts --bundle --platform=node --format=esm --outfile=server.mjs --define:MCP_NO_OTEL=true
+```
+
+On Cloudflare Workers, define it in `wrangler.json`, and again in each named environment. With the Cloudflare Vite plugin, use Vite's `define` instead.
+
+```json
+{
+    "define": { "MCP_NO_OTEL": "true" }
+}
+```
+
+In that build, `McpServer` and `Server` ignore `openTelemetry: true` and log one warning.
+
+::: info
+`MCP_NO_OTEL` is a build-time constant, not an environment variable. It has no effect if your bundler leaves `@modelcontextprotocol/server` external, as Vite does by default for SSR builds. The code stays in the bundle if you load the package with `require`, and a `Client` in the same bundle keeps its own instrumentation and `@opentelemetry/api`.
+:::
+
 ## Recap
 
 - Register an OpenTelemetry SDK and pass `openTelemetry: true` to each `Client`, `McpServer` or `Server` to trace. It is off by default.
@@ -138,3 +160,4 @@ The `examples/opentelemetry` story runs a traced client and server in separate p
 - Trace context travels in `params._meta`, so client and server spans join one trace and handler spans nest under the server span.
 - Each traced instance records `mcp.client.operation.duration` and `mcp.server.operation.duration` with low-cardinality attributes.
 - Spans don't record tool arguments, tool results or prompt arguments.
+- Define `MCP_NO_OTEL` as `true` in your bundler to leave the server's instrumentation out of the bundle.
