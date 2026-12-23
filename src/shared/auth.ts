@@ -155,7 +155,9 @@ export const OAuthErrorResponseSchema = z.object({
 /**
  * Optional version of SafeUrlSchema that allows empty string for retrocompatibility on tos_uri and logo_uri
  */
-export const OptionalSafeUrlSchema = SafeUrlSchema.optional().or(z.literal('').transform(() => undefined));
+export const OptionalSafeUrlSchema = SafeUrlSchema.optional()
+    .or(z.literal('').transform(() => undefined))
+    .or(z.null().transform(() => undefined));
 
 /**
  * RFC 7591 OAuth 2.0 Dynamic Client Registration metadata
@@ -170,9 +172,17 @@ export const OAuthClientMetadataSchema = z
         client_uri: SafeUrlSchema.optional(),
         logo_uri: OptionalSafeUrlSchema,
         scope: z.string().optional(),
-        contacts: z.array(z.string()).optional(),
+        contacts: z
+            .array(z.string())
+            .nullish()
+            .transform(v => v ?? undefined)
+            .optional(),
         tos_uri: OptionalSafeUrlSchema,
-        policy_uri: z.string().optional(),
+        policy_uri: z
+            .string()
+            .nullish()
+            .transform(v => v ?? undefined)
+            .optional(),
         jwks_uri: SafeUrlSchema.optional(),
         jwks: z.any().optional(),
         software_id: z.string().optional(),
