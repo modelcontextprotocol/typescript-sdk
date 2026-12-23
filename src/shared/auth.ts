@@ -143,6 +143,29 @@ export const OAuthTokensSchema = z
     })
     .strip();
 
+// The wire shape: OAuthTokensSchema without the client-only `issuer` stamp.
+const OAuthTokensWireSchema = OAuthTokensSchema.omit({ issuer: true });
+
+/**
+ * OAuth 2.1 token response as received from an authorization server.
+ *
+ * Null-valued optional members (e.g. `"refresh_token": null`) are removed before
+ * {@link OAuthTokensSchema} validates, so they parse as absent; the client-only `issuer`
+ * member is never read from the wire.
+ */
+export const OAuthTokenResponseSchema = z.preprocess(data => {
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+        return data;
+    }
+    const normalized: Record<string, unknown> = { ...data };
+    for (const [key, fieldSchema] of Object.entries(OAuthTokensWireSchema.shape)) {
+        if (normalized[key] === null && fieldSchema.safeParse(undefined).success) {
+            delete normalized[key];
+        }
+    }
+    return normalized;
+}, OAuthTokensWireSchema);
+
 /**
  * OAuth 2.1 error response
  */
