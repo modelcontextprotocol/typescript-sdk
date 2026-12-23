@@ -1,6 +1,8 @@
 import { Validator } from 'ata-validator/edge';
 import type { Check, Explain, Schema } from '../types';
 
+export { read } from './ajv-api';
+
 const options = { useDefaults: false, richErrors: false };
 
 export function check(schema: Schema): Check {

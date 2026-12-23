@@ -1,9 +1,8 @@
-// Shared by Node and workerd, so both time the same code.
-import type { Adapter, Case, Check, Explain, Job, Metrics, Schema, Workload } from './types';
+// Shared by Node, Bun and workerd, so that they all time the same code.
+import type { Adapter, Case, Check, Compilers, Explain, Job, Metrics, Schema, Workload } from './types';
 
 export interface Compiled extends Case {
-    check: Check;
-    explain: Explain;
+    validate: Check | Explain;
 }
 
 /** Runs a workload once and returns how many operations that was. */
@@ -12,7 +11,7 @@ export type Pass = () => number;
 /** Results land here so that the JIT cannot skip building them. */
 export const sink: { last: unknown } = { last: undefined };
 
-export function compilers(adapter: Adapter): Extract<Adapter, { check: unknown }> {
+export function compilers(adapter: Adapter): Compilers {
     if ('check' in adapter) return adapter;
     const provider = adapter.provider();
     return {
@@ -27,16 +26,16 @@ export function compilers(adapter: Adapter): Extract<Adapter, { check: unknown }
     };
 }
 
-export function compileAll(adapter: Adapter, cases: Case[]): Compiled[] {
-    const library = compilers(adapter);
-    return cases.map(c => ({
-        ...c,
-        check: library.check(clone(c.schema)),
-        explain: library.explain(clone(c.schema))
-    }));
+/** Compiles in one mode only, as an application would. */
+export function compileAll(adapter: Adapter, { cases, workloads }: Job): Compiled[] {
+    const compile = compilers(adapter)[workloads.some(w => w === 'mixed' || w === 'errors') ? 'explain' : 'check'];
+    return cases.map(c => ({ ...c, validate: compile(clone(c.schema)) }));
 }
 
-export function isCorrect({ check, explain, valid, invalid }: Compiled): boolean {
+export function isCorrect(adapter: Adapter, { schema, valid, invalid }: Case): boolean {
+    const library = compilers(adapter);
+    const check = library.check(clone(schema));
+    const explain = library.explain(clone(schema));
     return (
         valid.every(data => check(data) && explain(data) === undefined) &&
         invalid.every(data => !check(data) && explain(data) !== undefined)
@@ -52,20 +51,33 @@ function clone<T>(value: T): T {
     return copy as T;
 }
 
-/** Every payload, in a fixed random order, as calls to a server would arrive. */
-function traffic(cases: Compiled[], kind: 'valid' | 'invalid') {
-    const calls = cases.flatMap(({ check, explain, [kind]: payloads }) =>
-        payloads.map(payload => {
-            const text = JSON.stringify(payload);
-            return { check, explain, text, data: JSON.parse(text) as unknown };
-        })
+/** A copy that no other copy equals, because it has an optional property of its own. */
+export function variant(schema: Schema, n: number): Schema {
+    const copy = clone(schema);
+    return { ...copy, properties: { ...(copy.properties as Schema), [`tenant${n}`]: { type: 'string' } } };
+}
+
+/** Hands out 30,000 calls in a fixed random order, or fewer of large payloads. A short order would be learnt by the CPU's branch predictor. */
+function traffic(cases: Compiled[], invalidShare: number) {
+    const [valid, invalid] = (['valid', 'invalid'] as const).map(kind =>
+        cases.flatMap(({ validate, [kind]: payloads }) =>
+            payloads.map(payload => {
+                const text = JSON.stringify(payload);
+                return { validate, text, data: JSON.parse(text) as unknown, ok: kind === 'valid' };
+            })
+        )
     );
-    for (let i = calls.length - 1, seed = 1; i > 0; i--) {
-        seed = (seed * 48271) % 2147483647;
-        const j = seed % (i + 1);
-        [calls[i], calls[j]] = [calls[j]!, calls[i]!];
-    }
-    return calls;
+    let seed = 7;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    const pick = () => {
+        const pool = (random() < invalidShare ? invalid : valid)!;
+        return pool[Math.floor(random() * pool.length)]!;
+    };
+    const meanSize = valid!.reduce((sum, call) => sum + call.text.length, 0) / valid!.length;
+    const length = Math.min(1000, Math.ceil(2e6 / meanSize));
+    const batches = Array.from({ length: 30 }, () => Array.from({ length }, pick));
+    let turn = 0;
+    return () => batches[turn++ % batches.length]!;
 }
 
 function wrong(): never {
@@ -73,51 +85,54 @@ function wrong(): never {
 }
 
 export function createPass(workload: Workload, adapter: Adapter, cases: Compiled[]): Pass {
-    const calls = traffic(cases, workload === 'invalid' || workload === 'errors' ? 'invalid' : 'valid');
+    const next = traffic(cases, workload === 'invalid' || workload === 'errors' ? 1 : workload === 'mixed' ? 0.2 : 0);
     switch (workload) {
-        case 'burst':
-            return () => {
-                let ops = 0;
-                for (const { check, valid } of cases) {
-                    for (let repeat = 0; repeat < 25; repeat++) {
-                        for (let i = 0; i < valid.length; i++) if (!check(valid[i])) wrong();
-                    }
-                    ops += 25 * valid.length;
-                }
-                return ops;
-            };
         case 'valid':
-            return () => {
-                for (let i = 0; i < calls.length; i++) {
-                    const { check, data } = calls[i]!;
-                    if (!check(data)) wrong();
-                }
-                return calls.length;
-            };
         case 'invalid':
             return () => {
+                const calls = next();
                 for (let i = 0; i < calls.length; i++) {
-                    const { check, data } = calls[i]!;
-                    if (check(data)) wrong();
-                }
-                return calls.length;
-            };
-        case 'errors':
-            return () => {
-                for (let i = 0; i < calls.length; i++) {
-                    const { explain, data } = calls[i]!;
-                    if ((sink.last = explain(data)) === undefined) wrong();
+                    const { validate, data, ok } = calls[i]!;
+                    if (validate(data) !== ok) wrong();
                 }
                 return calls.length;
             };
         case 'parse':
             return () => {
+                const calls = next();
                 for (let i = 0; i < calls.length; i++) {
-                    const { check, text } = calls[i]!;
-                    if (!check(JSON.parse(text))) wrong();
+                    const { validate, text } = calls[i]!;
+                    if (!validate(JSON.parse(text))) wrong();
                 }
                 return calls.length;
             };
+        case 'burst':
+            return () => {
+                let ops = 0;
+                for (const { validate, valid } of cases) {
+                    for (let repeat = 0; repeat < 25; repeat++) {
+                        for (let i = 0; i < valid.length; i++) if (!validate(valid[i])) wrong();
+                    }
+                    ops += 25 * valid.length;
+                }
+                return ops;
+            };
+        case 'mixed':
+        case 'errors': {
+            const read = 'check' in adapter ? adapter.read : undefined;
+            return () => {
+                const calls = next();
+                let characters = 0;
+                for (let i = 0; i < calls.length; i++) {
+                    const { validate, data, ok } = calls[i]!;
+                    const errors = (sink.last = validate(data)) as unknown[] | undefined;
+                    if ((errors === undefined) !== ok) wrong();
+                    if (errors && read) for (let j = 0; j < errors.length; j++) characters += read(errors[j]);
+                }
+                sink.last = characters;
+                return calls.length;
+            };
+        }
         case 'compile':
             // For profiling only: V8 caches repeated source, which flatters code generators.
             return () => {
@@ -177,12 +192,13 @@ export function steadyState(pass: Pass): number {
 }
 
 export function measure(job: Job, adapter: Adapter, cases: Compiled[]): Metrics {
-    // Get every validator hot on both outcomes, so that none is timed straight after a deopt.
-    for (const c of cases) {
-        const until = performance.now() + 10;
-        for (let i = 0; i < 300 && performance.now() < until; i++) {
-            for (let j = 0; j < 10; j++) isCorrect(c);
-        }
+    // Some of the warm-up is invalid, so that nothing is timed straight after a deopt.
+    const next = traffic(cases, 0.05);
+    const until = performance.now() + 1500;
+    for (let done = 0; done < 8000 * cases.length && performance.now() < until; ) {
+        const calls = next();
+        for (const { validate, data } of calls) validate(data);
+        done += calls.length;
     }
     return Object.fromEntries(job.workloads.map(w => [w, steadyState(createPass(w, adapter, cases))]));
 }

@@ -11,3 +11,6 @@ export function explain(schema: Schema): Explain {
     const validator = create(schema);
     return data => validator.validate(data).errors;
 }
+
+export const read = (e: { message: string; path: ArrayLike<unknown>; keyword: string }): number =>
+    e.message.length + e.path.length + e.keyword.length;

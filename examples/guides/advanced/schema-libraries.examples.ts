@@ -89,6 +89,12 @@ import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/server/valida
 const edge = new McpServer({ name: 'schema-zoo', version: '1.0.0' }, { jsonSchemaValidator: new CfWorkerJsonSchemaValidator() });
 //#endregion jsonSchemaValidator_cfWorker
 
+//#region jsonSchemaValidator_schema
+import { SchemaValidator } from '@modelcontextprotocol/server/validators/schema';
+
+const portable = new McpServer({ name: 'schema-zoo', version: '1.0.0' }, { jsonSchemaValidator: new SchemaValidator() });
+//#endregion jsonSchemaValidator_schema
+
 // ---------------------------------------------------------------------------
 // Harness (not shown on the page). An in-memory client drives the calls whose
 // output advanced/schema-libraries.md quotes verbatim. Any MCP client behaves
@@ -127,3 +133,4 @@ await client.close();
 await server.close();
 await strict.close();
 await edge.close();
+await portable.close();

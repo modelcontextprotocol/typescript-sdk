@@ -6,10 +6,12 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { loadCorpus } from './corpus/index';
-import { bundle, inNode, installedVersion, root, startWorker } from './hosts';
-import { libraries } from './libraries';
+import { bundle, bunVersion, inProcess, installedVersion, root, startWorker } from './hosts';
+import { libraries, type Library } from './libraries';
 import { publish, report } from './report';
 import type { Case, Job, Metrics, Results, Workload } from './types';
+import { useCases } from './use-cases';
+import { variant } from './workloads';
 
 const { values: args } = parseArgs({
     options: {
@@ -20,12 +22,14 @@ const { values: args } = parseArgs({
         corpus: { type: 'string' }
     }
 });
-const rounds = Number(args.rounds ?? (args.quick ? 1 : 3));
+const rounds = Number(args.rounds ?? (args.quick ? 1 : 2));
 const onlySuites = (args.suite ?? (args.quick ? 'github' : undefined))?.split(',');
 
 const corpus = loadCorpus(args.corpus ? pathToFileURL(`${args.corpus}/`) : undefined).filter(s => onlySuites?.includes(s.id) ?? true);
 const selected = libraries.filter(l => args.only?.split(',').includes(l.id) ?? true);
 if (!corpus.length || !selected.length) throw new Error('no such suite or library');
+
+const runtimes = bunVersion ? (['node', 'bun'] as const) : (['node'] as const);
 
 const results: Results = {
     date: new Date().toISOString().slice(0, 10),
@@ -33,7 +37,7 @@ const results: Results = {
     rounds,
     focus: (corpus.find(s => s.id === 'github') ?? corpus[0]!).id,
     distinct: 0,
-    versions: { node: process.versions.node, workerd: installedVersion('workerd')! },
+    versions: { node: process.versions.node, ...(bunVersion && { bun: bunVersion }), workerd: installedVersion('workerd')! },
     suites: [],
     libraries: [],
     missing: [],
@@ -53,7 +57,8 @@ for (const library of selected) {
         results.versions[library.package] = version;
     }
     const file = await bundle(`adapters/${library.id}`, true);
-    const wrong = library.kind === 'baseline' ? [] : inNode('verify', file, { cases: everything as Case[], workloads: [] });
+    const job = { cases: library.kind === 'baseline' ? [] : (everything as Case[]), workloads: [] };
+    const wrong = [...new Set(runtimes.flatMap(runtime => inProcess(runtime, 'verify', file, job)))];
     if (wrong.length && library.id.startsWith('schema')) throw new Error(`${library.id} is wrong on:\n${wrong.join('\n')}`);
     results.libraries.push({
         id: library.id,
@@ -109,44 +114,106 @@ const cold: Job = {
 // Distinct, because V8 caches repeated source.
 const tools = results.suites.flatMap(s => (s.tools || results.suites.length === 1 ? casesOf(s.id) : []));
 const distinct = [...new Map(tools.map(c => [JSON.stringify(c.schema), c])).values()];
-const verdicts: Workload[] = ['burst', 'valid', 'invalid', 'errors'];
-const sdk: Workload[] = ['valid', 'errors'];
+// Each list gets its own process. Bursts come last, because they can change which code a library runs.
+const verdicts: Workload[] = ['valid', 'invalid', 'burst'];
+const messages: Workload[] = ['mixed', 'errors'];
+const sdk: Workload[][] = [['valid'], messages];
 // GitHub has the most schemas, which favours some designs, so workerd also runs a small server.
 const small = casesOf('playwright');
 results.distinct = distinct.length;
+
+// To keep the run short, Bun times only the fastest libraries, and Ajv's `optimize` option is timed only in workerd.
+const inBun = ['schema', 'schema-no-eval', 'ajv', 'ata', 'pi-schema'];
+const runtimesOf = (id: string) => runtimes.filter(runtime => runtime === 'node' || inBun.includes(id));
+const isTimed = ({ id, kind }: Pick<Library, 'id' | 'kind'>) => kind === 'library' && id !== 'ajv-unoptimized';
 
 // Libraries take turns within each scenario, so that a noisy minute hits all of them.
 for (let round = 1; round <= rounds; round++) {
     for (const suite of results.suites) {
         console.error(`round ${round}/${rounds}: ${suite.id}`);
-        for (const { id, kind, file } of contenders) {
-            if (kind !== 'library') continue;
-            const workloads: Workload[] = suite.id === results.focus ? [...verdicts, 'parse'] : verdicts;
-            record(`node:${suite.id}/${id}`, inNode('speed', file, { cases: casesOf(suite.id), workloads }));
+        for (const { id, file } of contenders.filter(isTimed)) {
+            for (const runtime of runtimesOf(id)) {
+                if (runtime === 'bun' && !suite.tools) continue;
+                for (const workloads of [verdicts, messages]) {
+                    record(`${runtime}:${suite.id}/${id}`, inProcess(runtime, 'speed', file, { cases: casesOf(suite.id), workloads }));
+                }
+            }
         }
     }
     console.error(`round ${round}/${rounds}: setup cost, workerd and SDK providers`);
     for (const { id, kind, phases, file } of contenders) {
+        const inNode = (workloads: Workload[]) => inProcess('node', 'speed', file, { cases, workloads });
+        if (kind === 'baseline' || isTimed({ id, kind })) record(`node:${results.focus}/${id}`, inNode(['parse']));
+        if (kind !== 'library') record(`sdk-node/${id}`, inNode(['rebuild']));
         if (kind === 'baseline') {
-            record(`node:${results.focus}/${id}`, inNode('speed', file, { cases, workloads: ['parse'] }));
-            record(`sdk-node/${id}`, inNode('speed', file, { cases, workloads: ['rebuild'] }));
             await inWorker(`sdk-request/${id}`, file, { cases, workloads: ['rebuild'] });
             for (let i = 0; i < 3; i++) await inWorker(`workerd/${id}`, file, cold);
             continue;
         }
-        for (let i = 0; i < 3; i++) record(`setup/${id}`, inNode('cold', file, cold));
-        record(`setup/${id}`, inNode('setup', file, { cases: distinct, workloads: [] }));
-        if (kind === 'provider') record(`sdk-node/${id}`, inNode('speed', file, { cases, workloads: [...sdk, 'rebuild'] }));
+        for (const runtime of runtimesOf(id)) {
+            for (let i = 0; i < 3; i++) record(`${runtime}-setup/${id}`, inProcess(runtime, 'cold', file, cold));
+        }
+        record(`node-setup/${id}`, inProcess('node', 'setup', file, { cases: distinct, workloads: [] }));
+        if (kind === 'provider') for (const workloads of sdk) record(`sdk-node/${id}`, inNode(workloads));
         for (const phase of phases) {
             const key = `${kind === 'provider' ? 'sdk' : 'workerd'}-${phase}/${id}`;
             if (kind === 'provider' && phase !== 'startup') {
                 await inWorker(key, file, { cases, workloads: ['rebuild'], phase });
                 continue;
             }
-            await inWorker(key, file, { cases, workloads: kind === 'provider' ? sdk : verdicts, phase });
+            for (const workloads of kind === 'provider' ? sdk : [verdicts, messages]) {
+                await inWorker(key, file, { cases, workloads, phase });
+                if (kind === 'library' && small.length) await inWorker(`small-${phase}/${id}`, file, { cases: small, workloads, phase });
+            }
             for (let i = 0; i < 3; i++) await inWorker(key, file, { ...cold, phase });
-            if (kind === 'library' && small.length)
-                await inWorker(`small-${phase}/${id}`, file, { cases: small, workloads: verdicts, phase });
+        }
+    }
+}
+
+// The rest is slow or does not vary, so it runs once.
+console.error('memory in workerd, and other use cases');
+
+/** Sends a Worker some requests, and measures its heap before the first and after each. */
+async function heaps(file: string, job: Job, requests: number) {
+    const worker = await startWorker(file, job, true);
+    try {
+        const sizes = [await worker.heap()];
+        let metrics: Metrics = {};
+        for (let i = 0; i < requests; i++) {
+            metrics = await worker.run();
+            sizes.push(await worker.heap());
+        }
+        return { sizes, metrics };
+    } finally {
+        worker.stop();
+    }
+}
+
+const loaded: Job = { cases, workloads: ['mixed'] };
+const [empty] = (await heaps(await bundle('adapters/none', true), loaded, 0)).sizes;
+const tenants = Array.from({ length: 10_000 }, (_, i) => {
+    const { name, schema, valid, invalid } = distinct[i % distinct.length]!;
+    return { name, schema, valid: valid.slice(0, 1), invalid: invalid.slice(0, 1) };
+});
+const gateways = { duplicated: tenants, distinct: tenants.map((c, i) => ({ ...c, schema: variant(c.schema, i) })) };
+
+for (const { id, kind, phases, file } of args.quick || args.corpus ? [] : contenders) {
+    if (phases.includes('startup')) {
+        const [idle, busy] = (await heaps(file, { ...loaded, phase: 'startup' }, 1)).sizes;
+        record(`workerd-heap/${id}`, { memory: idle! - empty!, hotMemory: busy! - empty! });
+    }
+    if (results.failures[`${kind === 'provider' ? 'sdk' : 'workerd'}-request/${id}`]) results.failures[`churn/${id}`] = 'EvalError';
+    else if (phases.includes('request')) {
+        const { sizes, metrics } = await heaps(file, { ...cold, churn: 10_000 }, 2);
+        record(`churn/${id}`, { ...metrics, memory: sizes[1]! - sizes[0]!, hotMemory: sizes[2]! - sizes[0]! });
+    }
+    if (!isTimed({ id, kind })) continue;
+    for (const [name, cases] of Object.entries(gateways)) {
+        record(`gateway-${name}/${id}`, inProcess('node', 'gateway', file, { cases, workloads: ['mixed'] }));
+    }
+    for (const useCase of useCases) {
+        for (const workload of ['valid', 'errors'] as const) {
+            record(`${useCase.name}/${id}`, inProcess('node', 'speed', file, { cases: [useCase], workloads: [workload] }));
         }
     }
 }

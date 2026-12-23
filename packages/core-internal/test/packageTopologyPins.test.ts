@@ -49,6 +49,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
             './ext/tasks',
             './validators/ajv',
             './validators/cf-worker',
+            './validators/schema',
             './_shims'
         ]
     },
@@ -69,6 +70,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
             './ext/tasks',
             './validators/ajv',
             './validators/cf-worker',
+            './validators/schema',
             './_shims'
         ]
     },

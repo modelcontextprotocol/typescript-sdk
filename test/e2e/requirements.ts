@@ -1648,6 +1648,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             'Passing jsonSchemaValidator: new CfWorkerJsonSchemaValidator() to the Client produces the same accept/reject outcomes as the default Ajv provider for client-side tool outputSchema validation.'
     },
+    'validation:schema-provider': {
+        source: 'sdk',
+        behavior:
+            'Passing new SchemaValidator() to the Client or to fromJsonSchema produces the same outcomes and error messages as the default Ajv provider for tool outputSchema and inputSchema validation.'
+    },
     'validation:pluggable-provider': {
         source: 'sdk',
         behavior:

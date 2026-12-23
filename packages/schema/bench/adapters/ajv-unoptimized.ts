@@ -1,14 +1,11 @@
-import type { Check, Explain, Schema } from '../types';
-import { compiler } from './ajv';
+import { Ajv } from 'ajv';
+import addFormats from 'ajv-formats';
+import { Ajv2020 } from 'ajv/dist/2020.js';
+import { adapt } from './ajv-api';
+
+export { read } from './ajv-api';
 
 // Ajv compiles faster without its own optimisation pass.
-const code = { optimize: false };
-
-export const check: (schema: Schema) => Check = compiler({ messages: false, code });
-
-const allErrors = compiler({ allErrors: true, code });
-
-export function explain(schema: Schema): Explain {
-    const validate = allErrors(schema);
-    return data => (validate(data) ? undefined : validate.errors);
-}
+export const { check, explain } = adapt((draft07, options) =>
+    addFormats(new (draft07 ? Ajv : Ajv2020)({ ...options, code: { optimize: false } }))
+);

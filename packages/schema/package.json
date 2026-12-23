@@ -2,12 +2,13 @@
     "name": "@modelcontextprotocol/schema",
     "private": true,
     "version": "0.0.0",
-    "description": "A fast JSON Schema 2020-12 validator that also runs in Cloudflare Workers",
+    "description": "Model Context Protocol for TypeScript — a JSON Schema validator with Ajv's API that runs with or without eval",
     "license": "Apache-2.0",
-    "author": "Model Context Protocol a Series of LF Projects, LLC.",
+    "author": "Anthropic, PBC (https://anthropic.com)",
     "homepage": "https://modelcontextprotocol.io",
     "bugs": "https://github.com/modelcontextprotocol/typescript-sdk/issues",
     "type": "module",
+    "sideEffects": false,
     "repository": {
         "type": "git",
         "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
@@ -15,7 +16,13 @@
     "engines": {
         "node": ">=20"
     },
-    "sideEffects": false,
+    "keywords": [
+        "modelcontextprotocol",
+        "mcp",
+        "json-schema",
+        "validator",
+        "ajv"
+    ],
     "exports": {
         ".": {
             "import": {
@@ -25,6 +32,46 @@
             "require": {
                 "types": "./dist/index.d.cts",
                 "default": "./dist/index.cjs"
+            }
+        },
+        "./dist/2019": {
+            "import": {
+                "types": "./dist/2019.d.mts",
+                "default": "./dist/2019.mjs"
+            },
+            "require": {
+                "types": "./dist/2019.d.cts",
+                "default": "./dist/2019.cjs"
+            }
+        },
+        "./dist/2019.js": {
+            "import": {
+                "types": "./dist/2019.d.mts",
+                "default": "./dist/2019.mjs"
+            },
+            "require": {
+                "types": "./dist/2019.d.cts",
+                "default": "./dist/2019.cjs"
+            }
+        },
+        "./dist/2020": {
+            "import": {
+                "types": "./dist/2020.d.mts",
+                "default": "./dist/2020.mjs"
+            },
+            "require": {
+                "types": "./dist/2020.d.cts",
+                "default": "./dist/2020.cjs"
+            }
+        },
+        "./dist/2020.js": {
+            "import": {
+                "types": "./dist/2020.d.mts",
+                "default": "./dist/2020.mjs"
+            },
+            "require": {
+                "types": "./dist/2020.d.cts",
+                "default": "./dist/2020.cjs"
             }
         },
         "./formats": {
@@ -37,16 +84,6 @@
                 "default": "./dist/formats.cjs"
             }
         },
-        "./metaschemas": {
-            "import": {
-                "types": "./dist/metaschemas.d.mts",
-                "default": "./dist/metaschemas.mjs"
-            },
-            "require": {
-                "types": "./dist/metaschemas.d.cts",
-                "default": "./dist/metaschemas.cjs"
-            }
-        },
         "./mcp": {
             "import": {
                 "types": "./dist/mcp.d.mts",
@@ -56,41 +93,62 @@
                 "types": "./dist/mcp.d.cts",
                 "default": "./dist/mcp.cjs"
             }
+        },
+        "./dist/refs/*": "./dist/refs/*"
+    },
+    "typesVersions": {
+        "*": {
+            "dist/2019": [
+                "dist/2019.d.mts"
+            ],
+            "dist/2019.js": [
+                "dist/2019.d.mts"
+            ],
+            "dist/2020": [
+                "dist/2020.d.mts"
+            ],
+            "dist/2020.js": [
+                "dist/2020.d.mts"
+            ],
+            "formats": [
+                "dist/formats.d.mts"
+            ],
+            "mcp": [
+                "dist/mcp.d.mts"
+            ]
         }
     },
     "main": "./dist/index.cjs",
     "types": "./dist/index.d.mts",
     "files": [
-        "dist"
+        "dist",
+        "NOTICE"
     ],
     "scripts": {
         "typecheck": "tsgo -p tsconfig.json --noEmit",
         "build": "tsdown",
         "build:watch": "tsdown --watch",
+        "prepack": "pnpm run build",
         "lint": "eslint src/ && prettier --ignore-path ../../.prettierignore --check .",
         "lint:fix": "eslint src/ --fix && prettier --ignore-path ../../.prettierignore --write .",
         "check": "pnpm run typecheck && pnpm run lint",
         "test": "vitest run",
         "test:watch": "vitest",
-        "bench": "pnpm --silent --filter @modelcontextprotocol/schema... build && tsx bench/run.ts",
-        "bench:quick": "pnpm --silent --filter @modelcontextprotocol/schema... build && tsx bench/run.ts --quick",
+        "bench": "pnpm --silent --filter @modelcontextprotocol/server... build && tsx bench/run.ts",
+        "bench:quick": "pnpm --silent --filter @modelcontextprotocol/server... build && tsx bench/run.ts --quick",
         "bench:fetch": "tsx bench/competitors.ts",
-        "profile": "pnpm --silent --filter @modelcontextprotocol/schema... build && tsx bench/profile.ts",
-        "corpus": "tsx bench/corpus/refresh.ts",
-        "conformance": "tsx test/suite/report.ts",
-        "fuzz": "tsx test/fuzz/run.ts"
+        "profile": "pnpm --silent --filter @modelcontextprotocol/server... build && tsx bench/profile.ts",
+        "corpus": "tsx bench/corpus/refresh.ts"
     },
     "devDependencies": {
         "@cfworker/json-schema": "^4.1.7",
         "@datadog/pprof": "^5.20.0",
         "@eslint/js": "catalog:devTools",
-        "@modelcontextprotocol/client": "workspace:^",
         "@modelcontextprotocol/eslint-config": "workspace:^",
-        "@modelcontextprotocol/server": "workspace:^",
         "@modelcontextprotocol/tsconfig": "workspace:^",
         "@modelcontextprotocol/vitest-config": "workspace:^",
         "@typescript/native-preview": "catalog:devTools",
-        "ajv": "^8.20.0",
+        "ajv": "8.20.0",
         "ajv-formats": "catalog:runtimeShared",
         "esbuild": "^0.27.7",
         "eslint": "catalog:devTools",

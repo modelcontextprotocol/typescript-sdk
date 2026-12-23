@@ -26,7 +26,7 @@ const rows: [Library['id'], Library['label'], Library['kind'], Library['phases']
     ['ata-no-eval', 'ata (no eval)', 'library', both, 'ata-validator'],
     ['cfworker', 'cfworker (no eval)', 'library', both, '@cfworker/json-schema'],
     ['typebox-no-eval', 'TypeBox (no eval)', 'library', startup, 'typebox'],
-    ['schema-mcp', '@modelcontextprotocol/schema/mcp', 'provider', [...both, 'precompile']],
+    ['schema-mcp', '@modelcontextprotocol/schema/mcp', 'provider', both],
     ['sdk-ajv', 'SDK Ajv provider', 'provider', both, sdk],
     ['sdk-cfworker', 'SDK cfworker provider', 'provider', both, sdk],
     ['none', 'no validation', 'baseline', []]

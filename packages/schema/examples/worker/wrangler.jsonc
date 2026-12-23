@@ -1,6 +1,0 @@
-{
-    "name": "schema-example",
-    "main": "index.ts",
-    // Any date from 2025-06-01 allows eval during startup (the allow_eval_during_startup flag).
-    "compatibility_date": "2026-03-01"
-}

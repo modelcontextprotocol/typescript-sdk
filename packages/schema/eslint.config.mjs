@@ -2,4 +2,4 @@
 
 import baseConfig from '@modelcontextprotocol/eslint-config';
 
-export default baseConfig;
+export default [...baseConfig, { ignores: ['src/engine/blanks.js'] }];

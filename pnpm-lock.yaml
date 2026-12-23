@@ -1476,6 +1476,9 @@ importers:
       '@modelcontextprotocol/eslint-config':
         specifier: workspace:^
         version: link:../../common/eslint-config
+      '@modelcontextprotocol/schema':
+        specifier: workspace:^
+        version: link:../schema
       '@modelcontextprotocol/test-helpers':
         specifier: workspace:^
         version: link:../../test/helpers
@@ -1951,15 +1954,9 @@ importers:
       '@eslint/js':
         specifier: catalog:devTools
         version: 9.39.4
-      '@modelcontextprotocol/client':
-        specifier: workspace:^
-        version: link:../client
       '@modelcontextprotocol/eslint-config':
         specifier: workspace:^
         version: link:../../common/eslint-config
-      '@modelcontextprotocol/server':
-        specifier: workspace:^
-        version: link:../server
       '@modelcontextprotocol/tsconfig':
         specifier: workspace:^
         version: link:../../common/tsconfig
@@ -1970,7 +1967,7 @@ importers:
         specifier: catalog:devTools
         version: 7.0.0-dev.20260327.2
       ajv:
-        specifier: ^8.20.0
+        specifier: 8.20.0
         version: 8.20.0
       ajv-formats:
         specifier: catalog:runtimeShared
@@ -2039,6 +2036,9 @@ importers:
       '@modelcontextprotocol/eslint-config':
         specifier: workspace:^
         version: link:../../common/eslint-config
+      '@modelcontextprotocol/schema':
+        specifier: workspace:^
+        version: link:../schema
       '@modelcontextprotocol/test-helpers':
         specifier: workspace:^
         version: link:../../test/helpers

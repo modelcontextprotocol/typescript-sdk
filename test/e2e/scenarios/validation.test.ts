@@ -13,6 +13,7 @@
  */
 
 import { Client } from '@modelcontextprotocol/client';
+import { SchemaValidator } from '@modelcontextprotocol/client/validators/schema';
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator, StandardSchemaWithJSON } from '@modelcontextprotocol/core-internal';
 import type { Tool } from '@modelcontextprotocol/server';
 import {
@@ -26,6 +27,7 @@ import {
 } from '@modelcontextprotocol/server';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/server/validators/cf-worker';
+import { SchemaValidator as ServerSchemaValidator } from '@modelcontextprotocol/server/validators/schema';
 import { expect } from 'vitest';
 import { z } from 'zod/v4';
 
@@ -122,6 +124,49 @@ verifies('validation:cfworker-provider', async ({ transport }: TestArgs) => {
     expect(ajv.rejection?.message).toMatch(/output schema|structured content/i);
     expect(cfworker.rejection?.message).toMatch(/output schema|structured content/i);
 });
+
+verifies(
+    'validation:schema-provider',
+    async ({ transport }: TestArgs) => {
+        const ajv = await runForecastOutcomes(transport, () => new Client({ name: 'c', version: '0' }));
+        const schema = await runForecastOutcomes(
+            transport,
+            () => new Client({ name: 'c', version: '0' }, { jsonSchemaValidator: new SchemaValidator() })
+        );
+
+        expect(schema.acceptedStructuredContent).toEqual({ celsius: 21, summary: 'mild and sunny' });
+        expect(schema.rejection?.code).toBe(ProtocolErrorCode.InvalidParams);
+        expect(schema.rejection?.message).toBe(ajv.rejection?.message);
+    },
+    { title: 'client outputSchema' }
+);
+
+verifies(
+    'validation:schema-provider',
+    async ({ transport }: TestArgs) => {
+        const call = async (validator: jsonSchemaValidator, args: Record<string, unknown>) => {
+            const inputSchema = fromJsonSchema(
+                { type: 'object', properties: { days: { type: 'integer', minimum: 1 } }, required: ['days'] },
+                validator
+            );
+            const makeServer = () => {
+                const s = new McpServer({ name: 's', version: '0' });
+                s.registerTool('forecast', { inputSchema }, () => ({ content: [{ type: 'text', text: 'sunny' }] }));
+                return s;
+            };
+            const client = new Client({ name: 'c', version: '0' });
+            await using _ = await wire(transport, makeServer, client);
+            return await client.callTool({ name: 'forecast', arguments: args });
+        };
+
+        expect(await call(new ServerSchemaValidator(), { days: 3 })).toMatchObject({ content: [{ text: 'sunny' }] });
+
+        const rejected = await call(new ServerSchemaValidator(), { days: 0 });
+        expect(rejected).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('data/days must be >= 1') }] });
+        expect(rejected).toEqual(await call(new AjvJsonSchemaValidator(), { days: 0 }));
+    },
+    { title: 'server inputSchema' }
+);
 
 /**
  * Provider that records every schema it compiles and every value it is asked

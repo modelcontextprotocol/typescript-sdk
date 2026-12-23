@@ -16,7 +16,8 @@ const round = (n: number) => String(Number(n.toPrecision(3)));
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 function unit(metric: string, n: number): string {
-    if (/memory|gzip/i.test(metric)) return `${round(n / 1000)} kB`;
+    if (/memory|gzip/i.test(metric)) return n < 999_500 ? `${round(n / 1e3)} kB` : `${round(n / 1e6)} MB`;
+    if (n >= 999_500_000) return `${round(n / 1e9)} s`;
     if (n < 999.5) return `${round(n)} ns`;
     return n < 999_500 ? `${round(n / 1e3)} µs` : `${round(n / 1e6)} ms`;
 }
@@ -44,12 +45,14 @@ function tables(results: Results) {
 
     function cell(scenario: string, id: string, metric: string): Cell {
         if (metric === 'gzip') return [results.libraries.find(l => l.id === id)!.gzip];
-        if (scenario !== 'mean') return results.samples[`${scenario}/${id}/${metric}`] ?? results.failures[`${scenario}/${id}`];
-        const each = servers.map(s => results.samples[`node:${s.id}/${id}/${metric}`]!);
+        // A runtime's name alone means the geometric mean over the servers.
+        if (scenario !== 'node' && scenario !== 'bun')
+            return results.samples[`${scenario}/${id}/${metric}`] ?? results.failures[`${scenario}/${id}`];
+        const each = servers.map(s => results.samples[`${scenario}:${s.id}/${id}/${metric}`]!);
         return each[0]?.map((_, i) => Math.exp(each.reduce((sum, s) => sum + Math.log(s[i]!), 0) / each.length));
     }
 
-    /** One row for each library in each scenario. A metric can name its own, as in "setup/cold". */
+    /** One row for each library in each scenario. A metric can name its own, as in "node-setup/cold". */
     function table(scenarios: Record<string, string>, columns: Column[], spread = true): string {
         const read = (scenario: string, id: string, path: string) => {
             const [metric = '', own] = path.split('/').toReversed();
@@ -101,28 +104,27 @@ function tables(results: Results) {
     };
 }
 
-const verdicts: Column[] = [
-    ['Valid', 'valid'],
-    ['Valid, in bursts', 'burst'],
-    ['Invalid', 'invalid'],
-    ['Invalid, with errors', 'errors']
-];
+const valid: Column = ['Valid', 'valid'];
+const mixed: Column = ['20% invalid', 'mixed'];
+const errors: Column = ['Invalid, all errors', 'errors'];
+const verdicts: Column[] = [valid, ['Valid, in bursts', 'burst'], mixed, ['Invalid, yes or no', 'invalid'], errors];
 const coldWorker: Column[] = [
     ['Cold start, one call', 'coldOne'],
     ['Cold start, all called', 'coldAll']
 ];
-const sdk: Column[] = [verdicts[0]!, verdicts[3]!];
+const sdk: Column[] = [valid, mixed, errors];
+const gateway: Column[] = [['Compile and call all', 'compile'], mixed, ['Memory', 'memory'], ['Memory under load', 'hotMemory']];
 const rebuild: Column = ['Request that rebuilds its schemas', 'rebuild'];
 
 function summary(results: Results): string {
     const { table, corpus, focus, missing } = tables(results);
     return `${corpus}, with generated payloads, on Node ${results.versions.node}. Lower is better.
 
-${table({ mean: '' }, [verdicts[0]!, verdicts[2]!, verdicts[3]!, ['Cold start', 'setup/cold'], ['Memory', 'setup/memory'], ['Memory under load', 'setup/hotMemory'], ['Gzipped', 'gzip']], false)}
+${table({ node: '' }, [valid, mixed, errors, ['Cold start', 'node-setup/cold'], ['Memory', 'node-setup/memory'], ['Memory under load', 'node-setup/hotMemory'], ['Gzipped', 'gzip']], false)}
 
 The first three columns are per payload, as the geometric mean over the servers. Cold start is importing the library, then compiling and calling the ${focus.schemas} schemas of ${focus.name}. Memory is per schema, after valid data only and then after sustained mixed traffic.
 
-This package was tuned on this corpus, and it reports fewer errors than Ajv for a failed union. [BENCHMARKS.md](BENCHMARKS.md) has the method, each server, and the results in workerd. ${missing}`;
+This package was tuned on this corpus. [BENCHMARKS.md](BENCHMARKS.md) has the method, each server, and the results in Bun and workerd. ${missing}`;
 }
 
 export function report(results: Results): string {
@@ -146,17 +148,27 @@ The corpus is [${corpus}](bench/corpus/README.md), plus the MCP protocol's own s
 
 Lower is better, and the lowest median is bold. ± is half the range over ${plural(results.rounds, 'round')}, so a gap smaller than that is a tie.
 
-"Valid" shuffles all of a server's payloads, so each call is to a different schema and large generated code misses the CPU's caches. "In bursts" runs one schema's payloads 25 times before moving on, which is the best case for generated code. The invalid columns are shuffled.
+Calls come in a long random order, so each is to a different schema and large generated code misses the CPU's caches. The exception is "in bursts", which runs one schema's payloads 25 times before moving on and is the best case for generated code.
 
 ## Validating in Node
 
 Time per payload, as the geometric mean over the servers.
 
-${table({ mean: '' }, verdicts)}
+${table({ node: '' }, verdicts)}
 
 ${focus.name} alone. The last column parses each payload afresh, to show how much of a real call is validation.
 
 ${table({ [`node:${focus.id}`]: '' }, [...verdicts, ['JSON.parse, then valid', 'parse']])}
+
+## Validating in Bun
+
+Time per payload, as the geometric mean over the servers. Cold start is as under [Setup cost](#setup-cost).
+
+${table({ bun: '' }, [...verdicts, ['Cold start', 'bun-setup/cold']])}
+
+${focus.name} alone:
+
+${table({ [`bun:${focus.id}`]: '' }, verdicts)}
 
 ## Validating in Cloudflare Workers
 
@@ -182,11 +194,20 @@ Playwright:
 
 ${table({ 'small-request': '' }, verdicts)}
 
+### Memory in the isolate
+
+How much the library and the ${focus.schemas} validators of ${focus.name}, made in global scope, add to the heap after garbage collection. Measured once.
+
+${table({ 'workerd-heap': '' }, [
+    ['After startup', 'memory'],
+    ['Under load', 'hotMemory']
+])}
+
 ## Setup cost
 
 In Node. Cold start is importing the bundled library, then compiling and calling the ${focus.schemas} schemas of ${focus.name}. The next four columns are per schema, over every distinct tool schema, in a fresh process. Memory is the heap retained once the valid payloads have been checked, then the invalid ones, and then after 1.5 seconds of both, when it includes JIT output. It counts whatever a library builds lazily, so fixed costs such as caches are spread over the schemas. Sizes include formats.
 
-${table({ setup: '' }, [
+${table({ 'node-setup': '' }, [
     ['Cold start', 'cold'],
     ['Compile and first call', 'compile'],
     ['Memory', 'memory'],
@@ -201,17 +222,54 @@ ${focus.name}, through \`getValidator\` on one shared provider, against the SDK'
 
 The request column is the cost of writing JSON Schemas inline in a handler that runs on every request: get a validator for a new copy of each of the ${focus.schemas} schemas, then validate one payload. A server that makes its validators once does not pay it.
 
-In Node, where this package's provider starts interpreted and generates code for hot validators:
+In Node:
 
 ${table({ 'sdk-node': '' }, [...sdk, rebuild])}
 
-In workerd, with validators made in global scope, where it generates code for all of them up front:
+In workerd, with validators made in global scope:
 
 ${table({ 'sdk-startup': '' }, [...sdk, ...coldWorker])}
 
 In workerd, with validators made in each request:
 
 ${table({ 'sdk-precompile': ' with `precompile`', 'sdk-request': '' }, [rebuild])}
+
+## Other use cases
+
+Each is measured once, so read small gaps as ties.
+
+### A gateway with 10,000 schemas
+
+In Node. The tool schemas are repeated as if for many tenants, and each is its own object. Memory is the total, not counting the schemas themselves. The load lasts a few seconds, so each schema gets few calls, and a library that compiles lazily may still be compiling. Where the repeats are equal:
+
+${table({ 'gateway-duplicated': '' }, gateway)}
+
+Where each has one extra property of its own, so that no two are equal:
+
+${table({ 'gateway-distinct': '' }, gateway)}
+
+### Schemas that arrive in requests
+
+In workerd, one long-lived instance or provider compiles a schema that it has not seen, calls it once and drops the validator. Memory that keeps growing means that the schemas are being retained.
+
+${table({ churn: '' }, [
+    ['Copy, compile and call', 'compile'],
+    ['Heap growth after 10,000', 'memory'],
+    ['After 20,000', 'hotMemory']
+])}
+
+### Outside MCP
+
+In Node, with one [synthetic schema](bench/use-cases.ts) at a time: an order sent to an API, a 1 MB array of 12,000 rows, and a recursive tree of 364 nodes. Each invalid payload has one error.
+
+${table({ body: '' }, [
+    ['API body', 'valid'],
+    ['invalid', 'errors'],
+    ['1 MB array', 'array/valid'],
+    ['invalid', 'array/errors'],
+    ['Tree', 'tree/valid'],
+    ['invalid', 'tree/errors']
+])}
 
 ## Each server in Node
 
@@ -224,8 +282,9 @@ ${verdicts.map(([title, metric]) => `### ${title}\n\n${bySuite(metric)}`).join('
 - pi-schema and ata are built from [pinned commits](bench/competitors.ts). ata runs as pure JavaScript, without its optional native add-on or its build-time compiler, and "ata (no eval)" is its entry point for Workers.
 - The mean weighs every server equally, however few schemas it has.
 - Formats are checked by every library, each with its own implementation.
-- "Valid" and "Invalid" ask for a yes or no in the library's cheapest mode. For Ajv that is without \`allErrors\` or messages, though it still allocates one error object. "With errors" asks for errors with messages without stopping at the first, up to the library's default limit.
-- "With errors" is not equal work. This package reports only the likeliest branch of a failed union and Ajv reports every branch, so Ajv builds more errors on GitHub, XcodeBuildMCP and the protocol schema.
+- This package and Ajv run through [the same adapter](bench/adapters/ajv-api.ts) with the same options. As in the SDK, strict mode and schema validation are off.
+- The valid columns and "yes or no" use each library's cheapest mode. For Ajv's API that is without \`allErrors\` or messages, though it still allocates one error object.
+- "20% invalid" and "all errors" ask for errors with messages without stopping at the first, up to the library's default limit, and read the fields of each. This package and Ajv build the same errors. The other libraries build their own, which differ in number and detail.
 - Per-payload timing starts once the JIT has levelled off, which a short-lived isolate may never reach.
 - Payloads are parsed once and reused, except in the \`JSON.parse\` column.
 - This package was tuned on this corpus, and the other libraries were not.

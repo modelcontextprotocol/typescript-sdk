@@ -17,20 +17,27 @@ export interface Provider {
     getValidator(schema: Schema): (data: unknown) => { valid: boolean; errorMessage?: string };
 }
 
-/** A library exports `check` and `explain`. An MCP SDK provider exports `provider`. */
-export type Adapter =
-    | { check(schema: Schema): Check; explain(schema: Schema): Explain }
-    | { provider(): Provider; precompile?(schemas: Schema[]): void };
+/** `read` touches every field of an error, so that a library cannot put off the work. */
+export interface Compilers {
+    check(schema: Schema): Check;
+    explain(schema: Schema): Explain;
+    read?(error: unknown): number;
+}
 
-export const workloads = ['burst', 'valid', 'invalid', 'errors', 'parse', 'compile', 'rebuild'] as const;
+/** A library exports its compilers. An MCP SDK provider exports `provider`. */
+export type Adapter = Compilers | { provider(): Provider };
+
+export const workloads = ['valid', 'invalid', 'parse', 'burst', 'mixed', 'errors', 'compile', 'rebuild'] as const;
 export type Workload = (typeof workloads)[number];
 
 export interface Job {
     cases: Case[];
-    /** Empty for a cold start. */
+    /** Empty for a cold start. "mixed" and "errors" cannot share a job with the others. */
     workloads: Workload[];
-    /** Where a Worker compiles its schemas. "precompile" is a request after the adapter's `precompile`. */
-    phase?: 'startup' | 'request' | 'precompile';
+    /** Where a Worker compiles its schemas. */
+    phase?: 'startup' | 'request';
+    /** Makes every request to a Worker compile this many new schemas. */
+    churn?: number;
 }
 
 export type Metrics = Record<string, number>;

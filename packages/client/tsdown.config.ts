@@ -11,6 +11,7 @@ export default defineConfig({
         'src/shimsBrowser.ts',
         'src/validators/ajv.ts',
         'src/validators/cfWorker.ts',
+        'src/validators/schema.ts',
         'src/ext/skills/index.ts',
         'src/ext/events/index.ts'
     ],
@@ -41,11 +42,12 @@ export default defineConfig({
                 '@modelcontextprotocol/core-internal/ext/skills': ['../core-internal/src/ext/skills/index.ts'],
                 '@modelcontextprotocol/core-internal/ext/events': ['../core-internal/src/ext/events/index.ts'],
                 '@modelcontextprotocol/core-internal/validators/ajv': ['../core-internal/src/validators/ajvProvider.ts'],
-                '@modelcontextprotocol/core-internal/validators/cfWorker': ['../core-internal/src/validators/cfWorkerProvider.ts']
+                '@modelcontextprotocol/core-internal/validators/cfWorker': ['../core-internal/src/validators/cfWorkerProvider.ts'],
+                '@modelcontextprotocol/schema/mcp': ['../schema/src/provider.ts']
             }
         }
     },
-    noExternal: ['@modelcontextprotocol/core-internal', 'ajv', 'ajv-formats', '@cfworker/json-schema'],
+    noExternal: ['@modelcontextprotocol/core-internal', '@modelcontextprotocol/schema', 'ajv', 'ajv-formats', '@cfworker/json-schema'],
     // The schema modules live in @modelcontextprotocol/core (a real runtime dependency); the
     // bundled core-internal shims import them via the './internal' subpath, which must stay an
     // external import (explicit entry — the tsconfig paths alias would otherwise inline it).

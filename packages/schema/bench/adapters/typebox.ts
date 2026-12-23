@@ -1,6 +1,8 @@
 import { Compile } from 'typebox/schema';
 import type { Check, Explain, Schema } from '../types';
 
+export { read } from './ajv-api';
+
 export function check(schema: Schema): Check {
     const validator = Compile(schema);
     return data => validator.Check(data);

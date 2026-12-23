@@ -9,7 +9,7 @@ const [tool, bundle, file, output] = process.argv.slice(2) as [string, string, s
 const job = JSON.parse(readFileSync(file, 'utf8')) as Job;
 const adapter = (await import(pathToFileURL(bundle).href)) as Adapter;
 
-const pass = createPass(job.workloads[0]!, adapter, compileAll(adapter, job.cases));
+const pass = createPass(job.workloads[0]!, adapter, compileAll(adapter, job));
 const run = () => console.error(`${slice(pass, 3000).toFixed(1)} ns per operation`);
 steadyState(pass);
 
@@ -37,7 +37,7 @@ if (tool === 'cpu') {
     run();
     writeFileSync(`${output}.cpu.pb.gz`, encodeSync(time.stop()));
     heap.start(256, 32);
-    sink.last = compileAll(adapter, job.cases);
+    sink.last = compileAll(adapter, job);
     gc!();
     writeFileSync(`${output}.heap.pb.gz`, encodeSync(heap.profile()));
 } else run();

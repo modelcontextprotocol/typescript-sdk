@@ -1,0 +1,28 @@
+import { readdirSync, readFileSync } from 'node:fs';
+
+export function deepFreeze<T>(value: T): T {
+    const pending: unknown[] = [value];
+    for (const item of pending) {
+        if (typeof item !== 'object' || item === null || Object.isFrozen(item)) continue;
+        for (const child of Object.values(Object.freeze(item))) pending.push(child);
+    }
+    return value;
+}
+
+export interface CorpusCase {
+    name: string;
+    schema: Record<string, unknown>;
+    valid: unknown[];
+    invalid: unknown[];
+}
+
+/** Schemas from real MCP servers, with payloads. */
+export function loadCorpus(): { id: string; cases: CorpusCase[] }[] {
+    const folder = new URL('../bench/corpus/data/', import.meta.url);
+    return readdirSync(folder)
+        .filter(name => name.endsWith('.json'))
+        .map(name => {
+            const { id, cases, $defs } = JSON.parse(readFileSync(new URL(name, folder), 'utf8'));
+            return { id, cases: cases.map((c: CorpusCase) => ($defs ? { ...c, schema: { ...c.schema, $defs } } : c)) };
+        });
+}

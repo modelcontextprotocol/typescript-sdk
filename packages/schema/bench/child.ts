@@ -14,7 +14,7 @@ const importMs = performance.now() - beforeImport;
 function verify(): string[] {
     const failed = job.cases.filter(c => {
         try {
-            return !compileAll(adapter, [c]).every(isCorrect);
+            return !isCorrect(adapter, c);
         } catch {
             return true;
         }
@@ -60,6 +60,20 @@ function setup(): Metrics {
     return { compile: (ms * 1e6) / count, memory, errorMemory, hotMemory };
 }
 
-const speed = () => measure(job, adapter, compileAll(adapter, job.cases));
-const tasks: Record<string, () => unknown> = { verify, cold, setup, speed };
+/** Holds many schemas at once, and sends mixed traffic to all of them. */
+function gateway(): Metrics {
+    const empty = heap();
+    const { validators, ms } = firstUse();
+    const memory = heap() - empty;
+    const timed = measure(
+        job,
+        adapter,
+        job.cases.map((c, i) => ({ ...c, validate: validators[i]! }))
+    );
+    sink.last = validators;
+    return { ...timed, compile: ms * 1e6, memory, hotMemory: heap() - empty };
+}
+
+const speed = () => measure(job, adapter, compileAll(adapter, job));
+const tasks: Record<string, () => unknown> = { verify, cold, setup, speed, gateway };
 console.log(JSON.stringify(tasks[task]!()));

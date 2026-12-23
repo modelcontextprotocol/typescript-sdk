@@ -1,5 +1,6 @@
-// Bundles an adapter and runs it in Node or workerd.
-import { execFileSync, spawn } from 'node:child_process';
+// Bundles an adapter and runs it in Node, Bun or workerd.
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -14,8 +15,12 @@ export const root = join(import.meta.dirname, '..');
 const work = join(root, 'bench/.work');
 mkdirSync(work, { recursive: true });
 
+// The server bundles this package, so it cannot also be a dependency of it.
+const SERVER = '@modelcontextprotocol/server';
+const server = join(root, '../server');
+
 export function installedVersion(name: string): string | undefined {
-    const file = join(fetched[name] ?? join(root, 'node_modules', name), 'package.json');
+    const file = join(fetched[name] ?? (name === SERVER ? server : join(root, 'node_modules', name)), 'package.json');
     if (!existsSync(file)) return undefined;
     return (JSON.parse(readFileSync(file, 'utf8')) as { version: string }).version;
 }
@@ -37,9 +42,13 @@ export async function bundle(entry: string, minify: boolean): Promise<string> {
         format: 'esm',
         platform: 'neutral',
         mainFields: ['module', 'main'],
-        external: ['node:*', '@datadog/pprof'],
+        external: ['node:*', 'fs', 'path', '@datadog/pprof'],
         // Ignores the tsconfig's paths, so that workspace packages are measured as built.
         tsconfigRaw: {},
+        alias: {
+            [SERVER + '/validators/ajv']: join(server, 'dist/validators/ajv.mjs'),
+            [SERVER + '/validators/cf-worker']: join(server, 'dist/validators/cfWorker.mjs')
+        },
         plugins: [competitors],
         minify
     });
@@ -52,11 +61,17 @@ export function writeJob(job: Job): string {
     return file;
 }
 
-export function inNode(task: 'verify', adapter: string, job: Job): string[];
-export function inNode(task: 'speed' | 'cold' | 'setup', adapter: string, job: Job): Metrics;
-export function inNode(task: string, adapter: string, job: Job): unknown {
-    const args = ['--expose-gc', join(work, 'child.js'), task, adapter, writeJob(job)];
-    return JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8', stdio: 'pipe', maxBuffer: 1e8 }));
+/** Undefined when Bun is not installed. */
+export const bunVersion = spawnSync('bun', ['--version']).stdout?.toString().trim() || undefined;
+
+type Runtime = 'node' | 'bun';
+
+export function inProcess(runtime: Runtime, task: 'verify', adapter: string, job: Job): string[];
+export function inProcess(runtime: Runtime, task: 'speed' | 'cold' | 'setup' | 'gateway', adapter: string, job: Job): Metrics;
+export function inProcess(runtime: Runtime, task: string, adapter: string, job: Job): unknown {
+    const [command, ...flags] = runtime === 'bun' ? ['bun'] : [process.execPath, '--expose-gc'];
+    const args = [...flags, join(work, 'child.js'), task, adapter, writeJob(job)];
+    return JSON.parse(execFileSync(command!, args, { encoding: 'utf8', stdio: 'pipe', maxBuffer: 1e8 }));
 }
 
 const workerd = createRequire(import.meta.url)('workerd') as {
@@ -71,6 +86,7 @@ export default createWorker(adapter, JSON.parse(job));`;
 
 const config = `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
+  v8Flags = ["--expose-gc"],
   services = [(name = "bench", worker = (
     compatibilityDate = "${workerd.compatibilityDate}",
     modules = [
@@ -80,7 +96,21 @@ const config :Workerd.Config = (
       (name = "job.json", text = embed "job.json")]))],
   sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "bench")]);`;
 
-/** Starts workerd with a fresh isolate. `run` sends it a request, which runs the job. */
+async function connect(inspector: string) {
+    const socket = new WebSocket(inspector);
+    await once(socket, 'open', { signal: AbortSignal.timeout(30_000) });
+    let id = 0;
+    return async (method: string, params: object) => {
+        socket.send(JSON.stringify({ id: ++id, method, params }));
+        for (;;) {
+            const [{ data }] = (await once(socket, 'message', { signal: AbortSignal.timeout(30_000) })) as [{ data: string }];
+            const reply = JSON.parse(data) as { id?: number; result?: Record<string, unknown> };
+            if (reply.id === id) return reply.result;
+        }
+    };
+}
+
+/** Starts workerd with a fresh isolate. `run` sends it a request, which runs the job. `send` and `heap` need `inspect`. */
 export async function startWorker(adapter: string, job: Job, inspect = false) {
     writeJob(job);
     copyFileSync(adapter, join(work, 'adapter.js'));
@@ -101,14 +131,24 @@ export async function startWorker(adapter: string, job: Job, inspect = false) {
         const { event, port } = JSON.parse(line) as { event: string; port: number };
         ports[event] = port;
         if (!ports.listen || (inspect && !ports['listen-inspector'])) continue;
+        const startupMs = performance.now() - start;
+        const url = `http://127.0.0.1:${ports.listen}`;
+        let connection: ReturnType<typeof connect> | undefined;
+        const send = async (method: string, params = {}) =>
+            (await (connection ??= connect(`ws://127.0.0.1:${ports['listen-inspector']}/bench`)))(method, params);
         return {
-            startupMs: performance.now() - start,
-            inspector: `ws://127.0.0.1:${ports['listen-inspector']}/bench`,
+            startupMs,
+            send,
             stop: () => child.kill('SIGKILL'),
             async run(): Promise<Metrics> {
-                const response = await fetch(`http://127.0.0.1:${ports.listen}`);
+                const response = await fetch(url);
                 if (!response.ok) throw new Error(await response.text());
                 return (await response.json()) as Metrics;
+            },
+            /** The isolate's heap after a garbage collection. */
+            async heap(): Promise<number> {
+                await (await fetch(`${url}/gc`)).text();
+                return (await send('Runtime.getHeapUsage'))!.usedSize as number;
             }
         };
     }

@@ -113,20 +113,8 @@ function perf() {
 
 async function workerd() {
     const worker = await startWorker(adapter, job, true);
-    const socket = new WebSocket(worker.inspector);
-    let id = 0;
-    async function send(method: string, params = {}) {
-        socket.send(JSON.stringify({ id: ++id, method, params }));
-        for (;;) {
-            const [{ data }] = (await once(socket, 'message', {
-                signal: AbortSignal.timeout(30_000)
-            })) as [{ data: string }];
-            const reply = JSON.parse(data) as { id?: number; result?: { profile?: unknown } };
-            if (reply.id === id) return reply.result;
-        }
-    }
+    const { send } = worker;
     try {
-        await once(socket, 'open', { signal: AbortSignal.timeout(30_000) });
         await worker.run();
         await send('Profiler.enable');
         await send('Profiler.setSamplingInterval', { interval: 200 });
