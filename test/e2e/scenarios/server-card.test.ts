@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { McpServer } from '@modelcontextprotocol/server';
-import { aiCatalogResponse, serverCardResponse } from '@modelcontextprotocol/server/ext/server-card';
+import { createAiCatalogHandler, createServerCardHandler } from '@modelcontextprotocol/server/ext/server-card';
 import { expect } from 'vitest';
 
 import { verifies } from '../helpers/verifies';
@@ -14,12 +14,10 @@ verifies('server-card:hosting', async () => {
     await once(http, 'listening');
     const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
     const info = { name: 'com.example/weather', version: '1.0.0', description: 'Forecasts' };
-    const listed = [{ identifier: 'urn:air:example.com:mcp:weather', url: `${url}/server-card` }];
-    const route = (request: Request) =>
-        request.url === `${url}/server-card`
-            ? serverCardResponse(new McpServer(info), { request, url })
-            : aiCatalogResponse(listed, { request });
-    http.on('request', toNodeHandler({ fetch: route }));
+    const card = createServerCardHandler(new McpServer(info));
+    const serveCard = toNodeHandler(card);
+    const serveCatalog = toNodeHandler(createAiCatalogHandler([card]));
+    http.on('request', (req, res) => (req.url === '/mcp/server-card' ? serveCard : serveCatalog)(req, res));
 
     const catalog = await fetch(new URL('/.well-known/ai-catalog.json', url));
     const { entries } = (await catalog.json()) as { entries: [{ url: string }] };
