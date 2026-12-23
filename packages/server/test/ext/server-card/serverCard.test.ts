@@ -1,89 +1,66 @@
-import { describe, expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 
-import { ServerCardExtension } from '../../../src/ext/server-card/index';
-import type { McpServerFactory, ServerExtension } from '../../../src/index';
-import { createMcpHandler, McpServer } from '../../../src/index';
+import type { ServerCardOptions } from '../../../src/ext/server-card/index';
+import { createServerCardHandler } from '../../../src/ext/server-card/index';
+import { McpServer, Server } from '../../../src/index';
 
+const $schema = 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
 const url = 'https://example.com/mcp';
 const info = { name: 'com.example/weather', version: '1.0.0', description: 'Forecasts', title: 'Weather' };
-const server = (fields = {}, at = url) => new McpServer({ ...info, ...fields }, { extensions: [new ServerCardExtension({ url: at })] });
-const send = (path: string, init?: RequestInit, factory: McpServerFactory = () => server()) =>
-    createMcpHandler(factory).fetch(new Request(new URL(path, url), init));
+const create = (options?: Partial<ServerCardOptions>) => createServerCardHandler(new McpServer(info), { url, ...options });
+const request = (path = '/mcp/server-card', init?: RequestInit) => new Request(new URL(path, url), init);
 
-describe('ServerCardExtension', () => {
-    test.each([
-        [url, '/mcp/server-card'],
-        ['https://example.com/', '/server-card']
-    ])('the catalog leads to the card for %s', async (at, path) => {
-        const catalog = await send('/.well-known/ai-catalog.json', {}, () => server({}, at));
-        expect(catalog.headers.get('content-type')).toBe('application/ai-catalog+json');
-        const entry = { identifier: 'urn:air:example.com:mcp:weather', type: 'application/mcp-server-card+json' };
-        expect(await catalog.json()).toEqual({ specVersion: '1.0', entries: [{ ...entry, url: `https://example.com${path}` }] });
+test.each([
+    [url, 'https://example.com/mcp/server-card', new McpServer(info)],
+    ['https://example.com/', 'https://example.com/server-card', new Server(info)]
+])('the catalog leads to the card for %s', async (url, cardUrl, server) => {
+    const handler = createServerCardHandler(server, { url });
+    const catalog = await handler(request('/.well-known/ai-catalog.json'))!;
+    const entry = { identifier: 'urn:air:example.com:mcp:weather', type: 'application/mcp-server-card+json', url: cardUrl };
+    expect(catalog.headers.get('content-type')).toBe('application/ai-catalog+json');
+    expect(await catalog.json()).toEqual({ specVersion: '1.0', entries: [entry] });
 
-        const card = await send(path, {}, () => server({}, at));
-        const $schema = 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
-        expect(await card.json()).toEqual({ $schema, ...info, remotes: [{ type: 'streamable-http', url: at }] });
-    });
+    const card = await handler(request(cardUrl))!;
+    expect(card.headers.get('content-type')).toBe(entry.type);
+    expect(await card.json()).toEqual({ $schema, ...info, remotes: [{ type: 'streamable-http', url }] });
+    expect(handler(request(url))).toBeUndefined();
+});
 
-    test.each(['GET', 'HEAD', 'OPTIONS'])('%s carries the headers the spec asks for', async method => {
-        const response = await send('/mcp/server-card', { method });
-        expect([response.ok, response.body !== null]).toEqual([true, method === 'GET']);
-        expect(Object.fromEntries(response.headers)).toMatchObject({
-            'access-control-allow-origin': '*',
-            'access-control-allow-methods': 'GET',
-            'access-control-allow-headers': 'Content-Type, If-None-Match',
-            'access-control-expose-headers': 'ETag',
-            'cache-control': 'public, max-age=3600',
-            'content-type': 'application/mcp-server-card+json'
-        });
-    });
+test('options add and override card fields', async () => {
+    const fields: Partial<ServerCardOptions> = {
+        description: 'Hourly forecasts',
+        repository: { source: 'github', url: 'https://github.com/example/weather' },
+        remotes: [{ type: 'sse', url: '{base}/sse', variables: { base: {} }, extensionsInfo: { 'com.example/keys': {} } }]
+    };
+    const card = await create({ ...fields, title: undefined })(request())!;
+    expect(await card.json()).toEqual({ $schema, ...info, ...fields });
+});
 
-    test('answers 304 until the card changes', async () => {
-        const first = await send('/mcp/server-card');
-        const headers = { 'If-None-Match': `"other", W/${first.headers.get('etag')}` };
-        expect(await send('/mcp/server-card', { headers })).toHaveProperty('status', 304);
-        expect(await send('/mcp/server-card', { headers }, () => server({ version: '1.0.1' }))).toHaveProperty('status', 200);
-    });
-
-    test('refuses what a card cannot hold', () => {
-        expect(() => server({ name: 'weather' })).toThrow('server name');
-        expect(() => server({ description: undefined })).toThrow('description');
-        expect(() => server({ title: 'a'.repeat(101) })).toThrow('title');
-        expect(() => server({}, 'https://user:secret@example.com/mcp')).toThrow('password');
-        expect(() => server({ icons: [{ src: '/icon.png' }] })).toThrow('absolute');
+test.each(Object.entries({ GET: 200, HEAD: 200, OPTIONS: 204, POST: 405 }))('%s gets %i with CORS headers', async (method, status) => {
+    const response = await create()(request(undefined, { method }))!;
+    expect([response.status, response.body !== null]).toEqual([status, method === 'GET']);
+    expect(Object.fromEntries(response.headers)).toMatchObject({
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET',
+        'access-control-allow-headers': 'Content-Type, If-None-Match',
+        'access-control-expose-headers': 'ETag'
     });
 });
 
-describe('createMcpHandler', () => {
-    test('builds an anonymous server for the card, waits for its setups and releases it', async () => {
-        const slow: ServerExtension = { id: 'com.example/slow', setup: () => new Promise(resolve => setTimeout(resolve)) };
-        const onclose = vi.fn();
-        const handler = createMcpHandler(({ authInfo }) => {
-            const mcp = new McpServer(
-                { ...info, title: authInfo?.clientId ?? 'anonymous' },
-                { extensions: [slow, new ServerCardExtension({ url })] }
-            );
-            mcp.server.onclose = onclose;
-            return mcp;
-        });
-        const response = await handler.fetch(new Request(`${url}/server-card`), {
-            authInfo: { token: 't', clientId: 'alice', scopes: [] }
-        });
-        expect(await response.json()).toHaveProperty('title', 'anonymous');
-        expect(onclose).toHaveBeenCalledOnce();
-    });
+test('is cacheable, and answers 304 until the card changes', async () => {
+    const { headers } = await create()(request())!;
+    expect(headers.get('cache-control')).toBe('public, max-age=3600');
+    const again = request(undefined, { headers: { 'If-None-Match': `"other", W/${headers.get('etag')}` } });
+    expect(await create()(again)).toHaveProperty('status', 304);
+    expect(await create({ version: '1.0.1' })(again)).toHaveProperty('status', 200);
+});
 
-    test('a server without the extension has no card', async () => {
-        expect(await send('/mcp/server-card', {}, () => new McpServer(info))).toHaveProperty('status', 405);
-    });
-
-    test.each([
-        ['GET', '/favicon.ico'],
-        ['OPTIONS', '/mcp'],
-        ['DELETE', '/mcp/server-card']
-    ])('%s %s builds no server', async (method, path) => {
-        const factory = vi.fn(() => server());
-        expect(await send(path, { method }, factory)).toHaveProperty('status', 405);
-        expect(factory).not.toHaveBeenCalled();
-    });
+test.each<Partial<ServerCardOptions>>([
+    { name: 'weather' },
+    { version: '^1.2.3' },
+    { description: '' },
+    { icons: [{ src: '/icon.png' }] },
+    { url: 'https://user:secret@example.com/mcp' }
+])('throws on creation for %j', options => {
+    expect(() => create(options)).toThrow(Object.keys(options)[0]);
 });

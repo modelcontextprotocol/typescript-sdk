@@ -1,5 +1,5 @@
 /**
- * `@modelcontextprotocol/server/ext/server-card`: the Server Card extension (SEP-2127).
+ * `@modelcontextprotocol/server/ext/server-card`: hosts a Server Card (SEP-2127).
  *
  * Experimental: may change in a minor release while the extensions SEPs settle.
  *
@@ -7,77 +7,69 @@
  * @module
  */
 
-import type { ServerExtension, ServerExtensionContext } from '../../server/extension';
-import { addRoute, reservePaths } from '../../server/routes';
+import type * as z from 'zod/v4';
+
+import type { McpServer } from '../../server/mcp';
+import type { Server } from '../../server/server';
 import { serverIdentityOf } from '../../server/server';
+import { CardFieldsSchema } from './schema';
 
 const CARD_SCHEMA = 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
 const CARD_TYPE = 'application/mcp-server-card+json';
 
-/** Options for {@linkcode ServerCardExtension}. @experimental */
-export interface ServerCardExtensionOptions {
-    /** The public URL of the MCP endpoint, such as `https://example.com/mcp`. */
+/** The endpoint's `url`, plus any Server Card fields to add or override. @experimental */
+export interface ServerCardOptions extends Partial<z.infer<typeof CardFieldsSchema>> {
+    /** The public URL of the MCP endpoint, not a template. It is the card's only remote unless you pass `remotes`. */
     url: string | URL;
 }
 
 /**
- * Publishes the server's info as a Server Card at `<url>/server-card`, listed in `/.well-known/ai-catalog.json`.
- * The server needs a reverse-DNS `name` and a `description`, and must be served by `createMcpHandler`.
+ * Creates a handler that serves the server's info as a Server Card at `<url>/server-card`, and lists it in
+ * `/.well-known/ai-catalog.json`. The handler returns `undefined` for other paths. Throws if the card is invalid.
  *
  * @experimental
  */
-export class ServerCardExtension implements ServerExtension {
-    static {
-        reservePaths(/\/server-card$|^\/\.well-known\/ai-catalog\.json$/);
+export function createServerCardHandler(
+    server: McpServer | Server,
+    options: ServerCardOptions
+): (request: Request) => Promise<Response> | undefined {
+    const url = new URL(options.url);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) {
+        throw new TypeError('A Server Card needs an HTTP(S) url with no username or password');
     }
+    const fields = CardFieldsSchema.parse({
+        ...serverIdentityOf('server' in server ? server.server : server),
+        remotes: [{ type: 'streamable-http', url: url.href }],
+        ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined))
+    });
 
-    readonly id = 'io.modelcontextprotocol/server-card';
-    private readonly url: URL;
+    const path = url.pathname.replace(/\/?$/, '/server-card');
+    const [namespace, name] = fields.name.split('/');
+    const identifier = `urn:air:${namespace!.split('.').toReversed().join('.')}:mcp:${name}`;
+    const card = JSON.stringify({ $schema: CARD_SCHEMA, ...fields });
+    const catalog = JSON.stringify({ specVersion: '1.0', entries: [{ identifier, type: CARD_TYPE, url: url.origin + path }] });
 
-    constructor(options: ServerCardExtensionOptions) {
-        this.url = new URL(options.url);
-        if (!/^https?:$/.test(this.url.protocol) || this.url.username || this.url.password) {
-            throw new TypeError('A Server Card needs an HTTP(S) url with no username or password');
-        }
-    }
-
-    setup(ctx: ServerExtensionContext): void {
-        const { name, version, description = '', title, websiteUrl, icons } = serverIdentityOf(ctx.mcp.server);
-        const [, namespace, shortName] = /^(?=.{3,200}$)([a-zA-Z\d.-]+)\/([\w.-]+)$/.exec(name) ?? [];
-        if (!namespace) throw new TypeError(`A Server Card needs a server name like "com.example/weather", got "${name}"`);
-        for (const [field, text] of Object.entries({ description, title })) {
-            if (text !== undefined && !/^.{1,100}$/su.test(text))
-                throw new TypeError(`A Server Card needs a ${field} of 1 to 100 characters`);
-        }
-        for (const link of [websiteUrl, ...(icons ?? []).map(icon => icon.src)]) {
-            if (link !== undefined && !URL.canParse(link)) throw new TypeError(`A Server Card needs absolute URLs, got "${link}"`);
-        }
-
-        const path = this.url.pathname.replace(/\/?$/, '/server-card');
-        const remotes = [{ type: 'streamable-http', url: this.url.href }];
-        const card = { $schema: CARD_SCHEMA, name, version, description, title, websiteUrl, icons, remotes };
-        const identifier = `urn:air:${namespace.split('.').toReversed().join('.')}:mcp:${shortName}`;
-        const catalog = { specVersion: '1.0', entries: [{ identifier, type: CARD_TYPE, url: this.url.origin + path }] };
-
-        addRoute(ctx.mcp.server, path, request => serve(request, card, CARD_TYPE));
-        addRoute(ctx.mcp.server, '/.well-known/ai-catalog.json', request => serve(request, catalog, 'application/ai-catalog+json'));
-    }
+    return request => {
+        const { pathname } = new URL(request.url);
+        if (pathname === path) return serve(request, card, CARD_TYPE);
+        return pathname === '/.well-known/ai-catalog.json' ? serve(request, catalog, 'application/ai-catalog+json') : undefined;
+    };
 }
 
-async function serve(request: Request, document: object, type: string): Promise<Response> {
-    const body = JSON.stringify(document);
-    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
-    const headers = {
+async function serve(request: Request, body: string, type: string): Promise<Response> {
+    const cors = {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET',
         'Access-Control-Allow-Headers': 'Content-Type, If-None-Match',
-        'Access-Control-Expose-Headers': 'ETag',
-        'Cache-Control': 'public, max-age=3600',
-        'Content-Type': type,
-        ETag: `"${btoa(String.fromCodePoint(...new Uint8Array(hash)))}"`
+        'Access-Control-Expose-Headers': 'ETag'
     };
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response(null, { status: request.method === 'OPTIONS' ? 204 : 405, headers: { ...cors, Allow: 'GET, HEAD, OPTIONS' } });
+    }
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
+    const etag = `"${btoa(String.fromCodePoint(...new Uint8Array(hash)))}"`;
+    const headers = { ...cors, 'Cache-Control': 'public, max-age=3600', ETag: etag };
     const known = request.headers.get('if-none-match');
-    if (known === '*' || known?.includes(headers.ETag)) return new Response(null, { status: 304, headers });
-    return new Response(request.method === 'HEAD' ? null : body, { headers });
+    if (known === '*' || known?.includes(etag)) return new Response(null, { status: 304, headers });
+    return new Response(request.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': type } });
 }
