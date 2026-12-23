@@ -1,5 +1,5 @@
 /**
- * `@modelcontextprotocol/server/ext/server-card`: hosts a Server Card (SEP-2127).
+ * `@modelcontextprotocol/server/ext/server-card`: hosts Server Cards (SEP-2127) and the AI Catalog that lists them.
  *
  * Experimental: may change in a minor release while the extensions SEPs settle.
  *
@@ -7,69 +7,80 @@
  * @module
  */
 
+import type { Implementation } from '@modelcontextprotocol/core-internal';
 import type * as z from 'zod/v4';
 
 import type { McpServer } from '../../server/mcp';
 import type { Server } from '../../server/server';
 import { serverIdentityOf } from '../../server/server';
-import { CardFieldsSchema } from './schema';
+import { CARD_TYPE, CardFieldsSchema, CatalogEntrySchema } from './schema';
 
 const CARD_SCHEMA = 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
-const CARD_TYPE = 'application/mcp-server-card+json';
 
-/** The endpoint's `url`, plus any Server Card fields to add or override. @experimental */
+/** Options for {@linkcode serverCardResponse}, including any Server Card fields to add or override. @experimental */
 export interface ServerCardOptions extends Partial<z.infer<typeof CardFieldsSchema>> {
-    /** The public URL of the MCP endpoint, not a template. It is the card's only remote unless you pass `remotes`. */
-    url: string | URL;
+    /** The request being answered, for `304`, `HEAD` and `OPTIONS`. Without it, the response is always the full document. */
+    request?: Request;
+    /** The public URL of the MCP endpoint. It is the card's only remote unless you pass `remotes`. */
+    url?: string | URL;
 }
 
+/** Options for {@linkcode aiCatalogResponse}. @experimental */
+export interface AICatalogOptions {
+    /** The request being answered, for `304`, `HEAD` and `OPTIONS`. Without it, the response is always the full document. */
+    request?: Request;
+    /** Who operates the catalog. */
+    host?: { displayName: string; identifier?: string; documentationUrl?: string; logoUrl?: string };
+    /** Catalog-level extension data. */
+    extensions?: Record<string, unknown>;
+}
+
+/** An `identifier` with either the card's `url` or its inline `data`. `type` defaults to a Server Card. @experimental */
+export type AICatalogEntry = z.input<typeof CatalogEntrySchema>;
+
 /**
- * Creates a handler that serves the server's info as a Server Card at `<url>/server-card`, and lists it in
- * `/.well-known/ai-catalog.json`. The handler returns `undefined` for other paths. Throws if the card is invalid.
+ * Responds with the Server Card for a server or its info, usually at `<MCP URL>/server-card`. Rejects if the card is invalid.
  *
  * @experimental
  */
-export function createServerCardHandler(
-    server: McpServer | Server,
-    options: ServerCardOptions
-): (request: Request) => Promise<Response> | undefined {
-    const url = new URL(options.url);
-    if (!/^https?:$/.test(url.protocol) || url.username || url.password) {
-        throw new TypeError('A Server Card needs an HTTP(S) url with no username or password');
-    }
+export async function serverCardResponse(server: McpServer | Server | Implementation, options: ServerCardOptions = {}): Promise<Response> {
+    // A Request fits the options type, and its own url would be published as the endpoint.
+    if ('method' in options) throw new TypeError('Pass the request as an option: { request, url }');
+    const { request, url, ...overrides } = options;
     const fields = CardFieldsSchema.parse({
-        ...serverIdentityOf('server' in server ? server.server : server),
-        remotes: [{ type: 'streamable-http', url: url.href }],
-        ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined))
+        ...('connect' in server ? serverIdentityOf('server' in server ? server.server : server) : server),
+        ...(url !== undefined && { remotes: [{ type: 'streamable-http', url: String(url) }] }),
+        ...Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined))
     });
-
-    const path = url.pathname.replace(/\/?$/, '/server-card');
-    const [namespace, name] = fields.name.split('/');
-    const identifier = `urn:air:${namespace!.split('.').toReversed().join('.')}:mcp:${name}`;
-    const card = JSON.stringify({ $schema: CARD_SCHEMA, ...fields });
-    const catalog = JSON.stringify({ specVersion: '1.0', entries: [{ identifier, type: CARD_TYPE, url: url.origin + path }] });
-
-    return request => {
-        const { pathname } = new URL(request.url);
-        if (pathname === path) return serve(request, card, CARD_TYPE);
-        return pathname === '/.well-known/ai-catalog.json' ? serve(request, catalog, 'application/ai-catalog+json') : undefined;
-    };
+    return serve(request, JSON.stringify({ $schema: CARD_SCHEMA, ...fields }), CARD_TYPE);
 }
 
-async function serve(request: Request, body: string, type: string): Promise<Response> {
+/**
+ * Responds with an AI Catalog of `entries`, usually at `/.well-known/ai-catalog.json`.
+ * Rejects unless each entry has an `identifier` and either an absolute `url` or `data`.
+ *
+ * @experimental
+ */
+export async function aiCatalogResponse(entries: readonly AICatalogEntry[], options: AICatalogOptions = {}): Promise<Response> {
+    const { request, host, extensions } = options;
+    const catalog = { specVersion: '1.0', host, entries: CatalogEntrySchema.array().parse(entries), extensions };
+    return serve(request, JSON.stringify(catalog), 'application/ai-catalog+json');
+}
+
+async function serve(request: Request | undefined, body: string, type: string): Promise<Response> {
     const cors = {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET',
         'Access-Control-Allow-Headers': 'Content-Type, If-None-Match',
         'Access-Control-Expose-Headers': 'ETag'
     };
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
+    if (request && request.method !== 'GET' && request.method !== 'HEAD') {
         return new Response(null, { status: request.method === 'OPTIONS' ? 204 : 405, headers: { ...cors, Allow: 'GET, HEAD, OPTIONS' } });
     }
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
     const etag = `"${btoa(String.fromCodePoint(...new Uint8Array(hash)))}"`;
     const headers = { ...cors, 'Cache-Control': 'public, max-age=3600', ETag: etag };
-    const known = request.headers.get('if-none-match');
+    const known = request?.headers.get('if-none-match');
     if (known === '*' || known?.includes(etag)) return new Response(null, { status: 304, headers });
-    return new Response(request.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': type } });
+    return new Response(request?.method === 'HEAD' ? null : body, { headers: { ...headers, 'Content-Type': type } });
 }
