@@ -5,9 +5,7 @@ on:
     pull_request:
     push:
         branches:
-            - '**'
-        tags:
-            - '!**'
+            - v1.x
 
 jobs:
     pkg-publish:
