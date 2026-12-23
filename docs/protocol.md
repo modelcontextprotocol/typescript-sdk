@@ -181,6 +181,9 @@ server.registerTool(
 );
 ```
 
+By default the generated schemas omit `$schema`, which means 2020-12. A schema with a tuple, or with hand-written `$defs` on its root, is listed as draft-07 instead. With Zod 4, ending the root object with `.meta({ $schema })` picks draft-07 or 2020-12; v1 clients can reject
+valid results for a 2020-12 output tuple.
+
 With the low-level `Server`, you provide JSON Schema directly:
 
 ```typescript
