@@ -1,5 +1,20 @@
 # @modelcontextprotocol/server
 
+## 2.7.0
+
+### Minor Changes
+
+- [#3426](https://github.com/modelcontextprotocol/typescript-sdk/pull/3426) [`67bff62`](https://github.com/modelcontextprotocol/typescript-sdk/commit/67bff625f7b4ecdbc2de7be32a32c3a107b14566) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Add the experimental `createServerCardHandler(server, options)` and `createAiCatalogHandler(entries, options)` at `@modelcontextprotocol/server/ext/server-card`. They serve a Server Card (SEP-2127) built from the server's info, and an AI Catalog that lists cards.
+
+### Patch Changes
+
+- [#3384](https://github.com/modelcontextprotocol/typescript-sdk/pull/3384) [`3e9a061`](https://github.com/modelcontextprotocol/typescript-sdk/commit/3e9a061d94d0948d330c6acfb9ea77918dc24256) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Fix a memory leak in the default Ajv validator, seen when refreshing and calling tools, or calling `fromJsonSchema()` or `elicitInput()` per request. A self-contained schema without a root `$id` is now freed once it is no longer in use. An `$id` nested inside such a schema is no longer visible to other schemas.
+
+- [#3383](https://github.com/modelcontextprotocol/typescript-sdk/pull/3383) [`5b47fd0`](https://github.com/modelcontextprotocol/typescript-sdk/commit/5b47fd0b7dede07033f5ca8800de4a5330042338) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `UriTemplate.match()` now extracts every variable of an `{a,b}` expression, and `expand()` writes a comma inside one of its values as `%2C`. With the template `data://users/{id,format}`, reading `data://users/42,json` answered "Resource not found" or fell through to a later template; the first template's callback and `scopeChallenge` now apply. If another expression in the template also accepts commas, as in `{a,b}.{+c}`, a URI with a comma may be divided between the variables differently than before.
+
+- Updated dependencies []:
+    - @modelcontextprotocol/core@2.7.0
+
 ## 2.6.0
 
 ### Minor Changes

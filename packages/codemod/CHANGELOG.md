@@ -1,5 +1,11 @@
 # @modelcontextprotocol/codemod
 
+## 2.7.0
+
+### Patch Changes
+
+- [#3404](https://github.com/modelcontextprotocol/typescript-sdk/pull/3404) [`526d5e7`](https://github.com/modelcontextprotocol/typescript-sdk/commit/526d5e7f29955b1134e8b992c84ef25275ba8fd5) Thanks [@z4forzubair](https://github.com/z4forzubair)! - Keep the annotations of `.tool(name, annotations, cb)` and `.tool(name, description, annotations, cb)` under `annotations` instead of wrapping them in `inputSchema: z.object(...)`.
+
 ## 2.6.0
 
 ## 2.5.0
