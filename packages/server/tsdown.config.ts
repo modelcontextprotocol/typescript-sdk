@@ -6,6 +6,7 @@ export default defineConfig({
         'src/index.ts',
         'src/stdio.ts',
         'src/ext/tasks/index.ts',
+        'src/ext/server-card/index.ts',
         'src/shimsNode.ts',
         'src/shimsWorkerd.ts',
         'src/shimsBrowser.ts',
