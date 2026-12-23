@@ -1778,6 +1778,183 @@ test('should handle partial listChanged capability support', async () => {
     expect(promptNotifications).toHaveLength(0);
 });
 
+/***
+ * Test: A throwing listChanged callback is reported on onerror, once
+ */
+test.each([
+    ['a successful', false, [null, [expect.objectContaining({ name: 'test-tool' })]]],
+    ['a failed', true, [expect.stringContaining('list failed'), null]]
+])('should report a throwing listChanged callback on onerror once after %s refresh', async (_, listFails, expectedCall) => {
+    const notifications: [string | null, Tool[] | null][] = [];
+    const errors: Error[] = [];
+    const thrown = new Error('callback failed');
+
+    const server = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });
+
+    server.setRequestHandler('tools/list', async () => {
+        if (listFails) throw new Error('list failed');
+        return { tools: [{ name: 'test-tool', inputSchema: { type: 'object' } }] };
+    });
+
+    const client = new Client(
+        { name: 'test-client', version: '1.0.0' },
+        {
+            listChanged: {
+                tools: {
+                    debounceMs: 0,
+                    onChanged: (err, tools) => {
+                        notifications.push([err?.message ?? null, tools]);
+                        throw thrown;
+                    }
+                }
+            }
+        }
+    );
+    client.onerror = error => errors.push(error);
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+
+    await server.notification({ method: 'notifications/tools/list_changed' });
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    // The callback sees the result of the refresh and never its own error
+    expect(notifications).toEqual([expectedCall]);
+    expect(errors.map(error => error.message)).toEqual(['Uncaught error in tools listChanged callback: Error: callback failed']);
+    expect(errors[0]!.cause).toBe(thrown);
+});
+
+/***
+ * Test: A throwing listChanged callback is reported on onerror with manual refresh and debounce
+ */
+test('should report a throwing listChanged callback on onerror with manual refresh', async () => {
+    const notifications: [Error | null, Tool[] | null][] = [];
+    const errors: Error[] = [];
+
+    const server = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });
+
+    const client = new Client(
+        { name: 'test-client', version: '1.0.0' },
+        {
+            listChanged: {
+                tools: {
+                    autoRefresh: false,
+                    debounceMs: 10,
+                    onChanged: (err, tools) => {
+                        notifications.push([err, tools]);
+                        throw new Error('callback failed');
+                    }
+                }
+            }
+        }
+    );
+    client.onerror = error => errors.push(error);
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+
+    await server.notification({ method: 'notifications/tools/list_changed' });
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    expect(notifications).toEqual([[null, null]]);
+    expect(errors.map(error => error.message)).toEqual(['Uncaught error in tools listChanged callback: Error: callback failed']);
+});
+
+/***
+ * Test: A rejection from an async listChanged callback is reported on onerror
+ */
+test.each([
+    [true, [null, []]],
+    [false, [null, null]]
+])('should report a rejected async listChanged callback on onerror with autoRefresh %s', async (autoRefresh, expectedCall) => {
+    const notifications: [Error | null, Prompt[] | null][] = [];
+    const errors: Error[] = [];
+    const thrown = new Error('callback failed');
+
+    const server = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { prompts: { listChanged: true } } });
+
+    server.setRequestHandler('prompts/list', async () => ({ prompts: [] }));
+
+    const client = new Client(
+        { name: 'test-client', version: '1.0.0' },
+        {
+            listChanged: {
+                prompts: {
+                    autoRefresh,
+                    debounceMs: 0,
+                    onChanged: async (err, prompts) => {
+                        notifications.push([err, prompts]);
+                        throw thrown;
+                    }
+                }
+            }
+        }
+    );
+    client.onerror = error => errors.push(error);
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+
+    await server.notification({ method: 'notifications/prompts/list_changed' });
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    expect(notifications).toEqual([expectedCall]);
+    expect(errors.map(error => error.message)).toEqual(['Uncaught error in prompts listChanged callback: Error: callback failed']);
+    expect(errors[0]!.cause).toBe(thrown);
+});
+
+/***
+ * Test: A throwing onerror does not make a throwing listChanged callback run again
+ */
+test('should not call a listChanged callback again when onerror throws', async () => {
+    const notifications: [Error | null, Tool[] | null][] = [];
+
+    const server = new Server({ name: 'test-server', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });
+
+    server.setRequestHandler('tools/list', async () => ({ tools: [] }));
+
+    const client = new Client(
+        { name: 'test-client', version: '1.0.0' },
+        {
+            listChanged: {
+                tools: {
+                    debounceMs: 0,
+                    onChanged: (err, tools) => {
+                        notifications.push([err, tools]);
+                        throw new Error('callback failed');
+                    }
+                }
+            }
+        }
+    );
+    client.onerror = () => {
+        throw new Error('onerror failed');
+    };
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+
+    // An error thrown by onerror itself has nowhere to go, so take it here instead of failing the run
+    const listeners = process.listeners('unhandledRejection');
+    const unhandled: unknown[] = [];
+    process.removeAllListeners('unhandledRejection');
+    process.on('unhandledRejection', reason => unhandled.push(reason));
+    try {
+        await server.notification({ method: 'notifications/tools/list_changed' });
+        await new Promise(resolve => setTimeout(resolve, 100));
+    } finally {
+        process.removeAllListeners('unhandledRejection');
+        for (const listener of listeners) process.on('unhandledRejection', listener);
+    }
+
+    expect(notifications).toEqual([[null, []]]);
+    expect(unhandled).toEqual([new Error('onerror failed')]);
+});
+
 describe('outputSchema validation', () => {
     /***
      * Test: Validate structuredContent Against outputSchema
