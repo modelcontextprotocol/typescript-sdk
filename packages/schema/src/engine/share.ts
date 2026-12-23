@@ -1,4 +1,5 @@
 // Equal schemas share one validator. They are compared as built rules, which is all that validation depends on.
+import type { Extra } from './rule';
 import { Rule } from './rule';
 import type { DataValidationCxt, EngineOptions, ErrorObject, Loose, Validator } from './types';
 import { validator } from './validator';
@@ -28,9 +29,13 @@ let weight = 0;
 class Trace {
     readonly tokens: unknown[] = [];
     hash = 0;
+    weight = ENTRY_WEIGHT;
     private targets: Map<Rule, number> | undefined;
 
-    constructor(private readonly root: Rule) {}
+    constructor(
+        private readonly root: Rule,
+        private readonly borrowed: Set<Rule> | null
+    ) {}
 
     value(v: Loose): void {
         if (typeof v === 'string') this.text(v);
@@ -52,6 +57,7 @@ class Trace {
 
     private token(token: unknown, hash: number): void {
         this.tokens.push(token);
+        this.weight += typeof token === 'string' ? 1 + (token.length >> 5) : 1;
         this.hash = Math.imul(this.hash ^ hash ^ (this.hash >>> 15), 0x9e_37_79_b1);
     }
 
@@ -62,7 +68,7 @@ class Trace {
     }
 
     private rule(rule: Rule | false | null): void {
-        if (!rule || rule.keyword === '') return this.token(rule, rule ? rule.types : rule === null ? 6 : 7);
+        if (!rule || rule.keyword === '' || this.borrowed?.has(rule)) return this.token(rule, rule ? rule.types : rule === null ? 6 : 7);
         this.token(Rule, 8);
         if (rule.parent === null && (rule !== this.root || this.tokens.length > 1)) {
             const seen = rule === this.root ? 0 : this.targets?.get(rule);
@@ -91,15 +97,17 @@ class Trace {
         for (const name in extra) {
             this.token(name, name.length);
             if (name === 'regExp') this.value(describe(extra.regExp));
-            else if (name === 'patternProperties') this.value(extra[name]?.map(([pattern, child]: Loose) => [describe(pattern), child]));
-            else if (name !== 'index') this.value(extra[name]);
+            else if (name === 'patternProperties') this.value(extra[name]?.map(([pattern, child]) => [describe(pattern), child]));
+            else if (name !== 'index') this.value(extra[name as keyof Extra]);
         }
         this.token(Trace, 1);
     }
 }
 
 const describe = (pattern: unknown) =>
-    pattern instanceof RegExp && Object.getPrototypeOf(pattern) === RegExp.prototype ? String(pattern) : pattern;
+    pattern instanceof RegExp && Object.getPrototypeOf(pattern) === RegExp.prototype
+        ? String(pattern)
+        : ((pattern as Loose)?.fingerprint ?? pattern);
 
 function sameTokens(a: unknown[], b: unknown[]): boolean {
     if (a.length !== b.length) return false;
@@ -112,8 +120,8 @@ function forget(hash: number): void {
     table.delete(hash);
 }
 
-function remember(hash: number, shared: Shared): Shared {
-    const entry = { held: WEAK ? new WeakRef(shared) : { deref: () => shared }, weight: shared.tokens.length + ENTRY_WEIGHT };
+function remember(hash: number, size: number, shared: Shared): Shared {
+    const entry = { held: WEAK ? new WeakRef(shared) : { deref: () => shared }, weight: size };
     forget(hash);
     table.set(hash, entry);
     weight += entry.weight;
@@ -121,16 +129,18 @@ function remember(hash: number, shared: Shared): Shared {
     return shared;
 }
 
-export function sharedValidator(rule: Rule, opts: EngineOptions): unknown {
-    if (++compiled <= SHARE_AFTER) return validator(rule, opts);
-    const trace = new Trace(rule);
+export function sharedValidator(rule: Rule, opts: EngineOptions, borrowed: Set<Rule> | null): unknown {
+    // A table that keeps its validators alive could not tell how much their borrowed rules weigh.
+    if (++compiled <= SHARE_AFTER || (borrowed && !WEAK)) return validator(rule, opts);
+    const trace = new Trace(rule, borrowed);
     trace.value(rule);
-    for (const option of [opts.allErrors, opts.eval, opts.code?.regExp]) trace.value(option);
+    for (const option of [opts.allErrors, opts.eval, opts.metered, opts.code?.regExp]) trace.value(option);
     const { tokens } = trace;
     const hash = trace.hash >> 2;
     const known = table.get(hash)?.held.deref();
     if (known && sameTokens(known.tokens, tokens)) return borrow(known);
-    if (!known && sightings.has(hash)) return borrow(remember(hash, { tokens: [...tokens], validate: validator(rule, opts) as Validator }));
+    if (!known && sightings.has(hash))
+        return borrow(remember(hash, trace.weight, { tokens: [...tokens], validate: validator(rule, opts) as Validator }));
     if (sightings.size === MAX_SIGHTINGS) sightings.clear();
     sightings.add(hash);
     return validator(rule, opts);

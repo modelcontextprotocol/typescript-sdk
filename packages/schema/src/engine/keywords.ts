@@ -1,15 +1,17 @@
 // Every keyword, in the order that Ajv reports them.
 import type { Params, Result } from './errors';
 import { append, FAILED, pathOf } from './errors';
-import { coerce, DataReference } from './extensions';
+import { coerce, DataReference, fillDefaults } from './extensions';
+import { cache, extraOf, grow } from './growth';
 import { ANY, ARRAY, BOOLEAN, BRANCH, FIRST, kindOf, NUMBER, OBJECT, QUIET, STRING, TYPES } from './kinds';
-import type { Logic, Slot } from './rule';
+import { charge, hold, release } from './meter';
+import type { Extra, Logic, Pattern, Slot } from './rule';
 import { ALWAYS, CONST, ENUM, Rule, UNEVALUATED } from './rule';
 import { check } from './scan';
 import type { Split } from './split';
 import { split } from './split';
 import type { EngineOptions, ErrorObject, Loose } from './types';
-import { canonical, codePoints, equal, has, isMultiple, isUnique } from './values';
+import { codePoints, equal, findTwins, has, identities, includes, isCrowd, isMultiple, isUnique, keysOf } from './values';
 import type { Step, Visit } from './walk';
 
 export const GROUPS = [ANY, NUMBER, STRING, ARRAY, OBJECT];
@@ -100,10 +102,10 @@ const defineAll = (): Definition[] => [
         STRING,
         STRING,
         pattern => ({ pattern }),
-        (v, pattern, { rule }) => (rule.extra!.regExp ?? rule.extra!.pattern.regExp(pattern))?.test(v)
+        (v, pattern, { rule }) => (rule.extra!.regExp ?? (rule.extra!.pattern as DataReference).regExp(pattern))?.test(v)
     ),
     assertion('format', STRING, STRING, format => ({ format }), matchesFormat),
-    define('itemDefaults', ARRAY, perform),
+    define('itemDefaults', ARRAY, fillDefaults),
     ...sizes('Items', ARRAY, v => v.length),
     define('additionalItems', ARRAY, (visit, rest) => restOfTuple(visit, 'additionalItems', rest)),
     define('prefixItems', ARRAY, (visit, tuple: Rule[]) =>
@@ -118,8 +120,8 @@ const defineAll = (): Definition[] => [
     define('contains', ARRAY, contains),
     define('uniqueItems', ARRAY, uniqueItems),
     define('unevaluatedItems', ARRAY, unevaluatedItems),
-    define('propertyDefaults', OBJECT, perform),
-    ...sizes('Properties', OBJECT, v => Object.keys(v).length),
+    define('propertyDefaults', OBJECT, fillDefaults),
+    ...sizes('Properties', OBJECT, v => keysOf(v).length),
     define('required', OBJECT, required, requiredOf),
     define('propertyNames', OBJECT, propertyNames),
     define('additionalProperties', OBJECT, additionalProperties, rule => rule.rest),
@@ -134,6 +136,8 @@ const defineAll = (): Definition[] => [
 ];
 
 // The steps for a rule. `opts` is only given for a contextual schema.
+const SPLIT_UNITS = 50;
+
 export function stepsOf(rule: Rule, opts: EngineOptions | undefined): Step[] {
     const steps: Step[] = [];
     const insert = (at: number, keyword: string, kinds: number, group: number, run: Step['run'], operand?: unknown) =>
@@ -144,7 +148,7 @@ export function stepsOf(rule: Rule, opts: EngineOptions | undefined): Step[] {
     const delegated = opts || rule.flags & (CONST | ENUM | UNEVALUATED) ? 0 : (rule.logic?.body.plain ?? 0);
     for (const { keyword, kinds, run, find } of (definitions ??= defineAll())) {
         const applies = kinds === ANY ? ANY : kinds & rule.flags & ~delegated;
-        const operand = applies === 0 ? undefined : find ? find(rule) : rule.extra?.[keyword];
+        const operand = applies === 0 ? undefined : find ? find(rule) : rule.extra?.[keyword as keyof Extra];
         if (operand === undefined || (operand === null && keyword !== 'const')) continue;
         insert(-1, keyword, applies, GROUPS.indexOf(kinds), operand instanceof DataReference ? operand.feed(run) : run, operand);
     }
@@ -153,7 +157,7 @@ export function stepsOf(rule: Rule, opts: EngineOptions | undefined): Step[] {
 
     for (const { keyword, kinds, group, run, before } of rule.extra?.custom ?? []) {
         const order = definitions.filter(other => other.kinds === GROUPS[group]).map(other => other.keyword);
-        const later = new Set(order.includes(before) ? order.slice(order.indexOf(before)) : [before]);
+        const later = new Set(order.includes(before!) ? order.slice(order.indexOf(before!)) : [before]);
         insert(
             steps.findIndex(
                 step =>
@@ -193,6 +197,7 @@ export function stepsOf(rule: Rule, opts: EngineOptions | undefined): Step[] {
     for (const kinds of opts ? [] : [ARRAY, OBJECT]) {
         const parts = split(rule, kinds);
         if (parts !== null) insert(0, '', kinds, 0, shortcut, parts);
+        if (parts !== null) grow(SPLIT_UNITS);
     }
     return [...steps];
 }
@@ -221,7 +226,7 @@ const wrongData = (visit: Visit, keyword: string, type: string) =>
 function enumeration(visit: Visit, allowedValues: unknown): boolean {
     if (!Array.isArray(allowedValues)) {
         if (wrongData(visit, 'enum', 'array') && visit.mode === FIRST) return true;
-    } else if (allowedValues.some(value => equal(visit.value, value))) return false;
+    } else if (includes(allowedValues, visit.value)) return false;
     return visit.fail('enum', { allowedValues });
 }
 
@@ -269,7 +274,8 @@ function conditional(visit: Visit, logic: Logic): boolean {
 
 // False if the error came from beyond a reference at which schemaPath restarts. Two details of Ajv's errors depend on this.
 function isLocal({ instancePath, schemaPath }: ErrorObject, { place }: Visit, from: Rule, depth = 0): boolean {
-    const reach: Set<string> = ((from.extra ??= {}).reach ??= addReach(from, 0, new Set()));
+    const reach = from.extra?.reach ?? cache(extraOf(from), 'reach', addReach(from, 0, new Set()), 16);
+    charge((instancePath.length + schemaPath.length) >> 1);
     const below = instancePath.slice(place?.path().length).split('/').length - 1 - depth;
     return reach.has(below + schemaPath.slice(0, schemaPath.lastIndexOf('/')));
 }
@@ -280,7 +286,7 @@ function addReach(rule: unknown, depth: number, reach: Set<string>): Set<string>
     reach.add(depth + pathOf(rule));
     const members = [[...propertiesOf(rule).values()], rule.items?.placed(rule, 'items', ''), rule.rest];
     const { prefixItems, additionalItems, unevaluatedItems, patternProperties, unevaluatedProperties, ...extra } = rule.extra!;
-    const operands = [Object.values({ ...rule.logic, body: null }), extra.dependencies, extra.dependentSchemas];
+    const operands = [Object.values({ ...rule.logic, body: null, not: null, condition: null }), extra.dependencies, extra.dependentSchemas];
     for (const operand of operands.flat(Infinity)) addReach(operand, depth, reach);
     for (const member of [members, prefixItems, additionalItems, unevaluatedItems, patternProperties, unevaluatedProperties].flat(Infinity))
         addReach(member, depth + 1, reach);
@@ -320,17 +326,21 @@ function contains(visit: Visit, wanted: Rule): boolean {
 function uniqueItems(visit: Visit, unique: unknown): boolean {
     if (unique !== true) return kindOf(unique) !== BOOLEAN && wrongData(visit, 'uniqueItems', 'boolean');
     const { value: items } = visit;
+    if (isCrowd(items)) {
+        const twins = findTwins(items);
+        return twins !== null && visit.fail('uniqueItems', twins, null, true);
+    }
     if (isUnique(items)) return false;
     const { itemKinds } = visit.rule.extra!;
-    const typed = (itemKinds & (ARRAY | OBJECT)) === 0;
+    const typed = (itemKinds! & (ARRAY | OBJECT)) === 0;
     const seen = new Map<unknown, number>();
     let pair: Params | undefined;
+    const ids = identities(items);
     for (let n = 0; n < items.length && !(pair && typed); n++) {
         const i = typed ? items.length - 1 - n : n;
-        if ((kindOf(items[i]) & itemKinds) === 0 && typed) continue;
-        const id = typeof items[i] === 'number' ? items[i] : canonical(items[i]);
-        if (seen.has(id)) pair = { i, j: seen.get(id) };
-        seen.set(id, i);
+        if ((kindOf(items[i]) & itemKinds!) === 0 && typed) continue;
+        if (seen.has(ids[i])) pair = { i, j: seen.get(ids[i]) };
+        seen.set(ids[i], i);
     }
     return pair !== undefined && visit.fail('uniqueItems', pair, null, true);
 }
@@ -338,10 +348,17 @@ function uniqueItems(visit: Visit, unique: unknown): boolean {
 function unevaluatedItems(visit: Visit, rest: Rule): boolean {
     const evaluates = (rule: Rule, i: number) => {
         const { prefixItems, additionalItems, unevaluatedItems, contains, containsEvaluates } = rule.extra ?? {};
-        if (rule.items || additionalItems || (rule !== visit.rule && unevaluatedItems) || i < prefixItems?.length) return true;
+        if (rule.items || additionalItems || (rule !== visit.rule && unevaluatedItems) || i < (prefixItems?.length ?? 0)) return true;
         return contains && containsEvaluates && visit.member(contains, i, QUIET, true) === null;
     };
-    const left = unevaluated(visit.rule, null, [...visit.value.keys()], trial(visit), evaluates);
+    charge(visit.value.length);
+    const left = unevaluated(
+        visit.rule,
+        null,
+        Array.from({ length: visit.value.length }, (_, i) => i),
+        trial(visit),
+        evaluates
+    );
     if (isFalse(rest)) return left.length > 0 && visit.fail('unevaluatedItems', { limit: left[0] }, null, true);
     return left.some(i => visit.add(visit.member(rest, i)));
 }
@@ -370,7 +387,8 @@ function propertyNames(visit: Visit, names: Rule): boolean {
 
 function propertiesOf(rule: Rule): Map<string, Rule> {
     const placed = (slot: Slot) => [slot.key, slot.rule.placed(rule, 'properties/', slot.key)] as const;
-    return ((rule.extra ??= {}).properties ??= new Map(rule.slots().flatMap(slot => (slot.rank > 0 ? [placed(slot)] : []))));
+    const entries = () => rule.slots().flatMap(slot => (slot.rank > 0 ? [placed(slot)] : []));
+    return rule.extra?.properties ?? cache(extraOf(rule), 'properties', new Map(entries()), 12 + 14 * rule.size);
 }
 
 function properties(visit: Visit, rules: Map<string, Rule>): boolean {
@@ -383,7 +401,7 @@ function patternProperties(visit: Visit, entries: [RegExp, Rule][]): boolean {
     for (const [pattern, child] of entries) {
         let stop = false;
         for (const key of visit.keys()) {
-            if (!pattern.test(key)) continue;
+            if (!matches(pattern, key)) continue;
             const errors = visit.member(child, key);
             const final = errors !== null && mode === FIRST && isLocal(errors.at(-1)!, visit, child, 1);
             if (final) visit.errors = null;
@@ -396,7 +414,12 @@ function patternProperties(visit: Visit, entries: [RegExp, Rule][]): boolean {
 }
 
 const declares = (rule: Rule, key: string) =>
-    propertiesOf(rule).has(key) || rule.extra!.patternProperties?.some(([pattern]: [RegExp]) => pattern.test(key));
+    propertiesOf(rule).has(key) || rule.extra!.patternProperties?.some(([pattern]) => matches(pattern, key));
+
+function matches(pattern: Pattern, key: string): boolean {
+    charge(1 + (key.length >> 3));
+    return pattern.test(key);
+}
 
 function additionalProperties(visit: Visit, rest: Rule | false): boolean {
     const remove = visit.place?.run.opts.removeAdditional;
@@ -414,12 +437,15 @@ function additionalProperties(visit: Visit, rest: Rule | false): boolean {
     return false;
 }
 
+const joined = new WeakMap<string[], string>();
+const join = (names: string[]) => joined.get(names) ?? joined.set(names, names.join(', ')).get(names);
+
 function dependents(visit: Visit, keyword: string, entries: [string, string[] | Rule][]): boolean {
     const lacks = (property: string, deps: string[]) =>
         deps.some(
             missingProperty =>
                 !visit.has(missingProperty) &&
-                visit.fail(keyword, { property, missingProperty, depsCount: deps.length, deps: deps.join(', ') }, null, true)
+                visit.fail(keyword, { property, missingProperty, depsCount: deps.length, deps: join(deps) }, null, true)
         );
     return (
         entries.some(([key, deps]) => Array.isArray(deps) && visit.has(key) && lacks(key, deps)) ||
@@ -454,15 +480,21 @@ function unevaluated<Key>(
     evaluates: (rule: Rule, key: Key) => unknown
 ): Key[] {
     const applicable = new Set([root]);
-    const attempt = (branch: Rule | null) => branch !== null && passes(branch) && applicable.add(branch);
+    const held = hold(left.length);
+    const attempt = (branch: Rule | null) => {
+        charge(2);
+        return branch !== null && passes(branch) && applicable.add(branch);
+    };
     for (const rule of applicable) {
         if (rule.flags === 0) continue;
-        left = left.filter(key => !evaluates(rule, key));
-        if (left.length === 0) break;
+        charge(16 + 2 * left.length + (rule.logic?.allOf.length ?? 0));
+        let kept = 0;
+        for (const key of left) if (!evaluates(rule, key)) left[kept++] = key;
+        if ((left.length = kept) === 0) break;
         const { logic, extra } = rule;
         if (object !== null && (extra?.dependentSchemas ?? extra?.dependencies)) {
-            for (const [key, branch] of [...(extra.dependentSchemas ?? []), ...(extra.dependencies ?? [])])
-                if (!Array.isArray(branch) && has(object, key)) attempt(branch);
+            const entries = [...(extra.dependentSchemas ?? []), ...(extra.dependencies ?? [])];
+            for (const [key, branch] of entries) attempt(!Array.isArray(branch) && has(object, key) ? branch : null);
         }
         if (logic === null) continue;
         for (const branch of logic.refs) applicable.add(branch);
@@ -473,6 +505,7 @@ function unevaluated<Key>(
         else logic.oneOf?.some(branch => attempt(branch));
         if (logic.condition) attempt(attempt(logic.condition) ? logic.whenTrue : logic.whenFalse);
     }
+    release(held);
     return left;
 }
 

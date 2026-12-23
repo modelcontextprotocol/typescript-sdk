@@ -190,7 +190,7 @@ export function generate(seed: number): Case {
     };
 }
 
-/** Every value that is one step simpler: a child in place of the parent, or one member removed or simplified. */
+// Every value that is one step simpler: a child in place of the parent, or one member removed or simplified.
 function* simpler(v: any): Generator<any> {
     if (typeof v !== 'object' || v === null) return;
     const entries = Object.entries<any>(v);
@@ -215,7 +215,7 @@ function shrink(c: Case, fails: (c: Case) => unknown): Case {
     return c;
 }
 
-/** Keeps a step only if it fails in the same field and the schema stays well-formed. */
+// Keeps a step only if it fails in the same field and the schema stays well-formed.
 export function minimize(lib: Lib, c: Case) {
     const label = failure(compare(lib, c))?.label;
     const meta = new (classFor(oracle, c.dialect))({ $data: c.options.$data });

@@ -1,5 +1,5 @@
 // Every option on schemas that it affects, then malformed schemas and data that JSON cannot express.
-import { cases, script, SDK, type Case } from '../harness';
+import { cases, oracle, script, SDK, type Case } from '../harness';
 
 const str = { type: 'string' };
 const quick = { strict: false, validateSchema: false };
@@ -258,6 +258,116 @@ export const checks = [
                 .map(schema => () => make({ ...SDK, removeAdditional: 'all' }).validate(schema, { b: null, a: [] })),
         [2019, 2020]
     ),
+    script('error details that depend on the surroundings', ({ make }) => {
+        const errors = (schema: object, data: unknown, options?: object, ajv = make({ ...quick, ...options })) =>
+            ajv.validate(schema, data) || ajv.errors;
+        const [x, y] = [{ $ref: '#/$defs/x' }, { $ref: '#/$defs/y' }];
+        return [
+            () => errors({ propertyNames: { if: x, else: y }, $defs: { x: { const: 1 }, y: { ...x, minimum: 1 } } }, { a: 1 }),
+            () => errors({ anyOf: [{ patternProperties: { a: str }, properties: {} }] }, { a: 1, ab: 1 }, { removeAdditional: 'all' })
+        ];
+    }),
+    script('dependencies of the wrong kind', ({ make }) =>
+        [
+            { dependentRequired: { a: 'b' } },
+            { dependentRequired: { a: false } },
+            { dependentRequired: { a: [{ toString: 0 }] } },
+            { dependentSchemas: { a: ['b'] } }
+        ].map(schema => () => {
+            let validate;
+            try {
+                validate = make(quick).compile(schema);
+            } catch {
+                return 'refused';
+            }
+            return validate({ a: 1 });
+        })
+    ),
+    script('older and rarer ways to define keywords', ({ make }) => {
+        const errors = (ajv: any) => ajv.validate({ k: 5 }, 1) || ajv.errors;
+        const validate = () => false;
+        const seen: Record<string, unknown> = {};
+        const compile = (value: number, _: unknown, it: any) => ((seen[value] = it.compositeRule), validate);
+        return [
+            () => errors(make({ ...quick, keywords: { k: { validate } } })),
+            () => errors(make(quick).addKeyword({ keyword: 'k', validate, error: { message: 'no', params: { a: 1 } } })),
+            () =>
+                errors(
+                    make(quick).addKeyword({
+                        keyword: 'k',
+                        validate,
+                        error: { message: (c: any) => `not ${c.schema}`, params: (c: any) => ({ a: c.schema }) }
+                    })
+                ),
+            () =>
+                make({ ...quick, keywords: [{ keyword: 'k', compile }] }).compile({
+                    k: 0,
+                    properties: { not: { k: 1, oneOf: [{ items: { k: 2 } }] } },
+                    allOf: [{ k: 3 }]
+                }) && seen
+        ];
+    }),
+    script('an asynchronous schema resolves to the coerced root', ({ make }) => [
+        () => make({ ...quick, coerceTypes: true }).compile({ $async: true, type: 'number' })('1'),
+        () =>
+            make({ ...quick, coerceTypes: true })
+                .compile({ $async: true, type: 'number' })('a')
+                .catch((error: any) => error.errors)
+    ]),
+    script('patterns that match a property, under removeAdditional', ({ make }) => [
+        () => make({ removeAdditional: 'all' }).compile({ type: 'object', properties: { a: {} }, patternProperties: { a: true } })
+    ]),
+    script('a default that is not JSON', ({ make }) => {
+        const data = {};
+        return [
+            () =>
+                make({ ...quick, useDefaults: true }).validate(
+                    { properties: { a: { default: new Date(0) }, b: { default: { c: [new Date(0)], d: undefined } } } },
+                    data
+                ) && data
+        ];
+    }),
+    script('uriResolver', ({ make }) => {
+        const usual = new oracle.Ajv().opts.uriResolver;
+        const resolve = (base: string, ref: string) =>
+            usual.resolve(base, ref.replace('@types/', 'http://a/').replace('#/old/', '#/$defs/'));
+        const loadSchema = async (uri: string) => ({ const: uri });
+        const ajv = make({ ...quick, loadSchema, uriResolver: { ...usual, resolve }, schemas: { 'http://a/b': str, '@types/b': false } });
+        const schemas = ['@types/b', '#/old/a', '@types/missing', 'http://a/b'].map($ref => ({ $ref, $defs: { a: str } }));
+        return [
+            ...schemas.map(schema => () => [ajv.validate(schema, 1), ajv.errors]),
+            async () => (await ajv.compileAsync({ $ref: '@types/c' }))('http://a/c')
+        ];
+    }),
+    script('options that change nothing in Ajv either', ({ make, dialect }) =>
+        [
+            { dynamicRef: true },
+            { next: dialect > 7, unevaluated: dialect > 7 },
+            { next: false, unevaluated: false, dynamicRef: false },
+            { int32range: false, parseDate: true, timestamp: 'date' }
+        ].map(options => () => {
+            const ajv = make({ ...SDK, ...options });
+            const schema = {
+                $dynamicAnchor: 'a',
+                type: 'object',
+                properties: { a: { $dynamicRef: '#a' } },
+                unevaluatedProperties: false,
+                dependentRequired: { a: ['c'] }
+            };
+            return [ajv.validate(schema, { a: 1, b: 1 }), ajv.errors];
+        })
+    ),
+    script('a target is checked wherever it is used, and a typo cannot hide its own branch', ({ make }) => {
+        const ref = { $ref: '#/$defs/a' };
+        return [
+            { if: ref, then: {}, properties: { a: ref }, $defs: { a: { typo: 1 } } },
+            { if: ref, then: {}, properties: { a: ref }, $defs: { a: { typo: 1, items: ref } } },
+            { ...ref, oneOf: [ref], $defs: { a: { properties: { a: { default: 1 } } } } },
+            { oneOf: [{ items: ref }, ref], $defs: { a: { const: { $data: '1/a' } } } },
+            { anyOf: [str, { tpye: 'number' }] },
+            { anyOf: [{ ...str, typo: 1 }, true] }
+        ].map(schema => () => make({ useDefaults: true, $data: true, strictTypes: false }).compile(schema));
+    }),
     script('options that take objects and functions', ({ make, ajv }) => [
         () =>
             make({ formats: { a: /a/, any: true }, keywords: ['k', { keyword: 'no', validate: () => false }] }).validate(

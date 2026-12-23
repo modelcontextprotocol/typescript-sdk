@@ -4,7 +4,7 @@ import { Ajv2019 } from 'ajv/dist/2019.js';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { Case } from './harness';
 
-/** One subschema applied to one value. inPlace holds it and every other subschema it applied to the same value. */
+// One subschema applied to one value. inPlace holds it and every other subschema it applied to the same value.
 export type Visit = { s: any; v: any; dialect: number; inPlace: any[] };
 
 export const isObject = (v: any) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -31,7 +31,7 @@ let metaSchemas: Ajv[] | undefined;
 const metaSchema = (uri: string) =>
     (metaSchemas ??= [new Ajv(), new Ajv2019(), new Ajv2020()]).map(ajv => ajv.getSchema(uri.replace('-06', '-07'))?.schema).find(Boolean);
 
-/** Returns the verdict, or undefined when it cannot tell. */
+// Returns the verdict, or undefined when it cannot tell.
 export function referee(c: Case, data: unknown, hasFormat: (name: string, v: unknown) => boolean) {
     type Place = { base: string; dialect: number; vocabularies?: string };
     const places = new Map<object, Place>();
@@ -81,7 +81,7 @@ export function referee(c: Case, data: unknown, hasFormat: (name: string, v: unk
         return s;
     }
 
-    /** Returns the evaluated keys or indexes, or false. Never stops early, so that visits is complete. */
+    // Returns the evaluated keys or indexes, or false. Never stops early, so that visits is complete.
     function evaluate(s: any, v: any, scope: string[], parent: any[] = []): Set<string | number> | false {
         const seen = new Set<string | number>();
         if (typeof s === 'boolean') return s && seen;

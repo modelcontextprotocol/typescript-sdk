@@ -33,7 +33,7 @@ const method = (name: string, change: (original: any, ...args: any[]) => unknown
                 }
             }
     );
-/** Runs after each validation, and may return another verdict. */
+// Runs after each validation, and may return another verdict.
 const afterwards = (change: (validate: any, data: any) => boolean | void) => {
     const wrapped = new WeakMap();
     return method('compile', (compile, ...args) => {

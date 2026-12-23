@@ -6,7 +6,7 @@ import { compare, failure, observe, ours, SDK, type Case } from './harness';
 
 const slow = { timeout: 120_000 };
 const compile = (schema: object, options?: object) => new ours.Ajv2020({ ...SDK, ...options }).compile(structuredClone(schema));
-/** Sharing starts from a schema's second sighting, so the third is a borrower. */
+// Sharing starts from a schema's second sighting, so the third is a borrower.
 const thrice = <T>(make: () => T) => [make(), make(), make()] as const;
 
 function countEvals() {
@@ -127,7 +127,7 @@ const simple = (schema: object, rest?: Partial<Case>): Case => ({
     ...rest
 });
 
-/** Each case meets the shared validators of all the earlier ones, and then its own. */
+// Each case meets the shared validators of all the earlier ones, and then its own.
 function expectAjvsResults(list: Case[]) {
     for (const c of list) {
         observe(ours, { ...c, data: [] });
@@ -193,7 +193,7 @@ test('values that JSON cannot tell apart', () => {
 
 const swaps = new Map(Object.entries({ a: 'b', b: 'a', string: 'number', number: 'integer', object: 'array', '^a': 'b$' }));
 
-/** Every value with one member changed, renamed, moved or removed. */
+// Every value with one member changed, renamed, moved or removed.
 function* edits(v: any): Generator<unknown> {
     if (typeof v === 'number') yield v + 1;
     if (typeof v === 'boolean') yield !v;

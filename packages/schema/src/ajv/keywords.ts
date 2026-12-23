@@ -10,7 +10,7 @@ const ANNOTATIONS = new Set(
 );
 const SINCE_2019 = /^(\$dynamic|\$recursive|dependent|unevaluated|m..Contains)/;
 
-/** Each built-in keyword with its place in Ajv's order of evaluation, the types it applies to and the drafts that have it. */
+// Each built-in keyword with its place in Ajv's order of evaluation, the types it applies to and the drafts that have it.
 export const BUILT_IN = new Map<string, { rank: number; types: string[]; from: number; to: number }>();
 for (const [types, names] of [
     [
@@ -47,11 +47,12 @@ export function typeList(type: JSONType | JSONType[] = []): JSONType[] {
     return types;
 }
 
-/** Plugins add many keywords at once, so one that cannot work here only throws when a schema uses it. */
+// Plugins add many keywords at once, so one that cannot work here only throws when a schema uses it.
 export function engineKeyword(definition: AddedKeywordDefinition): Keyword {
-    const { error, async }: Keyword = definition;
-    const generates = 'code' in definition || typeof error?.message === 'function' || error?.params;
-    if (!generates && !async) return definition;
+    const { async }: Keyword = definition;
+    if (!('code' in definition) && !async) return definition;
+    // Fastify's serializer, fast-json-stringify, only compiles this one while it answers a request.
+    if (definition.keyword === 'fjs_type') return { ...definition, validate: (_, data) => typeof data.toJSON === 'function' };
     return {
         compile() {
             throw unsupported(`Keyword "${definition.keyword}" ${async ? 'is asynchronous' : "uses Ajv's code generator"}, which`);

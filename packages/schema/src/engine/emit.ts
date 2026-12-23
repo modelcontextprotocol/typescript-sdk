@@ -1,12 +1,14 @@
 // Prints a rule as JavaScript. The code only finds what is wrong, and leaves errors and anything unusual to the shared loops.
-import { ALL, ANY, ARRAY, BOOLEAN, FRACTION, INFINITE, INTEGER, NULL, OBJECT, OTHER, QUIET, STRING } from './kinds';
-import type { Logic, Slot } from './rule';
-import { Rule, UNEVALUATED } from './rule';
+import type { Default } from './extensions';
+import { ALL, ANY, ARRAY, BOOLEAN, FRACTION, INFINITE, INTEGER, kindOf, NULL, OBJECT, OTHER, QUIET, STRING } from './kinds';
+import type { Bound, Logic, Pattern, Slot } from './rule';
+import { isInert, rankBit, Rule, UNEVALUATED } from './rule';
 import type { Check } from './scan';
 import { check, conclude, hidesRequired, lists, noteItem, noteProperty, read, readsByName } from './scan';
-import { certainNames, split } from './split';
+import type { Survey } from './settle';
+import { certainNames, dependentsOf, split } from './split';
 import type { Loose } from './types';
-import { codePoints, has, isContainer, isUnique } from './values';
+import { codePoints, copy, has, isContainer, isUnique } from './values';
 import { effort, PATIENCE } from './walk';
 
 const MAX_RULES = 2000;
@@ -24,16 +26,40 @@ const COMPARISONS = Object.entries({ minimum: '>=', maximum: '<=', exclusiveMini
 
 const quiet = (rule: Rule, v: unknown) => check(rule, v, QUIET) === null;
 
+export const evaluation = { refused: false };
+
+// Validators share the targets of references. Each may print only so much of what another has printed already.
+const MAX_REPEATS = 150;
+const firstPrinted = new WeakMap<Rule, number>();
+
+// References can repeat a schema's strings and lists many times over.
+const MAX_CHARACTERS = 200_000;
+let charactersLeft = 0;
+
 // V8 shares feedback between identical sources, which would stop it from treating bound values as constants.
 let serial = 0;
 
-// Throws where eval is refused. Schema text reaches the source only as a number, or as a string through JSON.stringify.
+// Throws where eval is refused. Schema text reaches the source only as a number, or as a string through quote().
 export function emit(root: Rule, mode: number): Check {
     const printer = new Printer(mode);
-    const main = asFunction(printer.finding(root, 'v'));
+    return link(printer, asFunction(printer.finding(root, 'v')));
+}
+
+export function emitSurvey(rule: Rule, defaults: Default[]): Survey {
+    const printer = new SurveyPrinter(QUIET);
+    return link(printer, printer.survey(rule, defaults));
+}
+
+function link(printer: Printer, main: string): Loose {
     const constants = [...printer.bound.values()].map((name, i) => `const ${name}=b[${i}];`).join('');
     const source = `"use strict";let w=2000;${constants}${printer.functions.join('')}return ${main}//${serial++}`;
-    return new Function('b', source)([...printer.bound.keys()]);
+    try {
+        return new Function('b', source)([...printer.bound.keys()]);
+    } catch (error) {
+        // Running out of stack says nothing about eval.
+        evaluation.refused = !(error instanceof SyntaxError || error instanceof RangeError);
+        throw error;
+    }
 }
 
 // In the printed functions, v is the value, x and k a member and its key, r a finding, and f or e the faults or errors so far.
@@ -42,6 +68,8 @@ class Printer {
     readonly functions: string[] = [];
     // How many more rules may be printed.
     private room = MAX_RULES;
+    private repeats = MAX_REPEATS;
+    private repeating = false;
     private readonly mode: number;
     private depth = 0;
     // The functions for the targets of references.
@@ -53,6 +81,7 @@ class Printer {
 
     constructor(mode: number) {
         this.mode = mode;
+        charactersLeft = MAX_CHARACTERS;
     }
 
     // An expression that is false if the value is valid, and a Finding otherwise.
@@ -66,7 +95,7 @@ class Printer {
     }
 
     // An expression that is truthy if the value is valid.
-    private test(rule: Rule | null | undefined, v: string): string {
+    protected test(rule: Rule | null | undefined, v: string): string {
         if (!rule || rule.pass === ANY || rule.types === 0) return String(rule?.types !== 0);
         const { logic } = rule;
         return this.enter(
@@ -89,11 +118,18 @@ class Printer {
             return `(${this.bind(effort)}.steps<${PATIENCE}?${known.get(rule)}(${v}):${shared()})`;
         }
         if (this.room-- <= 0 || rule.size > MAX_KEYS || this.depth > MAX_DEPTH) return shared();
+        const { repeating } = this;
+        const isTarget = rule.parent === null && rule.keyword !== '';
+        if (isTarget && !firstPrinted.has(rule)) firstPrinted.set(rule, serial);
+        const repeated = isTarget ? firstPrinted.get(rule) !== serial : repeating;
+        if (repeated && (this.repeats -= breadth(rule)) < 0) return shared();
+        this.repeating = repeated;
         const name = rule.parent === null && descent(rule) !== 0 ? `f${this.names++}` : null;
         if (name !== null) known.set(rule, name);
         this.depth++;
         const printed = print(name === null ? v : 'v');
         this.depth--;
+        this.repeating = repeating;
         if (name === null) return printed ?? shared();
         this.functions.push(`const ${name}=${asFunction(printed ?? this.ask(rule, 'v'))};`);
         return `${name}(${v})`;
@@ -138,7 +174,9 @@ class Printer {
     }
 
     private literals(rule: Rule, v: string): string {
-        const valid = rule.values!.filter(value => quiet(rule, value));
+        spend(rule.values!.length);
+        this.room -= rule.values!.length >> 4;
+        const valid = rule.values!.filter(value => (rule.limits === null && rule.plain & kindOf(value)) || quiet(rule, value));
         if (valid.length > FEW_LITERALS) return `${this.bind(new Set(valid))}.has(${v})`;
         const texts = valid.filter(value => typeof value === 'string').map(text => `${v}===${quote(text)}`);
         const others = valid.filter(value => typeof value !== 'string').map(value => `${v}===${this.bind(value)}`);
@@ -160,7 +198,7 @@ class Printer {
         const { extra, limits } = rule;
         if ((rule.plain & INTEGER) === 0) return this.ask(rule, v);
         const terms = COMPARISONS.map(([keyword, operator]) =>
-            extra![keyword] === undefined ? 'true' : `${v}${operator}${+extra![keyword]}`
+            extra![keyword as Bound] === undefined ? 'true' : `${v}${operator}${+extra![keyword as Bound]!}`
         );
         return all([...terms, limits!.number ? this.use(limits!.number, v) : 'true']);
     }
@@ -180,7 +218,7 @@ class Printer {
 
     private arrayFinding(rule: Rule, v: string): string {
         const note = `e=${this.use(noteItem, this.bind(rule), 'i,x,r', this.mode, 'e')}${this.mode === ALL ? '' : ';if(e!==null)break'}`;
-        const loop = rule.items ? `for(let i=0;i<v.length;i++){const x=v[i],r=${this.finding(rule.items, 'x')};if(r){${note}}}` : '';
+        const loop = rule.items ? `for(let i=0,l=v.length;i<l;i++){const x=v[i],r=${this.finding(rule.items, 'x')};if(r){${note}}}` : '';
         const otherwise = rule.pass & NULL ? 'v!==null' : true;
         return this.call(
             `if(!Array.isArray(v)||!${sized('v.length', rule, 'Items')})return ${otherwise};let e=null;${loop}return e??false`,
@@ -189,7 +227,7 @@ class Printer {
     }
 
     private keysTest(rule: Rule, v: string): string {
-        const names: Rule | undefined = rule.extra?.propertyNames;
+        const names = rule.extra?.propertyNames;
         const loop = names && (names.pass & STRING) === 0 && `for(const k in v)if(!${this.test(names, 'k')})return false;return true`;
         return all([sized(`Object.keys(${v}).length`, rule, 'Properties'), loop ? this.call(loop, v) : 'true']);
     }
@@ -226,14 +264,13 @@ class Printer {
         const parts = split(rule, OBJECT);
         if (parts === null) return this.ask(rule, v);
         const { reuses } = this;
-        const { patternProperties, dependencies, dependentRequired, dependentSchemas, unevaluatedProperties } = rule.extra!;
-        const dependents: [string, string[] | Rule][] = [dependencies, dependentRequired, dependentSchemas].flatMap(list => list ?? []);
+        const { patternProperties, unevaluatedProperties } = rule.extra!;
         const present = (key: string) =>
             key in Object.prototype ? this.use(has, v, this.bind(key)) : `${v}[${quote(String(key))}]!==undefined`;
         const terms = [
             this.test(parts.common, v),
             patternProperties ? this.patternTest(rule, patternProperties, v) : 'true',
-            ...dependents.map(
+            ...dependentsOf(rule).map(
                 ([key, needs]) =>
                     `(!(${present(key)})||${Array.isArray(needs) ? all(needs.map(name => present(name))) : this.test(needs, v)})`
             ),
@@ -244,7 +281,7 @@ class Printer {
         return all([this.reuses > reuses ? this.step() : 'true', ...terms]);
     }
 
-    private patternTest(rule: Rule, patterns: [RegExp, Rule][], v: string): string {
+    private patternTest(rule: Rule, patterns: [Pattern, Rule][], v: string): string {
         const matches = patterns.map(
             ([pattern, child]) => `if(${this.bind(pattern)}.test(k)){r=true;if(!${this.test(child, 'x')})return false}`
         );
@@ -303,11 +340,11 @@ class Printer {
         return this.use(quiet, this.bind(rule), v);
     }
 
-    private use(helper: unknown, ...args: (string | number)[]): string {
+    protected use(helper: unknown, ...args: (string | number)[]): string {
         return `${this.bind(helper)}(${args})`;
     }
 
-    private bind(value: unknown): string {
+    protected bind(value: unknown): string {
         if (!this.bound.has(value)) this.bound.set(value, `b${this.bound.size}`);
         return this.bound.get(value)!;
     }
@@ -319,7 +356,37 @@ class Printer {
     }
 }
 
-const quote = (text: string) => JSON.stringify(text);
+class SurveyPrinter extends Printer {
+    // Settlement's survey() for one rule, with s as the settlement. It returns -1 to have survey() itself run.
+    survey(rule: Rule, defaults: Default[]): string {
+        const fills = defaults.map(entry => {
+            const key = quote(entry.key);
+            const value = this.use(copy, `${this.bind(entry)}.value`);
+            return `if(v[${key}]===undefined){if(${key} in v)return -1;s.record(v,${key});v[${key}]=${value}}`;
+        });
+        const slots = rule.slots();
+        const members = slots.map(slot => {
+            const settled = isInert(slot.rule) && slot.rank > 0 && slot.rule.types & (ARRAY - 1);
+            const test = settled && `(typeof x!=="object"||x===null)&&${this.test(slot.rule, 'x')}`;
+            return `n-=${slot.weight};if(!(${test}))p|=${rankBit(slot.rank)};continue;`;
+        });
+        const loop = `for(const k in v){const x=${this.use(read, 'v,k')};if(x===undefined)return -1;${byKey(slots, members)}p|=1}`;
+        return `(s,v,d)=>{if(v.constructor!==Object)return -1;if(d){${fills.join('')}}let n=${rule.needed},p=0;${loop}s.missing=n;return p}`;
+    }
+}
+
+function spend(characters: number): void {
+    if ((charactersLeft -= characters) < 0) throw new RangeError('too much to print');
+}
+
+const BACKSLASH = '\\';
+const escapeUnit = (unit: string) => `${BACKSLASH}u${unit.codePointAt(0)!.toString(16).padStart(4, '0')}`;
+
+// Nothing but letters, digits and underscores is printed as it is.
+function quote(text: string): string {
+    spend(text.length);
+    return `"${text.replaceAll(/\W/g, unit => escapeUnit(unit))}"`;
+}
 const isObject = (v: string) => `typeof ${v}==="object"&&${v}!==null&&!Array.isArray(${v})`;
 const any = (terms: string[]) => `(${terms.join('||') || false})`;
 const count = (terms: string[]) => `0${terms.map(term => `+(${term}?1:0)`).join('')}`;
@@ -330,8 +397,8 @@ function all(terms: string[]): string {
     return needed.length === 0 ? 'true' : `(${needed.join('&&')})`;
 }
 
-function sized(size: string, { extra }: Rule, unit: string): string {
-    const [min, max] = [extra?.[`min${unit}`], extra?.[`max${unit}`]];
+function sized(size: string, { extra }: Rule, unit: 'Items' | 'Properties'): string {
+    const [min, max] = [extra?.[`min${unit}`], extra?.[`max${unit}`]] as [number, number];
     return all([min > 0 ? `${size}>=${+min}` : 'true', max < Infinity ? `${size}<=${+max}` : 'true']);
 }
 
@@ -348,11 +415,17 @@ function byKey(slots: Slot[], members: string[]): string {
     return `switch(k.length){${[...groups].map(([length, cases]) => `case ${length}:switch(k){${cases}}break;`).join('')}}`;
 }
 
+function breadth({ size, values, logic }: Rule): number {
+    return 1 + size + (values?.length ?? 0) / 8 + (logic?.anyOf?.length ?? 0) + (logic?.oneOf?.length ?? 0) + (logic?.allOf.length ?? 0);
+}
+
 const isOpen = ({ rest }: Rule) => rest === null || (rest !== false && rest.pass === ANY);
 
 // Whether the rule comes down to a list of scalars. A format might not give the same answer every time.
-function isLiteral({ values, logic, extra }: Rule): boolean {
-    return values !== null && logic === null && !extra?.formatTest && !values.some(value => isContainer(value) || Number.isNaN(value));
+function isLiteral({ values, logic, extra, limits, plain }: Rule): boolean {
+    // Trying each value against other keywords takes quadratic time.
+    if (values === null || (values.length > MAX_KEYS && (limits !== null || plain === 0))) return false;
+    return logic === null && !extra?.formatTest && !values.some(value => isContainer(value) || Number.isNaN(value));
 }
 
 // The property that a test of this rule looks at before any other.

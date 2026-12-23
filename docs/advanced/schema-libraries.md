@@ -157,7 +157,7 @@ const edge = new McpServer({ name: 'schema-zoo', version: '1.0.0' }, { jsonSchem
 
 ## Use one validator on every runtime
 
-`SchemaValidator`, from the `validators/schema` subpath, is an opt-in replacement for both defaults. It words its errors as AJV does and runs with or without `eval`.
+`SchemaValidator`, from the `validators/schema` subpath, is an opt-in replacement for both defaults. Its error messages are based on AJV's, and it runs with or without `eval`.
 
 ```ts source="../../examples/guides/advanced/schema-libraries.examples.ts#jsonSchemaValidator_schema"
 import { SchemaValidator } from '@modelcontextprotocol/server/validators/schema';
@@ -165,7 +165,7 @@ import { SchemaValidator } from '@modelcontextprotocol/server/validators/schema'
 const portable = new McpServer({ name: 'schema-zoo', version: '1.0.0' }, { jsonSchemaValidator: new SchemaValidator() });
 ```
 
-The client has the same subpath. Where AJV departs from the JSON Schema specification, verdicts can [differ](https://github.com/modelcontextprotocol/typescript-sdk/tree/main/packages/schema#differences-from-ajv).
+The client has the same subpath. Read [how it differs](https://github.com/modelcontextprotocol/typescript-sdk/tree/main/packages/schema#with-the-mcp-sdk) before you switch: it limits its work on very large inputs, and it rejects some malformed schemas that `@cfworker/json-schema` accepts.
 
 ## Recap
 

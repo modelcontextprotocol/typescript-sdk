@@ -1658,7 +1658,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'validation:schema-provider': {
         source: 'sdk',
         behavior:
-            'Passing new SchemaValidator() to the Client or to fromJsonSchema produces the same outcomes and error messages as the default Ajv provider for tool outputSchema and inputSchema validation.'
+            'Passing new SchemaValidator() to the Client or to fromJsonSchema produces the same accept/reject outcomes as the default Ajv provider for tool outputSchema and inputSchema validation.'
     },
     'validation:pluggable-provider': {
         source: 'sdk',

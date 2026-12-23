@@ -4,7 +4,7 @@ import { assess, bugs, excuseCall, hasFormat } from './allowed';
 import { corpusCases } from './checks/corpus';
 import { generate } from './checks/fuzz';
 import { groups, suiteCases } from './checks/suite';
-import { observe, oracle, SDK, type Case } from './harness';
+import { observe, oracle, ours, SDK, type Case } from './harness';
 import { referee } from './spec';
 
 const calls = (list: Case[]) =>
@@ -36,6 +36,16 @@ test.for(bugs)("$id is a real bug, and excuses the spec's verdict only", ({ id, 
     expect(ajv.valid).not.toBe(spec);
     expect(excuseCall(c, 0, ajv, answer(spec, data))).toBe(id);
     expect(excuseCall(c, 0, ajv, answer(!spec, data))).toBeUndefined();
+});
+
+test('an option that changes data does not excuse a wrong verdict', () => {
+    const schema = { properties: { a: { default: 1 } }, if: { required: ['a'] }, then: { required: ['a'] }, unevaluatedProperties: false };
+    for (const options of [{ useDefaults: true }, { coerceTypes: true }, { removeAdditional: true }]) {
+        const { c, ajv } = calls([{ dialect: 2020, schema, data: [{ other: 1 }], options: { strict: false, ...options } }])[0]!;
+        expect(ajv.valid).toBe(false);
+        expect(excuseCall(c, 0, ajv, answer(true, ajv.data))).toBeUndefined();
+        expect(observe(ours, c).calls[0]).toEqual(ajv);
+    }
 });
 
 test.for([

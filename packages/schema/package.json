@@ -11,7 +11,8 @@
     "sideEffects": false,
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
+        "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git",
+        "directory": "packages/schema"
     },
     "engines": {
         "node": ">=20"
@@ -94,7 +95,12 @@
                 "default": "./dist/mcp.cjs"
             }
         },
-        "./dist/refs/*": "./dist/refs/*"
+        "./dist/compile/codegen": "./dist/codegen.cjs",
+        "./dist/jtd": "./dist/unsupported.cjs",
+        "./dist/runtime/equal": "./dist/equal.cjs",
+        "./dist/standalone": "./dist/unsupported.cjs",
+        "./dist/refs/*": "./dist/refs/*",
+        "./package.json": "./package.json"
     },
     "typesVersions": {
         "*": {
@@ -122,6 +128,8 @@
     "types": "./dist/index.d.mts",
     "files": [
         "dist",
+        "example",
+        "DESIGN.md",
         "NOTICE"
     ],
     "scripts": {

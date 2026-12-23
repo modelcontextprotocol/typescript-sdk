@@ -156,6 +156,9 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
             '$id' in schema && typeof schema.$id === 'string'
                 ? (engine.getSchema(schema.$id) ?? engine.compile(schema))
                 : this._compileWithoutId(schema, engine);
+        if ('$async' in ajvValidator) {
+            throw new Error('Asynchronous schemas are not supported.');
+        }
 
         return (input: unknown): JsonSchemaValidatorResult<T> => {
             const valid = ajvValidator(input);

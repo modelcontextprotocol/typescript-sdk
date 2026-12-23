@@ -19,7 +19,7 @@ function allPlainlyValid(schemas: Loose, draft: Host['draft']): boolean {
     return true;
 }
 
-/** True only if the draft's meta-schema accepts the schema. False means that the meta-schema has to be compiled and asked. */
+// True only if the draft's meta-schema accepts the schema. False means that the meta-schema has to be compiled and asked.
 export function isPlainlyValid(schema: Loose, draft: Host['draft']): boolean {
     if (!isObject(schema)) return typeof schema === 'boolean';
     for (const keyword in schema) if (schema[keyword] !== undefined && !accepts(keyword, schema[keyword], draft)) return false;
@@ -61,7 +61,7 @@ const DATA_ID = 'https://raw.githubusercontent.com/ajv-validator/ajv/master/lib/
 const TAKES_DATA =
     /^(const|enum|format|pattern|required|uniqueItems|multipleOf|(m|exclusiveM)(in|ax)imum|m(in|ax)(Length|Items|Properties))$/;
 
-/** Edits the part of a meta-schema that describes keywords. */
+// Edits the part of a meta-schema that describes keywords.
 export function allowData(described: Record<string, unknown>, custom: Host['keywords']): void {
     for (const name in described) {
         if (TAKES_DATA.test(name) || (custom?.get(name) || undefined)?.$data)

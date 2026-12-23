@@ -117,10 +117,87 @@ describe.each([
         expect(() => compile(doubling('allOf', { properties: { a: { default: 1 } } }), { useDefaults: true })({})).toThrow(RangeError);
     });
 
-    test('running out of stack throws, as in Ajv, and leaves the validator usable', () => {
+    test('running out of stack throws, and leaves the validator usable', () => {
         const validate = compile({ type: 'array', items: { $ref: '#' } });
         expect(() => validate(nest<unknown>(100_000, item => [item], []))).toThrow(RangeError);
         expect([validate([[]]), validate([[1]])]).toEqual([true, false]);
         for (const loop of [{ $ref: '#' }, { not: { $ref: '#' } }]) expect(() => compile(loop)(1)).toThrow(RangeError);
+    });
+});
+
+test.each([
+    { name: 'tuples', level: (next: object) => ({ prefixItems: Array.from({ length: 20 }, () => next) }), wrap: (v: unknown) => [v] },
+    {
+        name: 'dependencies',
+        level: (next: object) => ({ dependentSchemas: { a: next, b: next, c: next, d: next } }),
+        wrap: () => ({ a: 1 })
+    }
+])('references do not multiply the work of speeding up busy $name', ({ level, wrap }) => {
+    const $defs = Object.fromEntries(
+        Array.from({ length: 12 }, (_, i) => [i, level(i < 11 ? { $ref: `#/$defs/${i + 1}` } : { minimum: 0 })])
+    );
+    const validate = new Ajv2020({ strict: false, eval: false }).compile({ ...$defs[0], $defs });
+    let data: unknown = 1;
+    for (let depth = 0; depth < 12; depth++) data = wrap(data);
+    for (let call = 0; call < 3000; call++) expect(validate(data)).toBe(true);
+});
+
+describe.each([false, 'always'] as const)('with eval %s', when => {
+    const compileAll = (schema: AnySchema) => new Ajv2020({ strict: false, allErrors: true, eval: when }).compile(schema);
+    const others = Array.from({ length: 12 }, (_, i) => `s${i}`);
+    function nested(depth: number, inner: unknown, siblings: unknown[] = []) {
+        for (let level = 0; level < depth; level++) inner = [inner, ...siblings];
+        return inner;
+    }
+
+    test('thousands of required names beside a dependency are all reported', () => {
+        const required = Array.from({ length: 2068 }, (_, i) => `p${i}`);
+        const validate = compileAll({ required, dependentRequired: { x: ['y'] } });
+        expect(validate(Object.fromEntries(required.slice(0, 20).map(name => [name, 1])))).toBe(false);
+        expect(validate.errors).toHaveLength(2048);
+    });
+
+    test('uniqueItems does not look inside an item that is unlike the others', () => {
+        const items = [...others, [], nested(100_000, 1)];
+        expect(compileAll({ uniqueItems: true })(items)).toBe(true);
+        expect(compileAll({ items: { type: 'string' }, uniqueItems: true })(items)).toBe(false);
+    });
+
+    test('uniqueItems at every level does not go through the levels below again', () => {
+        let reads = 0;
+        const bottom = Object.defineProperty({}, 'a', { enumerable: true, get: () => ++reads });
+        expect(compileAll({ uniqueItems: true, items: { $ref: '#' } })(nested(200, bottom, [...others, []]))).toBe(true);
+        expect(reads).toBe(0);
+    });
+
+    test('uniqueItems agrees with itself on short and long arrays', () => {
+        const values = () => [
+            0,
+            '0',
+            null,
+            NaN,
+            [],
+            {},
+            [0],
+            [[0]],
+            [{}],
+            { 0: 0 },
+            { a: 1, b: 2 },
+            { a: 2, b: 1 },
+            { a: 1, c: 2 },
+            { a: { b: [1] } },
+            { a: { b: [2] } },
+            { a: undefined },
+            new Date(0),
+            new Date(1),
+            /a/
+        ];
+        const twins = () => [...values(), -0, [-0], { b: 2, a: 1 }, Object.create(null)];
+        const validate = compileAll({ uniqueItems: true });
+        for (const a of twins()) {
+            for (const b of twins()) expect(validate([a, ...others, b])).toBe(validate([a, b]));
+            expect(validate([...values(), a])).toBe(false);
+        }
+        expect(validate(values())).toBe(true);
     });
 });

@@ -251,7 +251,7 @@ export const checks = [
         })
     ),
     script(
-        'unsupported: the code generator and schemaId',
+        'unsupported: the code generator and some options',
         ({ make }, { _ } = require('ajv')) => [
             () =>
                 run(
@@ -268,6 +268,8 @@ export const checks = [
                     1
                 ),
             () => make({ schemaId: 'id', meta: false }),
+            () => make({ next: true }),
+            () => make({ unevaluated: true }),
             () => typeof make({ code: { source: true } }).compile(str).source.validateCode,
             (ajv = make({ code: { source: true } })) => typeof require('ajv/dist/standalone')(ajv, ajv.compile(str)),
             (called = new Set()) => [make({ code: { process: (code: string) => called.add(1) && code } }).validate(str, 1), called.size]

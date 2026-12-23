@@ -22,7 +22,9 @@ function schema(depth: number): unknown {
     const rare = [
         () => ({ patternProperties: Object.fromEntries(upTo(2, () => [pick(['^[ab]', '[b-h]', 'o']), member()])) }),
         () => ({ dependentRequired: { [key()]: [key()] } }),
-        () => ({ dependentSchemas: { [key()]: inner() } })
+        () => ({ dependentRequired: Object.fromEntries(upTo(7, () => [key(), [...new Set(upTo(5, key))]])) }),
+        () => ({ dependentSchemas: { [key()]: inner() } }),
+        () => ({ unevaluatedProperties: below(2) === 0 && member() })
     ];
     const object = () => ({
         ...pick([{ type: 'object' }, { type: 'object' }, { type: ['object', 'null'] }, {}]),
@@ -33,12 +35,16 @@ function schema(depth: number): unknown {
         ...maybe(pick<() => object>(rare)())
     });
     const branches = () => [inner(), ...upTo(2, inner)];
+    const tagged = (tag = key()) => ({
+        if: { properties: { [tag]: pick([{ const: pick(SCALARS) }, { enum: SCALARS.slice(below(8)) }]) }, ...maybe({ required: [tag] }) },
+        ...Object.fromEntries(['then', 'else'].map(name => [name, inner()]))
+    });
     const leaves = [
         () => pick([true, false, {}, { maximum: 1 }, { multipleOf: 0.5 }, { type: 'integer', multipleOf: 2 }, { minLength: 2 }]),
         () => ({ type: pick(TYPES) }),
         () => ({ type: pick(TYPES) }),
         () => ({ type: [...new Set([pick(TYPES), pick(TYPES)])] }),
-        () => ({ ...maybe({ type: pick(TYPES) }), enum: [...new Set([pick(SCALARS), pick<unknown>([...SCALARS, []])])] }),
+        () => ({ ...maybe({ type: pick(TYPES) }), enum: [...new Set([pick(SCALARS), pick<unknown>([...SCALARS, [], [1], {}])])] }),
         () => ({ const: pick(SCALARS), ...maybe({ minLength: 1 }) }),
         () => ({
             type: pick(TYPES),
@@ -52,6 +58,17 @@ function schema(depth: number): unknown {
         () => ({ ...pick([{ type: 'array' }, { type: ['array', 'object'] }, {}]), items: member(), ...maybe({ minItems: 1 }) }),
         () => ({ ...object(), items: member() }),
         () => ({ ...pick([{ prefixItems: branches() }, { uniqueItems: true }]), ...maybe({ items: member() }) }),
+        () => ({
+            prefixItems: [...branches(), ...branches()],
+            ...maybe({ items: member() }),
+            ...maybe({ contains: inner() }),
+            ...maybe({ minItems: 2 })
+        }),
+        () => ({ ...pick([tagged(), { allOf: [tagged(), tagged()] }]), ...maybe(object()) }),
+        () => ({ [pick(['anyOf', 'oneOf', 'allOf'])]: [object(), inner()], unevaluatedProperties: false }),
+        () => Object.assign({}, ...upTo(4, inner)),
+        () => ({ ...(inner() as object), [pick(['unevaluatedProperties', 'unevaluatedItems'])]: below(2) === 0 && inner() }),
+        () => ({ ...(inner() as object), ...pick([{ $ref: '#/$defs/shared' }, { contains: inner() }]) }),
         () => ({ anyOf: [object(), inner()] }),
         () => ({ [pick(['anyOf', 'oneOf', 'allOf'])]: branches(), ...maybe(object()) }),
         () => ({ ...pick([{ not: inner() }, Object.fromEntries(['if', 'then', 'else'].map(name => [name, inner()]))]), ...maybe(object()) })
@@ -63,7 +80,7 @@ function schema(depth: number): unknown {
 function value(depth: number): unknown {
     const choice = below(depth > 0 ? 6 : 1);
     if (choice === 0) return pick<unknown>(below(6) === 0 ? [undefined, Number.NaN, Infinity, value] : SCALARS);
-    if (choice === 1) return upTo(3, () => value(depth - 1));
+    if (choice === 1) return upTo(pick([3, 3, 7]), () => value(depth - 1));
     const object = below(4) > 0 ? {} : Object.create(pick([null, {}, class {}.prototype]));
     for (const name of upTo(pick([2, 4, 8]), key)) {
         const odd = below(10) === 0;
@@ -82,7 +99,10 @@ it.each([true, false])(
     'every tier gives the same results (allErrors: %s)',
     allErrors => {
         for (let round = 0; round < 1000; round++) {
-            const source = schema(1 + below(3)) as object;
+            const source = {
+                ...(schema(1 + below(3)) as object),
+                $defs: { shared: pick([schema(0), { properties: { a: schema(0) } }, { maxItems: 1 }]) }
+            };
             const strictNumbers = below(2) === 0;
             const compile = (tier: string) => {
                 stamping.reuse = tier === 'stamped';
@@ -119,4 +139,24 @@ it.each(['hot', 'eager', false] as const)('results stay the same while more sche
         for (let call = 0; call < 300; call++) results();
         expect(results()).toEqual(first);
     }
+});
+
+it.each([0, 1, 2, 3, 4, 5])('a stamped tuple of %i items checks every position', size => {
+    stamping.reuse = true;
+    const prefixItems = Array.from({ length: size }, (_, i) => ({ const: i }));
+    const ajv = new Ajv2020({ strict: false, validateSchema: false, eval: false });
+    const validate = ajv.compile({ prefixItems, items: { type: 'string' } });
+    const items = Array.from({ length: 7 }, (_, i) => (i < size ? i : 'rest'));
+    for (let i = 0; i < items.length; i++) {
+        expect(validate(items.slice(0, i))).toBe(true);
+        expect(validate([...items.slice(0, i), null])).toBe(false);
+    }
+});
+
+it.each(['hot', 'always', false] as const)('a busy tuple keeps the keywords that are combined with it (eval: %s)', when => {
+    const source = { type: 'array', prefixItems: [{ type: 'string' }], allOf: [{ maxItems: 1 }], unevaluatedProperties: false };
+    stamping.reuse = when === false;
+    const validate = new Ajv2020({ strict: false, eval: when }).compile(source);
+    for (let call = 0; call < 1100; call++) validate(['a']);
+    expect([validate(['a']), validate(['a', 1, 2])]).toEqual([true, false]);
 });

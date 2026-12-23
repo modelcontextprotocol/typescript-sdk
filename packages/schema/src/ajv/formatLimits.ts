@@ -1,4 +1,5 @@
 // formatMinimum and its three siblings, from ajv-formats.
+import { charge } from '../engine/meter';
 import type { Host, Loose } from '../engine/types';
 import type { DataValidateFunction, KeywordDefinition, SchemaValidateFunction } from './types';
 
@@ -11,7 +12,7 @@ export const FORMAT_LIMITS: Record<string, string | undefined> = {
 
 type Owner = Pick<Host, 'opts' | 'formats'>;
 
-/** Without an owner, the keyword uses the instance that it is called on. */
+// Without an owner, the keyword uses the instance that it is called on.
 export function formatLimit(owner: Owner | undefined, keyword: string): KeywordDefinition {
     const comparison = FORMAT_LIMITS[keyword]!;
     function compile(this: Owner, limit: unknown, { format }: Loose) {
@@ -20,6 +21,8 @@ export function formatLimit(owner: Owner | undefined, keyword: string): KeywordD
         if (definition && definition !== true && !definition.compare)
             throw new Error(`"${keyword}": format "${format}" does not define "compare" function`);
         const check: DataValidateFunction = data => {
+            // The limit is parsed anew for each comparison.
+            if (typeof limit === 'string') charge(32 + ((limit.length + data.length) >> 1));
             const order = typeof limit === 'string' ? definition?.compare?.(data, limit) : null;
             if (
                 order === undefined ||

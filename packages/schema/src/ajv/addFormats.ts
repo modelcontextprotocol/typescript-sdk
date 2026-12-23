@@ -1,8 +1,8 @@
+import type { Loose } from '../engine/types';
 import type { FormatMode, FormatName } from '../formats';
 import { fastFormats, formatNames, fullFormats } from '../formats';
-import type { AjvCore } from './core';
-import { FORMAT_LIMITS } from './formatLimits';
-import type { Format, KeywordDefinition } from './types';
+import { FORMAT_LIMITS, formatLimit } from './formatLimits';
+import type { Format } from './types';
 
 export interface FormatOptions {
     mode?: FormatMode;
@@ -15,7 +15,7 @@ export type FormatsPlugin = typeof addFormats;
 const formatFor = (name: FormatName, mode?: FormatMode) => (mode === 'fast' ? fastFormats : fullFormats)[name] as Format;
 
 /** The equivalent of the ajv-formats plugin. With no options, it adds every format, `formatMinimum` and its siblings. */
-export function addFormats<T extends AjvCore>(ajv: T, options?: FormatsPluginOptions): T {
+export function addFormats<T extends Record<'formats' | 'addFormat' | 'addKeyword', Loose>>(ajv: T, options?: FormatsPluginOptions): T {
     const {
         mode,
         formats = formatNames,
@@ -23,12 +23,16 @@ export function addFormats<T extends AjvCore>(ajv: T, options?: FormatsPluginOpt
     }: FormatOptions = Array.isArray(options) ? { formats: options } : (options ?? { keywords: true });
     if (formats === formatNames) Object.assign(ajv.formats, mode === 'fast' ? fastFormats : fullFormats);
     else for (const name of formats) ajv.addFormat(name, formatFor(name, mode));
-    // Added the way ajv-formats adds them, which addKeyword recognises.
-    if (keywords) ajv.addKeyword({ keyword: Object.keys(FORMAT_LIMITS), code: undefined } as KeywordDefinition);
+    // Only Ajv itself has RULES. This package's addKeyword recognises the names, as it does when ajv-formats adds them.
+    if (keywords && 'RULES' in ajv) for (const name in FORMAT_LIMITS) ajv.addKeyword(formatLimit(ajv as Loose, name));
+    else if (keywords) ajv.addKeyword({ keyword: Object.keys(FORMAT_LIMITS), code: undefined });
     return ajv;
 }
 
 addFormats.default = addFormats;
+
+// Fastify looks for this name, so as not to add the formats a second time.
+Object.defineProperty(addFormats, 'name', { value: 'formatsPlugin' });
 
 addFormats.get = (name: FormatName, mode?: FormatMode): Format => {
     const format = formatFor(name, mode);

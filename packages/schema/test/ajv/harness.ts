@@ -25,22 +25,22 @@ export interface Case {
     schema: any;
     data: unknown[];
     external?: Record<string, any>;
-    /** The official suite's verdict for each item of data. */
+    // The official suite's verdict for each item of data.
     expected?: boolean[];
-    /** Options for addFormats, or "plugin" to use the real ajv-formats on both sides. */
+    // Options for addFormats, or "plugin" to use the real ajv-formats on both sides.
     formats?: FormatsPluginOptions | 'plugin';
     setup?: (ajv: Ajv) => unknown;
-    /** Observe a second time after this many calls, in case hot validators take another path. */
+    // Observe a second time after this many calls, in case hot validators take another path.
     warm?: number;
-    /** Random schemas have dead parts and several faults at once, so some differences are only allowed for them. */
+    // Random schemas have dead parts and several faults at once, so some differences are only allowed for them.
     generated?: boolean;
 }
 export type Seen = Record<string, any>;
-/** The label is the allowed difference's id, or the first field that differed. */
+// The label is the allowed difference's id, or the first field that differed.
 export type Outcome = { status: 'same' | 'allowed' | 'failed'; label?: string; detail?: () => string };
 export type Check = { name: string; run(lib: Lib, stopAtFailure?: boolean): Promise<Outcome[]> };
 
-/** Copies a value as it is now. Function identity and instance internals are not part of the contract. */
+// Copies a value as it is now. Function identity and instance internals are not part of the contract.
 export function snapshot(v: any): any {
     if (typeof v === 'function') return '[function]';
     if (typeof v !== 'object' || v === null || v instanceof RegExp || v instanceof Date) return v;
@@ -188,7 +188,7 @@ export const cases = (name: string, list: Case[]): Check => ({
     }
 });
 
-/** A script returns steps. They run in order, and each one's result or exception, and its log output, is compared. */
+// A script returns steps. They run in order, and each one's result or exception, and its log output, is compared.
 export type Script = (t: { ajv: any; make(options?: any): any; Class: any; lib: any; dialect: Dialect }) => (() => unknown)[];
 
 export const script = (name: string, steps: Script, dialects: Dialect[] = [7, 2019, 2020]): Check => ({
@@ -231,7 +231,7 @@ export const script = (name: string, steps: Script, dialects: Dialect[] = [7, 20
     }
 });
 
-/** Registers one test for each check. SHOW=20 prints more of the differences, and TALLY=1 counts the outcomes. */
+// Registers one test for each check. SHOW=20 prints more of the differences, and TALLY=1 counts the outcomes.
 export function conform(checks: Check[]) {
     for (const check of checks)
         test(check.name, { timeout: 120_000 }, async () => {
@@ -248,5 +248,6 @@ export function conform(checks: Check[]) {
             if (failed.length)
                 throw new Error(`${failed.length} of ${outcomes.length} comparisons differ from Ajv\n\n${details.join('\n\n')}`);
             expect(outcomes.length).toBeGreaterThan(0);
+            expect(tally['allowed unrefereed'] ?? 0).toBeLessThanOrEqual(Math.ceil(outcomes.length / 100));
         });
 }

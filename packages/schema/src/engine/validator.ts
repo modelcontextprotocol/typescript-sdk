@@ -1,14 +1,16 @@
 // The function that compile() returns, and the choice of when it gets code of its own.
-import { emit, sizeOf } from './emit';
+import { emit, evaluation, sizeOf } from './emit';
 import { under } from './errors';
+import { grow } from './growth';
 import { ALL, FIRST } from './kinds';
+import { isLight } from './load';
 import type { Rule } from './rule';
 import { LARGE } from './rule';
 import type { Check } from './scan';
 import { check, traffic } from './scan';
 import { stamp, stamping } from './stamp';
 import type { DataValidationCxt, EngineOptions, Validator } from './types';
-import { effort } from './walk';
+import { resetEffort } from './walk';
 
 // A schema's crowd is how many laps of calls all schemas complete while it completes one.
 const LAP = 500;
@@ -23,23 +25,38 @@ const FAILURE_WEIGHT = 16;
 
 // Code made in advance slows startup and may never be used, so an isolate only makes this much of it.
 let inAdvance = 250;
+
+// The code for any schema costs about as much as this many rules.
 const SMALL = 8;
 
+// What the code for one rule counts as on the meter.
+const CODE_UNITS = 40;
+
 const DEFAULT_EVAL = 'WebSocketPair' in globalThis ? 'eager' : 'hot';
-let evalRefused = false;
+
+export function evaluate<Code>(print: () => Code): Code | null {
+    try {
+        return evaluation.refused ? null : print();
+    } catch (error) {
+        if (error instanceof SyntaxError) throw error;
+        return null;
+    }
+}
 
 // The code that one schema has been given so far.
 class Tiers {
     generated: Check | null = null;
+    size = 0;
     private stamped: Check | null = null;
     private busy = false;
-    private size = 0;
     private lap = -MAX_CROWD;
     private readonly rule: Rule;
     private readonly mode: number;
     private mayGenerate: boolean;
+    private light: boolean | undefined;
 
-    constructor(rule: Rule, mode: number, when: EngineOptions['eval']) {
+    constructor(rule: Rule, mode: number, when: EngineOptions['eval'], metered: boolean) {
+        this.light = metered ? undefined : true;
         this.rule = rule;
         this.mode = mode;
         this.mayGenerate = when !== false;
@@ -52,42 +69,41 @@ class Tiers {
     next(failureRate: number): Check | null {
         const crowd = ++laps - this.lap;
         this.lap = laps;
-        const spread = crowd < MAX_CROWD ? crowd * (this.size ||= sizeOf(this.rule)) * (1 + FAILURE_WEIGHT * failureRate) : Infinity;
+        const spread =
+            crowd < MAX_CROWD ? crowd * (this.size ||= SMALL + sizeOf(this.rule)) * (1 + FAILURE_WEIGHT * failureRate) : Infinity;
         // Code that is already warm is worth keeping for longer.
         this.busy = spread < (this.busy ? 4 : 1) * MAX_SPREAD;
         if (this.busy) this.generate();
         if (this.busy && this.generated !== null) return this.generated;
-        return (this.stamped ??= spread < 2 * MAX_SPREAD ? stamp(this.rule, this.mode) : null);
+        return (this.stamped ??= spread < 2 * MAX_SPREAD && this.allowed() ? stamp(this.rule, this.mode) : null);
+    }
+
+    private allowed(): boolean {
+        return (this.light ??= isLight(this.rule));
     }
 
     private generate(): void {
-        if (!this.mayGenerate || evalRefused) return;
+        if (this.mayGenerate && this.allowed()) this.generated = evaluate(() => emit(this.rule, this.mode));
         this.mayGenerate = false;
-        try {
-            this.generated = emit(this.rule, this.mode);
-        } catch (error) {
-            if (error instanceof SyntaxError) throw error;
-            // Running out of stack says nothing about eval.
-            evalRefused = !(error instanceof RangeError);
-        }
     }
 }
 
 export function validator(rule: Rule, opts: EngineOptions): (data: unknown, context?: DataValidationCxt) => boolean {
     const when = opts.eval ?? DEFAULT_EVAL;
     const mode = opts.allErrors ? ALL : FIRST;
-    let tiers = when === 'always' || (when === 'eager' && inAdvance > SMALL && !evalRefused) ? new Tiers(rule, mode, when) : null;
-    let own = when === 'always' ? tiers!.generated : stamping.reuse ? stamp(rule, mode) : null;
+    const metered = opts.metered === true;
+    let tiers =
+        when === 'always' || (when === 'eager' && inAdvance > SMALL && !evaluation.refused) ? new Tiers(rule, mode, when, metered) : null;
+    let own = when === 'always' ? tiers!.generated : stamping.reuse && (!metered || isLight(rule)) ? stamp(rule, mode) : null;
     let fuel = own === null ? LAP : LARGE;
     let failures = 0;
     return function validate(data, context) {
         const self = validate as Validator;
-        if (effort.steps !== 0) {
-            effort.steps = effort.errors = effort.moves = 0;
-            effort.verdicts = null;
-        }
+        resetEffort();
         if (--fuel < 0) {
-            own = (tiers ??= new Tiers(rule, mode, when)).next(failures / LAP);
+            const next = (tiers ??= new Tiers(rule, mode, when, metered)).next(failures / LAP);
+            if (next !== null && next !== own) grow(CODE_UNITS * tiers.size, () => (own = tiers = null));
+            own = next;
             fuel = LAP;
             failures = 0;
         }

@@ -21,8 +21,13 @@ export type Schema = SchemaObject | boolean;
 export type AnySchema = Schema | AsyncSchema;
 
 /** A schema for values of type `T`. Types, property names and item types are checked, but not the members of a union. */
-export type JSONSchemaType<T> = SchemaObject &
-    (Shape<NonNullable<T>> | { type: 'null' | readonly JSONType[] } | { $ref: string } | { anyOf: unknown } | { oneOf: unknown });
+export type JSONSchemaType<T> = SchemaObject & { readonly '~type'?: T } & (
+        | Shape<NonNullable<T>>
+        | { type: 'null' | readonly JSONType[] }
+        | { $ref: string }
+        | { anyOf: unknown }
+        | { oneOf: unknown }
+    );
 type Shape<T> = T extends string
     ? { type: 'string' }
     : T extends number
@@ -66,12 +71,30 @@ export interface FormatDefinition<T extends string | number> {
     async?: false;
     compare?: (a: T, b: T) => number | undefined;
 }
-export type Format = true | string | RegExp | ((data: string) => boolean) | FormatDefinition<string> | FormatDefinition<number>;
+/** Accepted by `addFormat`, but a schema that uses such a format does not compile. */
+export interface AsyncFormatDefinition<T extends string | number> extends Pick<FormatDefinition<T>, 'type' | 'compare'> {
+    validate: (data: T) => Promise<boolean>;
+    async: true;
+}
+export type Format =
+    | true
+    | string
+    | RegExp
+    | ((data: string) => boolean)
+    | FormatDefinition<string>
+    | FormatDefinition<number>
+    | AsyncFormatDefinition<string>
+    | AsyncFormatDefinition<number>;
 
 /** The part of Ajv's compilation context that does not belong to its code generator. */
 export interface SchemaCxt {
     readonly self: AjvCore;
     readonly opts: InstanceOptions;
+    readonly schema: AnySchemaObject;
+    readonly baseId: string;
+    readonly errSchemaPath: string;
+    /** Set under keywords such as `anyOf`, up to the nearest `$ref`. */
+    readonly compositeRule?: boolean;
 }
 export type SchemaObjCxt = SchemaCxt;
 
@@ -137,7 +160,7 @@ export type CodeOptions = NonNullable<EngineOptions['code']> & {
 };
 
 /** See https://ajv.js.org/options.html. */
-export interface Options extends EngineOptions {
+export interface Options extends Omit<EngineOptions, 'metered'> {
     strict?: boolean | 'log';
     strictSchema?: boolean | 'log';
     strictTypes?: boolean | 'log';
@@ -155,12 +178,16 @@ export interface Options extends EngineOptions {
     validateSchema?: boolean | 'log';
     addUsedSchema?: boolean;
     code?: CodeOptions;
+    /** Throws in the draft-07 class. Use `Ajv2019` or `Ajv2020`. */
+    next?: boolean;
+    /** Throws in the draft-07 class. Use `Ajv2019` or `Ajv2020`. */
+    unevaluated?: boolean;
+    /** Has no effect. */
+    dynamicRef?: boolean;
     /** Has no effect. */
     loopRequired?: number;
     /** Has no effect. */
     loopEnum?: number;
-    /** Has no effect. */
-    uriResolver?: unknown;
 }
 export type InstanceOptions = Options & Required<Pick<Options, 'code'>>;
 

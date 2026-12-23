@@ -23,6 +23,7 @@ export default defineConfig({
     target: 'esnext',
     platform: 'node',
     shims: true,
+    copy: ['../schema/NOTICE'],
     // dd-trace looks for the Client class in dist/public-*.
     outputOptions: (_options, format) => ({
         chunkFileNames: ({ name }) => `${name === 'client' ? 'public' : '[name]'}-[hash].${format === 'cjs' ? 'cjs' : 'mjs'}`

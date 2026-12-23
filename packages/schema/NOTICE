@@ -1,5 +1,5 @@
-This package includes JSON Schema meta-schemas (https://json-schema.org), modified as
-described under "Differences from Ajv" in README.md, under the following licence.
+@modelcontextprotocol/schema includes modified copies of the JSON Schema
+meta-schemas (https://json-schema.org), under the following licence.
 
 Copyright (c) 2022 JSON Schema Specification Authors
 

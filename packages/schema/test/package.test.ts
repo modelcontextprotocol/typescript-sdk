@@ -1,6 +1,6 @@
 // Builds the package, then checks that programs written for Ajv behave the same with only the package name changed.
 import { execFile } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +96,20 @@ test.each([
     expect(output.trim()).toBe("data must have required property 'a'");
 });
 
+test('installed as ajv, it has the files that ajv-formats and Fastify load', async () => {
+    const modules = path.join(project, 'override/node_modules');
+    for (const [from, to] of Object.entries({ [NAME]: 'ajv', 'ajv-formats': 'ajv-formats' })) {
+        cpSync(realpathSync(path.join(project, 'node_modules', from)), path.join(modules, to), { recursive: true });
+    }
+    const source = `const A = require('ajv'), f = require('ajv-formats'); ${FORMATS}
+        for (const b of [1, 2]) console.log(require('ajv/dist/runtime/equal').default({ a: [1] }, { a: [b] }));
+        for (const name of ['jtd', 'standalone']) {
+            const loaded = require('ajv/dist/' + name).default;
+            require('node:assert').throws(() => new loaded(), /not supported/);
+        }`;
+    expect(await node(['-e', source], path.dirname(modules))).toBe('false\ntrue\nfalse\n');
+});
+
 test("Ajv's types carry over", async () => {
     const source = swap(`
         import type { AnySchema, AnySchemaObject, AsyncValidateFunction, DefinedError, ErrorObject, Format, FuncKeywordDefinition,
@@ -112,6 +126,16 @@ test("Ajv's types carry over", async () => {
         const typed: ValidateFunction<string> = ajv.compile<string>({});
         declare const data: unknown;
         if (validate(data)) data.n.toFixed();
+        // @ts-expect-error n is a number
+        if (validate(data)) data.n.trim();
+        const list: JSONSchemaType<number[]> = { type: 'array', items: { type: 'number' } };
+        const text: JSONSchemaType<string> = { type: 'string' };
+        if (ajv.compile(list)(data)) data[0]?.toFixed();
+        if (ajv.validate(text, data)) data.trim();
+        declare const known: { n: number };
+        if (!ajv.validate({ type: 'object' }, known)) known.n.toFixed();
+        // @ts-expect-error a plain schema says nothing about the type
+        if (ajv.validate({ type: 'object', properties: { n: { type: 'number' } } }, data)) data.n;
         if (ajv.validate<string>({}, data)) data.trim();
         const errors: ErrorObject[] | null | undefined = validate.errors;
         for (const error of errors as DefinedError[]) if (error.keyword === 'required') error.params.missingProperty.trim();
@@ -124,12 +148,12 @@ test("Ajv's types carry over", async () => {
 test.each([
     {
         name: 'everything',
-        limit: 43_000,
+        limit: 55_500,
         source: `import A from 'ajv/dist/2020.js'; import f from 'ajv-formats'; export * from 'ajv'; ${FORMATS}`
     },
     {
         name: 'the MCP entry',
-        limit: 36_500,
+        limit: 48_000,
         source: `import { SchemaValidator } from '${NAME}/mcp'; console.log(new SchemaValidator().getValidator({ format: 'date' })('x').valid);`
     }
 ])('a minified bundle of $name works and gzips to under $limit bytes', async ({ source, limit }) => {

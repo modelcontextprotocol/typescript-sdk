@@ -26,6 +26,7 @@ export default defineConfig({
     target: 'esnext',
     platform: 'node',
     shims: true,
+    copy: ['../schema/NOTICE'],
     dts: {
         resolver: 'tsc',
         resolve: ['ajv', 'ajv-formats', 'json-schema-typed'],

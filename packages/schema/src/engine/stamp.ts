@@ -1,9 +1,10 @@
 // Gives a busy rule loops of its own without eval: V8 optimises each shipped copy of a loop apart, with its arguments as constants.
-import { byIndex, byKey5, byKey12, byKey24, byName2 } from './blanks.js';
+import { byIndex, byKey5, byKey12, byKey24, byName2, readers, wrappers } from './blanks.js';
 import { FAILED } from './errors';
+import { fuse } from './fuse';
 import { ALL, ANY, ARRAY, BOOLEAN, FRACTION, INTEGER, isObject, kindOf, NUMBER, OBJECT, OTHER, QUIET, STRING } from './kinds';
 import type { Rule } from './rule';
-import { ALWAYS, COLD, LARGE, OVERFLOW, UNEVALUATED } from './rule';
+import { ALWAYS, COLD, CONST, ENUM, LARGE, OVERFLOW, UNEVALUATED } from './rule';
 import type { Check } from './scan';
 import {
     again,
@@ -19,6 +20,8 @@ import {
     readsByName,
     within
 } from './scan';
+import { dependentsOf, split } from './split';
+import { has, includes } from './values';
 
 // A copy loses its constants once it is used twice, so it is never handed out again. Tests set `reuse` so as not to run out.
 export const stamping = { reuse: false };
@@ -40,7 +43,8 @@ const OBJECT_BLANKS = [
 export function stamp(rule: Rule, mode: number): Check | null {
     // Recursion through a union could multiply the work, which only the shared loops guard against.
     const outer = open.get(rule);
-    if (outer || open.size === MAX_DEPTH) return outer && mode !== QUIET ? v => outer.check(v) : null;
+    if (open.size === 0) room = MAX_RULES;
+    if (outer || open.size === MAX_DEPTH || room-- <= 0) return outer && mode !== QUIET ? v => outer.check(v) : null;
     const own = { check: nothing };
     open.set(rule, own);
     try {
@@ -52,23 +56,106 @@ export function stamp(rule: Rule, mode: number): Check | null {
 }
 
 function stampRule(rule: Rule, mode: number): Check | null {
-    const { logic } = rule;
+    const { logic, values, flags, types } = rule;
+    if (values !== null && (flags === ENUM || flags === CONST) && rule.extra === null)
+        return v => (types & ~OTHER & kindOf(v)) === 0 || !includes(values, v);
+    const rare = stampSplit(rule, OBJECT) ?? stampSplit(rule, ARRAY);
+    if (rare !== null) return rare;
     if (logic === null)
         return rule.plain & ~rule.pass & OBJECT ? stampObject(rule, mode) : rule.plain & ARRAY ? stampArray(rule, mode) : null;
-    if (logic.not || logic.oneOf || rule.flags & UNEVALUATED || !(logic.fusion || stamping.reuse)) return null;
+    if (logic.not || logic.oneOf || flags & UNEVALUATED) return null;
     // Long combinations are quicker fused.
     const parts = [logic.body, ...logic.refs, ...logic.allOf].filter(part => part.pass !== ANY);
     const branches = logic.anyOf?.filter(branch => branch.pass !== branch.types);
     if (parts.length > 4 || branches?.length === 0 || (branches && branches.length > 2)) return null;
+    // Fusion shows that a rule is used, but the operands of a fused rule have none of their own.
+    const used = logic.fusion || stamping.reuse;
+    const holds = logic.condition && (used || mode === QUIET) ? tagTest(logic.condition) : null;
+    if (!used && !holds) return null;
     const checks = parts.map(part => member(part, QUIET));
     const { condition } = logic;
     if (branches) checks.push(either(rule.pass & ~OTHER, ...branches.map(branch => member(branch, QUIET))));
     if (condition) {
         const [whenTrue, whenFalse] = [member(logic.whenTrue ?? ALWAYS, QUIET), member(logic.whenFalse ?? ALWAYS, QUIET)];
-        checks.push(v => (check(condition, v, QUIET) === null ? whenTrue(v) : whenFalse(v)));
+        const test = holds ?? (v => check(condition, v, QUIET) === null);
+        checks.push(v => (test(v) ? whenTrue(v) : whenFalse(v)));
     }
+    const blank = condition && poolOf(wrappers).pop();
+    return blank ? blank(every(checks)) : every(checks);
+}
+
+function every(checks: Check[]): Check {
     const [a = nothing, b = anything, c = anything, d = anything, e = anything, f = anything] = checks;
     return v => Boolean(a(v) || b(v) || c(v) || d(v) || e(v) || f(v));
+}
+
+function reader(key: string): ((object: unknown) => unknown) | undefined {
+    return key in Object.prototype ? undefined : poolOf(readers).pop()?.(key);
+}
+
+// Decides a condition that is only about the value of one property. Unlike a check, it has to be exact.
+function tagTest(condition: Rule): ((v: unknown) => boolean) | null {
+    const { first: slot, size, rest, logic, plain } = condition;
+    if (size !== 1 || rest !== null || logic !== null || (plain & OBJECT) === 0 || limitsKeys(condition)) return null;
+    const { key, weight, rule } = slot!;
+    const { values } = rule;
+    const kinds = rule.plain & (STRING | BOOLEAN | INTEGER);
+    const get = values !== null && rule.limits === null && reader(key);
+    if (!get) return null;
+    return v => {
+        const tag = isObject(v) ? get(v) : undefined;
+        if ((kinds & (typeof tag === 'string' ? STRING : kindOf(tag))) !== 0) {
+            if (listed(values, tag)) return true;
+            if (weight > 0 || lists(v as object, key)) return false;
+        }
+        return check(condition, v, QUIET) === null;
+    };
+}
+
+function stampSplit(rule: Rule, kinds: number): Check | null {
+    const parts = rule.extra?.steps || stamping.reuse ? split(rule, kinds) : null;
+    // Taking a blank first bounds the work, however often references repeat a rule.
+    const blank = parts && poolOf(wrappers).pop();
+    if (!blank) return null;
+    const { common } = parts;
+    if (common.logic !== null) common.logic.fusion = fuse([common]);
+    const checks = [kinds === ARRAY && rule.extra!.prefixItems ? stampTuple(rule) : member(common, QUIET)];
+    const dependents = kinds === OBJECT ? dependentsOf(rule) : [];
+    const few = dependents.length <= 4;
+    const test = few ? parts.others : parts.rare;
+    if (few) checks.push(...dependents.map(([key, needs]) => stampDependent(key, needs)));
+    if (test) checks.push(v => !test(v));
+    const [fits, doubt] = [kinds === ARRAY ? Array.isArray : isObject, every(checks)];
+    return blank(v => !fits(v) || doubt(v));
+}
+
+function lacks(key: string): Check {
+    const get = reader(key);
+    return get ? v => get(v) === undefined : v => !has(v, key);
+}
+
+function stampDependent(key: string, needs: string[] | Rule): Check {
+    const absent = lacks(key);
+    if (!Array.isArray(needs)) {
+        const unmet = member(needs, QUIET);
+        return v => !absent(v) && unmet(v);
+    }
+    if (needs.length > 3) return v => !absent(v) && !needs.every(name => has(v, name));
+    const [a = anything, b = anything, c = anything] = needs.map(name => lacks(name));
+    return v => !absent(v) && (a(v) || b(v) || c(v));
+}
+
+function stampTuple({ extra, items, limits }: Rule): Check {
+    const rest = member(extra!.additionalItems ?? items ?? ALWAYS, QUIET);
+    const checks = extra!.prefixItems!.map(item => member(item, QUIET));
+    const [a = rest, b = rest, c = rest] = checks;
+    const { minSize = 0, maxSize = LARGE } = limits ?? {};
+    return v => {
+        if (v.length < minSize || v.length > maxSize) return true;
+        if ((v.length > 0 && a(v[0])) || (v.length > 1 && b(v[1])) || (v.length > 2 && c(v[2]))) return true;
+        for (let i = 3; i < v.length; i++) if (i < checks.length ? checks[i]!(v[i]) : rest(v[i])) return true;
+        return false;
+    };
 }
 
 function either(pass: number, first = nothing, second = nothing): Check {
@@ -78,6 +165,9 @@ function either(pass: number, first = nothing, second = nothing): Check {
 // The rules being stamped, each with a place for its check.
 const open = new Map<Rule, { check: Check }>();
 const MAX_DEPTH = 8;
+// References can repeat a rule exponentially often, so each schema has only so many stamped.
+const MAX_RULES = 256;
+let room = 0;
 
 function stampObject(rule: Rule, mode: number): Check | null {
     if (rule.size > 24 || rule.needed >= OVERFLOW || limitsKeys(rule) || (rule.size === 0 && !(rule.rest && rule.rest.pass !== ANY)))

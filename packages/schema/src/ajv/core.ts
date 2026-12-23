@@ -1,5 +1,5 @@
 // Ajv's instance API: options, the schema registry, formats and keywords. Validation itself is in ../engine.
-import { compile, compileRef, equal, MissingRefError, normalizeId, SchemaDocument } from '../engine/index';
+import { compile, compileRef, equal, isMetaUri, MissingRefError, normalizeId, SchemaDocument, Settlement } from '../engine/index';
 import type { Host, Keyword, Loose, Validator } from '../engine/types';
 import { unsupported, ValidationError } from './errors';
 import { FORMAT_LIMITS, formatLimit } from './formatLimits';
@@ -29,8 +29,12 @@ import type {
 } from './types';
 
 interface Entry extends SchemaEnv {
-    /** Only kept while the schema is compiling, or if others can refer to it. */
+    // Only kept while the schema is compiling, or if others can refer to it.
     document: SchemaDocument | undefined;
+    // Set once a reference has led to it.
+    referenced?: true;
+    // Set for a part of another schema, which is listed in `refs` but is not a schema with that name.
+    part?: true;
 }
 type Registry = Record<string, Entry | undefined>;
 type Added = Keyword & { definition: AddedKeywordDefinition };
@@ -53,11 +57,12 @@ const META_OPTIONS: Options = {
 };
 const SILENT: Logger = { log() {}, warn() {}, error() {} };
 
-function withDefaults(options: Options): InstanceOptions {
-    const { strict, code, jtd, schemaId } = options as Loose;
+function withDefaults(options: Options, draft: number): InstanceOptions {
+    const { strict, code, jtd, schemaId, next, unevaluated } = options as Loose;
     if (code?.source || code?.process) throw unsupported('Reading generated code with the code.source or code.process option');
     if (jtd) throw unsupported('JSON Type Definition');
-    if (schemaId === 'id') throw unsupported('The schemaId option');
+    if (schemaId && schemaId !== '$id') throw unsupported('The schemaId option');
+    if (draft === 7 && (next || unevaluated)) throw unsupported('The next or unevaluated option, in place of Ajv2019 or Ajv2020,');
     return {
         ...options,
         strictSchema: options.strictSchema ?? strict ?? true,
@@ -76,8 +81,10 @@ function withDefaults(options: Options): InstanceOptions {
     };
 }
 
-function promised(validate: Validator): AnyValidateFunction {
+function promised(validate: Validator, { coerceTypes }: Options): AnyValidateFunction {
     async function run(this: unknown, ...args: Parameters<Validator>) {
+        // Gives a coerced root somewhere to go.
+        if (coerceTypes) args[1] ??= { parentData: args, parentDataProperty: 0 } as Loose;
         if (validate.apply(this, args)) return args[0];
         throw new ValidationError(validate.errors!);
     }
@@ -96,17 +103,21 @@ export class AjvCore {
 
     private readonly _draft: Host['draft'];
     private readonly _metaId: string | undefined;
-    /** The dialect's meta-schemas, until something asks for them. */
+    // The dialect's meta-schemas, until something asks for them.
     private _unloaded: SchemaObject[] | undefined;
     private readonly _byKey: Registry = Object.create(NOTHING);
     private readonly _byId: Registry = Object.create(NOTHING);
+    // The latest schema without a name, which is what a bare fragment refers to.
+    private _unnamed: Entry | undefined;
     private _entries = new WeakMap<object, Entry>();
     private _fragments: Map<string, AnyValidateFunction> | undefined;
     private _loading: Map<string, Promise<AnySchemaObject>> | undefined;
     private _keywords: Map<string, Added | false> | null = null;
+    // The engine's rules for the targets of references: from ordinary schemas, and from meta-schemas.
+    private _built: WeakMap<object, unknown>[] | undefined;
 
     protected constructor(draft: Host['draft'], metaSchemas: SchemaObject[], options: Options = {}) {
-        const opts = (this.opts = withDefaults(options));
+        const opts = (this.opts = withDefaults(options, draft));
         const logger = (this.logger = opts.logger === false ? SILENT : (opts.logger ?? console));
         if (!logger.log || !logger.warn || !logger.error) throw new Error('logger must implement log, warn and error methods');
         for (const name of REMOVED_OPTIONS) if (name in opts) logger.error(`NOT SUPPORTED: option ${name}.`);
@@ -116,7 +127,11 @@ export class AjvCore {
         this._unloaded = opts.meta ? metaSchemas : undefined;
         this._metaId = opts.meta ? normalizeId(metaSchemas[0]!.$id!) : undefined;
         for (const name in opts.formats) if (opts.formats[name]) this.addFormat(name, opts.formats[name]);
-        if (opts.keywords) this.addVocabulary(opts.keywords);
+        if (Array.isArray(opts.keywords)) this.addVocabulary(opts.keywords);
+        else if (opts.keywords) {
+            this.logger.warn('keywords option as map is deprecated, pass array');
+            for (const [keyword, definition] of Object.entries<Loose>(opts.keywords)) this.addKeyword({ keyword, ...definition });
+        }
         if (typeof opts.meta === 'object') this.addMetaSchema(opts.meta);
         if (Array.isArray(opts.schemas)) this.addSchema(opts.schemas);
         else for (const key in opts.schemas) this.addSchema(opts.schemas[key]!, key);
@@ -175,6 +190,7 @@ export class AjvCore {
         return load(schema.$schema).then(attempt);
     }
 
+    validate<T>(schema: JSONSchemaType<T> & (unknown extends T ? never : unknown), data: unknown): data is T;
     validate(schema: Schema | string, data: unknown): boolean;
     validate(schema: AnySchema | string, data: unknown): boolean | Promise<unknown>;
     validate<T>(schema: Schema | JSONSchemaType<T> | string, data: unknown): data is T;
@@ -208,15 +224,20 @@ export class AjvCore {
         if (entry && (this._byKey[ref] || ref === entry.baseId)) return entry.validate ?? this._compile(entry);
         if (!this._fragments?.has(ref)) {
             const [baseId = ''] = ref.split('#');
-            const validate = this._withHost({ baseId, meta: this._find(baseId)?.meta }, host => compileRef(host, ref));
+            const escaped = baseId + ref.slice(baseId.length).replaceAll(/%(?![\da-f]{2})/gi, '%25');
+            const validate = this._withHost({ baseId, meta: this._find(baseId)?.meta }, host => compileRef(host, escaped));
             if (!validate) return undefined;
-            (this._fragments ??= new Map()).set(ref, publish(validate, { schema: validate.schema, baseId }));
+            const part: Entry = { schema: validate.schema, baseId, document: undefined, part: true };
+            this._byId[ref] ??= part;
+            (this._fragments ??= new Map()).set(ref, (part.validate = publish(this.opts, validate, part)));
         }
         return this._fragments!.get(ref);
     }
 
     removeSchema(which?: AnySchema | string | RegExp): this {
+        for (const ref of this._fragments?.keys() ?? []) if (this._byId[ref]?.part) delete this._byId[ref];
         this._fragments = undefined;
+        if (!which || which === this._unnamed?.schema) this._unnamed = undefined;
         if (which === undefined || which instanceof RegExp) {
             if (!which) this._entries = new WeakMap();
             for (const name of Object.keys({ ...this._byKey, ...this._byId })) {
@@ -261,6 +282,7 @@ export class AjvCore {
     }
 
     addFormat(name: string, format: Format): this {
+        this._built = undefined;
         this.formats[name] = typeof format === 'string' ? new RegExp(format) : format;
         return this;
     }
@@ -287,6 +309,7 @@ export class AjvCore {
             throw new Error('$data keyword must have "code" or "validate" function');
 
         if (isFormatLimits) {
+            this._built = undefined;
             // With passContext, a keyword cannot find its instance through `this`.
             const added = this.opts.passContext ? limitsFor(this) : (sharedLimits ??= limitsFor());
             this._keywords = this._keywords ? new Map([...this._keywords, ...added]) : added;
@@ -321,6 +344,7 @@ export class AjvCore {
     private _setKeyword(name: string, keyword: Added | false): void {
         if (!this._keywords || this._keywords === sharedLimits) this._keywords = new Map(this._keywords);
         this._keywords.set(name, keyword);
+        this._built = undefined;
     }
 
     private _knows(name: string): boolean {
@@ -342,8 +366,9 @@ export class AjvCore {
     }
 
     private _find(uri: string): Entry | undefined {
-        if (uri.includes('//json-schema.org/') || uri.endsWith('/refs/data.json')) this._loadMetaSchemas();
-        return this._byKey[uri] ?? this._byId[uri];
+        if (isMetaUri(uri) || uri.endsWith('/refs/data.json')) this._loadMetaSchemas();
+        const entry = this._byKey[uri] ?? this._byId[uri];
+        return entry?.part ? undefined : entry;
     }
 
     private _checkUnique(name: string): void {
@@ -353,6 +378,7 @@ export class AjvCore {
     private _remove(name: string): void {
         const entry = this._find(name);
         if (!entry) return;
+        if (entry.referenced) this._built = undefined;
         this._entries.delete(entry.schema as object);
         delete this._byKey[name];
         if (name === entry.baseId) this._forget(entry);
@@ -389,10 +415,11 @@ export class AjvCore {
             throw error;
         }
         if (typeof schema === 'object') this._entries.set(schema, entry);
+        if (register && baseId === '') this._unnamed = entry;
         return entry;
     }
 
-    /** A document may embed a copy of an added schema, but not a different schema with the same $id. */
+    // A document may embed a copy of an added schema, but not a different schema with the same $id.
     private _checkEmbedded(document: SchemaDocument): void {
         for (const uri of document.ids()) {
             const added = this._byId[uri];
@@ -406,7 +433,7 @@ export class AjvCore {
         const validate = this._withHost(entry, host => compile(host, document));
         if (entry.baseId === '' && document.indexed) this._checkEmbedded(document);
         if (this._byId[entry.baseId] !== entry) entry.document = undefined;
-        return (entry.validate = publish(validate, entry));
+        return (entry.validate = publish(this.opts, validate, entry));
     }
 
     private _withHost<T>({ baseId, meta }: Pick<SchemaEnv, 'baseId' | 'meta'>, build: (host: Host) => T): T {
@@ -415,13 +442,16 @@ export class AjvCore {
             draft: this._draft,
             opts: meta ? { ...opts, ...META_OPTIONS } : opts,
             self: this,
+            Settlement,
             formats: this.formats,
             keywords: this._keywords,
             visit: null,
             lookup: uri => {
-                const entry = uri && this._find(uri);
+                const entry = uri ? this._find(uri) : this._unnamed;
+                if (entry) entry.referenced = true;
                 return entry ? documentOf(entry) : undefined;
             },
+            built: () => ((this._built ??= [])[meta ? 1 : 0] ??= new WeakMap()),
             unknownFormat: (name, path) => this.logger.warn(unknownFormat(name, path)),
             invalidKeyword: (name, path, errors) =>
                 this._invalid(`keyword "${name}" value is invalid at path "${path}": ${this.errorsText(errors)}`),
@@ -432,7 +462,11 @@ export class AjvCore {
         try {
             return build({ ...host, visit: strict.visit, unknownFormat() {} });
         } finally {
+            // Targets with strict errors have to be read again, to be refused again.
+            const built = this._built;
+            this._built = undefined;
             strict.report(this.logger);
+            this._built = built;
         }
     }
 }
@@ -460,8 +494,8 @@ function contains(value: unknown, part: unknown): boolean {
     );
 }
 
-function publish(validator: Validator, schemaEnv: SchemaEnv): AnyValidateFunction {
-    const validate = (validator.schema as AnySchemaObject).$async ? promised(validator) : (validator as Loose);
+function publish(opts: Options, validator: Validator, schemaEnv: SchemaEnv): AnyValidateFunction {
+    const validate = (validator.schema as AnySchemaObject).$async ? promised(validator, opts) : (validator as Loose);
     validate.schemaEnv = schemaEnv;
     return validate;
 }

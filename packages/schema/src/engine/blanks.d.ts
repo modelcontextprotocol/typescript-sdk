@@ -27,3 +27,9 @@ export function byKey5(): ObjectBlank[];
 export function byKey12(): ObjectBlank[];
 export function byKey24(): ObjectBlank[];
 export function byIndex(): ArrayBlank[];
+
+/** Each reads one property. */
+export function readers(): ((key: string) => (object: unknown) => unknown)[];
+
+/** Each gives a check, and the small checks that it calls, a function of their own to be inlined into. */
+export function wrappers(): ((check: Check) => Check)[];

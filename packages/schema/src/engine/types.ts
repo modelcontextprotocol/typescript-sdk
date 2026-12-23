@@ -1,5 +1,6 @@
 // The contract between the engine and the Ajv classes.
 import type { SchemaDocument } from './document';
+import type { Settlement } from './settle';
 
 // Ajv's own types use any for schemas, data and error parameters, and code written for Ajv relies on that.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -62,6 +63,8 @@ export interface Keyword {
 }
 
 export interface EngineOptions {
+    // Set by a host that calls its validators through metered().
+    metered?: boolean;
     allErrors?: boolean;
     verbose?: boolean;
     messages?: boolean;
@@ -90,6 +93,8 @@ export interface EngineOptions {
      * which only allow it in global scope, and `'hot'` elsewhere. Results are the same with `false`, or where it is refused.
      */
     eval?: 'hot' | 'eager' | 'always' | false;
+    /** Asked first where a reference points. If there is no schema there, the reference is resolved as usual. */
+    uriResolver?: { resolve(base: string, reference: string): string; parse?: unknown; serialize?: unknown };
 }
 
 /** Everything is read during compile(), so later changes affect only later schemas. */
@@ -104,6 +109,15 @@ export interface Host<State = Loose> {
     keywords: Map<string, Keyword | false> | null;
     /** The document whose root has this URI or key, or which embeds a resource with it. There is never a fragment. */
     lookup(uri: string): SchemaDocument | undefined;
+    // Asked once the rules are built. Sharing keeps them alive until the caller yields, even if the validator is dropped.
+    mayShare?(): boolean;
+    /**
+     * What earlier compiles built for the targets of references, so that later ones need not build it again. It belongs to one draft
+     * and set of options, and the host replaces it when a format, a keyword or a document that `lookup` returned changes.
+     */
+    built(): WeakMap<object, Loose>;
+    /** Left out by a host without options that change data, which keeps its bundle smaller. */
+    Settlement?: typeof Settlement;
     /** Throws or warns. */
     unknownFormat(name: string, schemaPath: string): void;
     /** Throws or logs. Called when a keyword's validateSchema rejects its value. */
@@ -113,7 +127,7 @@ export interface Host<State = Loose> {
     /**
      * For strict mode. Called once for each object subschema that the root reaches, parents first, with what it returned for the
      * parent. `keyword` and `key` lead from the parent: ('properties', 'a'), ('anyOf', '0'), ('not', undefined), ('$ref', the
-     * reference), or ('', undefined) for the root.
+     * reference), or ('', undefined) for the root. A reference's target is read again under a state that is null or has `optional`.
      */
     visit: ((schema: SchemaObject, parent: State | undefined, keyword: string, key: string | undefined) => State) | null;
 }

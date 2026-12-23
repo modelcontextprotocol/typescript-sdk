@@ -4,10 +4,12 @@ import { locate, MissingRefError, resourceOf } from './document';
 import { pathOf } from './errors';
 import { DataReference, extend, mutates } from './extensions';
 import { ANY, ARRAY, BOOLEAN, INFINITE, kindOf, kindsOf, NAN, NULL, NUMBER, OBJECT, OTHER, STRING, TYPES } from './kinds';
+import { charge, chargeObject, keep } from './meter';
 import type { Limits, Logic } from './rule';
-import { ALWAYS, CONST, DEFAULTED, ENUM, INERT, LARGE, LIMITS, LOGIC, OVERFLOW, Rule, Slot, UNEVALUATED, WEIGHED, WIDE } from './rule';
+import { ALWAYS, CONST, ENUM, INERT, LARGE, LIMITS, LOGIC, OVERFLOW, Rule, Slot, UNEVALUATED, WEIGHED, WIDE } from './rule';
 import type { AnySchema, EngineOptions, Format, Host, Loose, SchemaObject } from './types';
-import { copy, isContainer, isMultiple, scaleOf } from './values';
+import { isMetaUri, normalizeId } from './uri';
+import { copy, countValues, isContainer, isMultiple, keysOf, scaleOf } from './values';
 
 // These flags are only used while building. A RARE keyword is one that the shared loops leave to the walker.
 const REF = 0x20_00_00;
@@ -86,11 +88,20 @@ export interface Scope {
     resource: Resource;
     bindings: Map<string, Resource>;
     // The scopes that have the same bindings, and those reached from them.
-    peers: Map<Resource, Scope>;
+    peers: WeakMap<Resource, Scope>;
     // False if the meta-schema leaves out the validation vocabulary.
     assertions: boolean;
     // Rules for the targets of references, by schema and then by the start of their schemaPath.
-    targets: Map<AnySchema, Map<string, Rule>>;
+    targets: Map<AnySchema, Map<string, [Rule, Origin]>>;
+}
+
+// What a compile found, for the later ones that reuse its targets.
+interface Origin {
+    // Zero until the compile has succeeded.
+    size: number;
+    contextual: boolean;
+    effects: boolean;
+    hooked: boolean;
 }
 
 // Where a subschema is. Most schemas have no references and never need a scope.
@@ -102,9 +113,12 @@ export interface Position {
     level: number;
 }
 
-// References and dynamic anchors can make a small schema expand enormously, so rules are limited in proportion to the source.
-const FREE_RULES = 5000;
-const RULES_PER_OBJECT = 8;
+// References and dynamic anchors can make a small schema expand enormously, so what they build is limited by the source's size.
+const FREE_VALUES = 2000;
+const MAX_EXPANSION = 4;
+// What the parts of a compiled schema cost on the meter.
+const RULE_UNITS = 12;
+const SLOT_UNITS = 7;
 const TOP: Position = { scope: null, state: undefined, level: 0 };
 const MAX_SPELLINGS = 8;
 const NONE: readonly Rule[] = [];
@@ -118,6 +132,8 @@ export class Builder {
     declare contextual: boolean;
     // Counts the keywords that only the walker can apply, even to valid data.
     declare effects: number;
+    // Set if some of those do more than change the data.
+    declare hooked: boolean;
     // Counts references to targets that have such keywords, or are still being built.
     declare private doubts: number;
     // Counts the subschemas that coerce or remove what they would reject.
@@ -132,7 +148,12 @@ export class Builder {
     declare private rootRule: Rule | null;
     // The number of subschemas built so far.
     declare size: number;
+    // The number of JSON values in the targets built so far, and how many there may be.
+    declare private expansion: number;
     declare private room: number;
+    declare private origin: Origin | null;
+    // The targets that were built by earlier compiles.
+    declare borrowed: Set<Rule> | null;
     declare private documents: Set<SchemaDocument> | null;
 
     constructor(host: Host, document: SchemaDocument) {
@@ -144,6 +165,7 @@ export class Builder {
             !!(opts.verbose || opts.coerceTypes || opts.removeAdditional || opts.ownProperties || opts.jsPropertySyntax) ||
             opts.messages === false;
         this.effects = 0;
+        this.hooked = !!opts.ownProperties;
         this.doubts = 0;
         this.mutators = 0;
         this.table = tableFor(host.draft);
@@ -154,27 +176,35 @@ export class Builder {
         this.rootScope = null;
         this.rootRule = null;
         this.size = 0;
-        this.room = FREE_RULES;
+        this.expansion = 0;
+        this.room = FREE_VALUES;
+        this.origin = null;
+        this.borrowed = null;
         this.documents = null;
     }
 
-    private grow(): void {
-        this.room = FREE_RULES;
-        for (const { schema } of this.documents ?? [this.document]) this.room += RULES_PER_OBJECT * countObjects(schema);
-        if (this.size > this.room) throw new Error('schema is too complex');
+    private expand(values: number): void {
+        if ((this.expansion += values) <= this.room) return;
+        this.room = FREE_VALUES;
+        for (const { schema } of this.documents!) this.room += MAX_EXPANSION * countValues(schema);
+        if (this.expansion > this.room) throw new Error('schema is too complex');
     }
 
     root(schema: AnySchema, resource: Resource | null): Rule {
         const custom = this.metaSchemaOf(this.document.schema) !== undefined;
         const scope = resource ? this.enter(null, resource) : custom ? this.scopeAt(TOP) : null;
-        return this.rule(schema, null, '#', '', scope ? { ...TOP, scope } : TOP, '');
+        const rule = this.rule(schema, null, '#', '', scope ? { ...TOP, scope } : TOP, '');
+        const { origin, size, contextual, effects, hooked } = this;
+        if (origin !== null) Object.assign(origin, { size, contextual, effects: effects > 0, hooked });
+        return rule;
     }
 
     // `via` is the keyword that host.visit is told about. A reference passes the rule to fill, so that it can contain itself.
     rule(schema: Loose, parent: Rule | null, keyword: string, key: string, at: Position, via?: string, rule?: Rule): Rule {
+        keep(schema === false ? RULE_UNITS : 1);
         if (typeof schema !== 'object') return schema === false ? new Rule(parent, keyword, key, undefined, 0) : ALWAYS;
         if (schema === null) throw new TypeError('Cannot convert undefined or null to object');
-        if (++this.size > this.room) this.grow();
+        this.size++;
         const { host, table } = this;
         const source = schema;
         if (host.visit !== null || this.opts.$data) at = this.descend(schema, parent, keyword, key, at, via);
@@ -201,9 +231,9 @@ export class Builder {
             flags |= known.flags;
             if (known.flags & RARE) rare |= known.flags;
             if (this.opts.$data && known.flags & DATA && value?.$data) {
-                (extra ??= {})[name] = new DataReference(value.$data, this, at.level);
+                ((extra ??= {}) as Record<string, unknown>)[name] = new DataReference(value.$data, this, at.level);
             } else if ((kindOf(value) & known.accepts) === 0) throw wrongValue(name, known.accepts);
-            else if (known.flags & LIMITS) (extra ??= {})[name] = value;
+            else if (known.flags & LIMITS) ((extra ??= {}) as Record<string, unknown>)[name] = value;
         }
         if (source !== schema && host.keywords !== null) flags |= EXTENDED;
         if (flags & INDEXED) {
@@ -219,13 +249,19 @@ export class Builder {
             if (type === undefined) return ALWAYS;
             if (typeof type === 'string' || (Array.isArray(type) && type.length < 4)) return this.leaf(type);
         }
-        if ((flags & ~this.flags) === REF && type === undefined && rule === undefined && !schema.$comment && !schema.discriminator)
-            return this.follow(schema.$ref, false, at);
+        if ((flags & ~this.flags) === REF && type === undefined && rule === undefined && !schema.$comment && !schema.discriminator) {
+            // Options that extend every rule hide the flag of a custom keyword.
+            const bare = this.flags === 0 || this.isEmpty(source, '$ref');
+            if (bare) return this.follow(schema.$ref, false, at);
+        }
 
+        const parts = 1 + Math.sign(flags & LIMITS) + Math.sign(flags & (LOGIC | REF)) + Math.sign(flags & RARE);
+        keep(RULE_UNITS * (flags & EXTENDED ? parts + 8 : parts));
         rule ??= new Rule(parent, keyword, key, undefined, ANY);
         if (via === '') this.rootRule = rule;
         rule.types = this.typesOf(type, flags & ASSERTION ? schema.nullable : undefined);
         rule.type = Array.isArray(type) ? (schema.nullable && !type.includes('null') ? [...type, 'null'] : [...type]) : type;
+        if (Array.isArray(type)) keep(type.length);
         rule.pass = rule.plain = 0;
         rule.flags = flags & REF ? flags | LOGIC : flags;
         rule.extra = extra;
@@ -248,9 +284,7 @@ export class Builder {
         }
         if (flags & EXTENDED) extend(this, rule, source, at);
         if (flags & OBJECT && (this.opts.ownProperties || (this.opts.removeAdditional === 'all' && rule.rest !== false))) this.effects++;
-        const active = this.effects + this.doubts - before;
-        if (active === 0) rule.flags |= INERT;
-        else if (active === 1 && rule.extra?.propertyDefaults && (rule.plain & OBJECT) !== 0) rule.flags |= DEFAULTED;
+        if (this.effects + this.doubts === before) rule.flags |= INERT;
         return rule;
     }
 
@@ -320,6 +354,7 @@ export class Builder {
     }
 
     regExp(pattern: string): { test(text: string): boolean } {
+        keep(SLOT_UNITS);
         return regExp(this.opts, pattern);
     }
 
@@ -347,9 +382,13 @@ export class Builder {
     // The name of each member, with its rule or, in a dependency, its list of names.
     private entries(rule: Rule, schema: SchemaObject, keyword: string, at: Position): [string, Loose][] | undefined {
         if (schema[keyword] === undefined || !this.table.has(keyword)) return undefined;
-        return Object.entries(schema[keyword]).map(([name, member]) => [
+        const entries = Object.entries(schema[keyword]);
+        keep(SLOT_UNITS * entries.length);
+        return entries.map(([name, member]) => [
             name,
-            Array.isArray(member) && keyword !== 'patternProperties' ? [...member] : this.rule(member, rule, `${keyword}/`, name, at)
+            keyword === 'dependentRequired' || (keyword === 'dependencies' && Array.isArray(member))
+                ? namesIn(member)
+                : this.rule(member, rule, `${keyword}/`, name, at)
         ]);
     }
 
@@ -403,6 +442,7 @@ export class Builder {
             const key = keys[i]!;
             const member = properties[key];
             if (member === undefined) continue;
+            keep(SLOT_UNITS);
             const child = this.rule(member, rule, 'properties/', key, at);
             last = new Slot(last, key, ++rule.size, child, child.pass & ~OTHER);
         }
@@ -418,7 +458,7 @@ export class Builder {
             this.regExp(pattern),
             child
         ]);
-        extra.patternsRunOn = this.host.draft > 7 && rule.rest === null;
+        extra.patternsRunOn = this.host.draft > 7 && rule.rest === null && !extra.removeUndeclared;
         extra.dependentRequired = this.entries(rule, schema, 'dependentRequired', at);
         extra.dependentSchemas = this.entries(rule, schema, 'dependentSchemas', at);
         extra.unevaluatedProperties = this.child(rule, schema, 'unevaluatedProperties', at);
@@ -426,9 +466,7 @@ export class Builder {
     }
 
     private metaSchemaOf({ $schema }: Loose): Loose {
-        return typeof $schema === 'string' && !$schema.includes('//json-schema.org/')
-            ? this.host.lookup($schema.split('#')[0]!)?.schema
-            : undefined;
+        return typeof $schema === 'string' && !isMetaUri($schema) ? this.host.lookup($schema.split('#')[0]!)?.schema : undefined;
     }
 
     private scopeAt(at: Position): Scope {
@@ -436,23 +474,26 @@ export class Builder {
     }
 
     private enter(outer: Scope | null, resource: Resource): Scope {
-        let scope = outer?.peers.get(resource);
+        (this.documents ??= new Set([this.document])).add(resource.document);
+        const peers = outer?.peers ?? this.host.built();
+        let scope = peers.get(resource);
         if (scope) return scope;
         const vocabulary = this.metaSchemaOf(resource.root.$schema ? resource.root : resource.document.schema)?.$vocabulary;
-        const assertions = !vocabulary || Object.keys(vocabulary).some(uri => uri.endsWith('/validation'));
+        const assertions = !vocabulary || keysOf(vocabulary).some(uri => uri.endsWith('/validation'));
+        charge(4 * RULE_UNITS + 4 * ((outer?.bindings.size ?? 0) + (resource.anchors?.size ?? 0)));
         const bindings = new Map(outer?.bindings);
         for (const name of resource.anchors?.keys() ?? []) if (name.startsWith('#') && !bindings.has(name)) bindings.set(name, resource);
-        const same = bindings.size === outer?.bindings.size;
-        this.size += 4 + bindings.size;
-        (this.documents ??= new Set([this.document])).add(resource.document);
-        scope = { resource, bindings, peers: same ? outer.peers : new Map(), assertions, targets: new Map() };
+        const same = bindings.size === (outer?.bindings.size ?? 0);
+        this.expand(4 + bindings.size);
+        scope = { resource, bindings, peers: same ? peers : new WeakMap(), assertions, targets: new Map() };
         scope.peers.set(resource, scope);
-        outer?.peers.set(resource, scope);
+        peers.set(resource, scope);
         return scope;
     }
 
     // Whether a schema has only annotations, apart from the keyword `except`.
     private isEmpty(schema: SchemaObject, except?: string): boolean {
+        chargeObject(schema);
         for (const name in schema) {
             const builtIn = (this.table.get(name)?.flags ?? INDEXED) !== INDEXED || (name === 'discriminator' && this.opts.discriminator);
             if (name !== except && (builtIn || name === 'type' || name === '$comment' || this.host.keywords?.get(name))) return false;
@@ -463,8 +504,9 @@ export class Builder {
     // Finds the target of a reference. Like Ajv, it looks through a pointer to a schema that only refers onwards.
     resolve(ref: string, dynamic: boolean, at: Position, hops = 0): [Loose, Scope] {
         const outer = this.scopeAt(at);
-        const found = locate(this.host, outer.resource, ref);
-        if (!found) throw new MissingRefError(outer.resource.uri, ref);
+        const custom = this.opts.uriResolver && normalizeId(this.opts.uriResolver.resolve(outer.resource.uri, normalizeId(ref)));
+        const found = (custom && locate(this.host, outer.resource, ref, custom)) || locate(this.host, outer.resource, ref);
+        if (!found) throw new MissingRefError(outer.resource.uri, ref, undefined, custom);
         let [schema, resource] = found as [Loose, Resource];
         const anchor = dynamic ? ref.slice(ref.indexOf('#')) : '';
         if (anchor.startsWith('#') && resource.anchors?.has(anchor)) {
@@ -482,24 +524,45 @@ export class Builder {
         return target;
     }
 
+    private borrow(target: Rule, { size, contextual, effects, hooked }: Origin): Rule {
+        (this.borrowed ??= new Set()).add(target);
+        this.size = Math.max(this.size, size);
+        const active = (target.flags & INERT) === 0;
+        if (contextual && (active || this.opts.discriminator)) this.contextual = true;
+        if (active && hooked) this.hooked = true;
+        if (active && effects) this.effects++;
+        return this.reuse(target);
+    }
+
     private follow(ref: string, dynamic: boolean, at: Position): Rule {
         const [schema, scope] = this.resolve(ref, dynamic, at);
         if (schema === this.document.schema && scope === this.rootScope && this.rootRule) return this.reuse(this.rootRule);
         let spellings = scope.targets.get(schema);
         if (!spellings) scope.targets.set(schema, (spellings = new Map()));
-        const known =
-            spellings.get('#') ??
-            spellings.get(ref) ??
-            (spellings.size >= MAX_SPELLINGS && isContainer(schema) && [...spellings.values()][0]);
-        if (known) return this.reuse(known);
+        // Strict mode and $data judge a target by where it is used, so each kind of use builds its own.
+        const alone = at.state === null ? '#!' : '#';
+        const inline = ref + (at.state === null ? '!' : (at.state as Loose)?.optional ? '?' : '') + ' '.repeat(at.level);
+        const origin = (this.origin ??= { size: 0, contextual: false, effects: false, hooked: false });
+        const known = spellings.get(alone) ?? spellings.get(inline) ?? (spellings.size >= MAX_SPELLINGS && [...spellings.values()][0]);
+        if (known && known[1] === origin) return this.reuse(known[0]);
+        if (known && known[1].size > 0) return this.borrow(...known);
+        if (known) for (const [spelling, [, from]] of spellings) if (from.size === 0 && from !== origin) spellings.delete(spelling);
+        this.expand(countValues((schema.$defs ?? schema.definitions) ? { ...schema, $defs: null, definitions: null } : schema));
         // Ajv's schemaPath continues from the reference if the target is self-contained, and restarts at "#" otherwise.
         const { inlineRefs = true } = this.opts;
         const start = isContainer(schema) && (dynamic || sizeOf(schema) > (inlineRefs === true ? LARGE : inlineRefs || -1)) ? '#' : ref;
         const rule = new Rule(null, start, '', undefined, schema === false ? 0 : ANY);
-        spellings.set(start, rule);
+        spellings.set(start === '#' ? alone : inline, [rule, origin]);
         this.rule(schema, null, start, ref, { scope, state: at.state, level: start === '#' ? 0 : at.level }, '$ref', rule);
         return rule;
     }
+}
+
+function namesIn(list: Loose): string[] {
+    // Throws, as it does in Ajv, unless this is a list that a message can show.
+    list.join(',');
+    keep(SLOT_UNITS + list.length);
+    return [...list];
 }
 
 // Gives each required name a slot and a weight. Returns false if the list has duplicates.
@@ -512,6 +575,7 @@ function weigh(rule: Rule, required: string[], last: Slot | null): boolean {
         else for (let tries = rule.size; tries > 0 && slot!.key !== key; tries--) slot = slot!.next;
         if (slot?.key !== key) {
             if (typeof key !== 'string') return false;
+            keep(SLOT_UNITS + RULE_UNITS);
             // Read back as a property name, so that it is interned and the loop can compare pointers.
             slot = last = new Slot(
                 last,
@@ -550,14 +614,18 @@ function passOf({ body, refs, allOf, anyOf, oneOf, not, whenTrue, whenFalse }: L
     return pass;
 }
 
-const countObjects = (v: unknown): number => (isContainer(v) ? Object.values(v).reduce((sum, member) => sum + countObjects(member), 1) : 0);
-
 // The number of keywords in a schema, as the inlineRefs option counts them. Infinite if it has references.
 function sizeOf(schema: Loose): number {
     let size = 0;
+    if (Array.isArray(schema)) {
+        charge(schema.length);
+        for (let i = 0; i !== schema.length && size !== Infinity; i++) if (isContainer(schema[i])) size += sizeOf(schema[i]);
+        return size;
+    }
+    chargeObject(schema);
     for (const key in schema) {
         if (key.startsWith('$') && /^\$(?:ref|(?:dynamic|recursive)(?:Ref|Anchor))$/.test(key)) return Infinity;
-        size += (Array.isArray(schema) ? 0 : 1) + (isContainer(schema[key]) ? sizeOf(schema[key]) : 0);
+        size += 1 + (isContainer(schema[key]) ? sizeOf(schema[key]) : 0);
         if (size === Infinity) break;
     }
     return size;
@@ -571,12 +639,22 @@ export const regExp = (opts: EngineOptions, pattern: string): { test(text: strin
 export function formatTest(format: Format | undefined): { kinds: number; test: (v: Loose) => unknown } | undefined {
     const { validate = format, type } = (format ?? {}) as Loose;
     const pattern = typeof validate === 'string' ? new RegExp(validate) : validate;
-    const test = typeof validate === 'function' ? validate : pattern instanceof RegExp && ((v: string) => pattern.test(v));
+    const test = typeof validate === 'function' ? methodOf(format as object, validate) : pattern?.test && ((v: string) => pattern.test(v));
     return test ? { kinds: type === 'number' ? NUMBER : STRING, test } : undefined;
 }
 
-// A number just above n.
-const above = (n: number | undefined) => (n === undefined ? -Infinity : n + Math.abs(n) * Number.EPSILON + Number.MIN_VALUE);
+// Bound once, because equal schemas only share a validator if their formats are the same functions.
+const methods = new WeakMap<object, Loose[]>();
+
+function methodOf(owner: object, method: Loose): (v: Loose) => unknown {
+    if (owner === method) return method;
+    if (methods.get(owner)?.[0] !== method) methods.set(owner, [method, method.bind(owner)]);
+    return methods.get(owner)![1];
+}
+
+// A number just above n. If n is infinite it is NaN, which leaves every value to the walker.
+const above = (n: number | undefined) =>
+    n === undefined ? -Infinity : n === Infinity ? Number.NaN : n + Math.abs(n) * Number.EPSILON + Number.MIN_VALUE;
 
 function numberTest({ multipleOf, formatTest }: Record<string, Loose>): Limits['number'] {
     const format = formatTest?.kinds === NUMBER ? formatTest.test : null;

@@ -36,6 +36,8 @@ writeFileSync(
         pool('byKey5', 56, byKey('abcde')),
         pool('byKey12', 16, byKey('abcdeghjlmqt')),
         pool('byKey24', 4, byKey(Array.from({ length: 24 }, (_, i) => `a${i}`))),
-        pool('byIndex', 24, array)
+        pool('byIndex', 24, array),
+        pool('readers', 64, 'k=>o=>o[k]'),
+        pool('wrappers', 48, 'A=>v=>A(v)')
     ].join('\n')
 );

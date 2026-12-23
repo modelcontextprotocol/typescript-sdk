@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { cases, paths, SDK, type Case } from '../harness';
 import { matrix } from './suite';
 
-/** The part of a file's shared definitions that a schema uses. */
+// The part of a file's shared definitions that a schema uses.
 function reached(schema: unknown, $defs: any, found: any = {}) {
     for (const [, name = ''] of JSON.stringify(schema).matchAll(/"#\/\$defs\/([^"/]+)/g)) {
         if (!found[name]) reached((found[name] = $defs[name]), $defs, found);

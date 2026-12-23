@@ -26,3 +26,8 @@ export function loadCorpus(): { id: string; cases: CorpusCase[] }[] {
             return { id, cases: cases.map((c: CorpusCase) => ($defs ? { ...c, schema: { ...c.schema, $defs } } : c)) };
         });
 }
+
+const DETAIL = /(?<=allowed values|constant|(?:additional|unevaluated) properties|name must be valid) \(.*?\)(?=, data|$)/g;
+
+/** A message from SchemaValidator, without what it adds to Ajv's text. */
+export const withoutDetails = (message: string | undefined) => message?.replaceAll(DETAIL, '');

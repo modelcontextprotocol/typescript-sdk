@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Options } from 'ajv';
-import { cases, paths, SDK, type Case, type Dialect } from '../harness';
+import { cases, oracle, paths, SDK, type Case, type Dialect } from '../harness';
 
 // Compiling a meta-schema takes Ajv ten times as long as a typical schema, so only one row does it.
 const quick = { strict: false, validateSchema: false };
@@ -11,7 +11,14 @@ export const matrix: Record<string, Options> = {
     defaults: {},
     'first error': quick,
     verbose: { ...SDK, verbose: true, strict: 'log' },
-    fastify: { ...quick, coerceTypes: 'array', useDefaults: true, removeAdditional: true, addUsedSchema: false },
+    fastify: {
+        ...quick,
+        coerceTypes: 'array',
+        useDefaults: true,
+        removeAdditional: true,
+        addUsedSchema: false,
+        uriResolver: new oracle.Ajv().opts.uriResolver
+    },
     mutating: { ...SDK, coerceTypes: true, useDefaults: 'empty', removeAdditional: 'failing' }
 };
 

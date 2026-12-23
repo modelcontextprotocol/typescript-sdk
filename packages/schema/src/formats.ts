@@ -1,5 +1,5 @@
-// The formats of ajv-formats. They follow the RFCs, except where ajv-formats is seen to accept or reject something else.
-// Checks take linear time, and avoid repeated groups so that a long string cannot overflow the regular expression stack.
+// The formats of ajv-formats, in linear time. They follow the RFCs, except where ajv-formats is seen to accept or reject otherwise.
+import { charge } from './engine/meter';
 
 type Test = (text: string) => boolean;
 type Compare = (a: string, b: string) => number | undefined;
@@ -11,11 +11,14 @@ export type FormatName = keyof typeof fullFormats;
 
 const { raw } = String;
 
-/** Matches a whole string. The expression is built on first use. */
+// Matches a whole string. The expression is built on first use.
 function whole(source: string, flags = 'i'): Test {
     let pattern: RegExp | undefined;
     return text => (pattern ??= new RegExp(`^(?:${source})$`, flags)).test(text);
 }
+
+// Pays for work that takes many times the memory of a text. A metered call cannot afford that for a long one.
+const chargeHeavily = ({ length }: string) => charge(length > 16_384 ? 1e9 : 64 + 8 * length);
 
 // ---- Dates and times ----
 
@@ -24,12 +27,14 @@ const DATE = /^(\d{4})-(\d\d)-(\d\d)$/;
 const TIME = /^(\d\d):(\d\d):(\d\d(?:\.\d+)?)(z|([+-])(\d\d)(?::?(\d\d))?)?$/i;
 
 function date(text: string): boolean {
+    charge(32);
     const [, year = 0, month = 0, day = 0] = DATE.exec(text)?.map(Number) ?? [];
     const february = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
     return month >= 1 && month <= 12 && day >= 1 && day <= (month === 2 ? february : 30 + ((month + (month >> 3)) & 1));
 }
 
 function time(text: string, zoned: boolean): boolean {
+    charge(32);
     const parts = TIME.exec(text);
     if (!parts || (zoned && !parts[4])) return false;
     const [hour = 0, minute = 0, second = 0, zoneHour = 0, zoneMinute = 0] = [1, 2, 3, 6, 7].map(i => Number(parts[i] ?? 0));
@@ -60,8 +65,8 @@ const clockOf = (text: string) => TIME.exec(text)?.slice(1, 4).join('') ?? '';
 const compareClocks: Compare = (a, b) => compareText(clockOf(a), clockOf(b));
 
 function compareDaysThenTimes(a: string, b: string): number | undefined {
-    const [dayA = '', timeA = ''] = a.split(SEPARATOR);
-    const [dayB = '', timeB = ''] = b.split(SEPARATOR);
+    const [dayA = '', timeA = ''] = a.split(SEPARATOR, 2);
+    const [dayB = '', timeB = ''] = b.split(SEPARATOR, 2);
     const order = compareText(dayA, dayB);
     return order === 0 ? compareTimes(timeA, timeB) : order;
 }
@@ -77,6 +82,7 @@ const hextet = whole(raw`[\da-f]{1,4}`);
 
 function ipv6(text: string, embedded: Test): boolean {
     if (text.length > 45) return false;
+    charge(24 + 2 * text.length);
     const last = text.lastIndexOf(':') + 1;
     const halves = (embedded(text.slice(last)) ? `${text.slice(0, last)}0:0` : text).split('::');
     const groups = halves.flatMap(half => (half ? half.split(':') : []));
@@ -95,6 +101,7 @@ function uri(start: string, quote: string): Test {
     const usual = whole(`${start}${uriChar(':@/?')}*`);
     return text => {
         if (usual(text)) return true;
+        charge(4 + (text.length >> 1));
         if (!shape(text) || (text.includes('%') && BAD_PERCENT.test(text))) return false;
         const address = text.includes('[') && text.slice(text.indexOf('[') + 1, text.indexOf(']'));
         return !address || ipv6(address, paddedIpv4) || futureAddress(address);
@@ -106,13 +113,15 @@ const PRIVATE_NETWORK = /^(?:10|127|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01]))
 const unicast = whole(raw`(?:22[0-3]|2[01]\d|1\d\d|[1-9]\d?)(?:\.(?:${OCTET}|0\d)){2}\.(?!0|255)${OCTET}`);
 const domain = whole(raw`(?![.-]|.*[.-]{2})[a-z\d.\u00A1-\uFFFF-]+\.[a-z\u00A1-\uFFFF]{2,}`, 'is');
 
-/** A web address with a public host. Anything may come before an "@", so the host is looked for after each one. */
+// A web address with a public host. Anything may come before an "@", so the host is looked for after each one.
 function url(text: string): boolean {
     const rest = text.replace(WEB_SCHEME, '');
     if (rest === text) return false;
+    charge(16 + rest.length);
     const firstSpace = (rest + ' ').search(/\s/);
     const lastSpace = rest.search(/\s\S*$/);
     for (const { 0: found, 1: host = '', index } of rest.matchAll(/(?<![^@])([^@/:]+)(?::\d{2,5})?(?=\/|$)/g)) {
+        charge(16);
         if (index === 1 || index > firstSpace || index + found.length <= lastSpace) continue;
         if (unicast(host) ? !PRIVATE_NETWORK.test(host) : domain(host) && !/[\u{10000}-\u{10FFFF}]/u.test(host)) return true;
     }
@@ -136,6 +145,7 @@ const usualTemplate = whole(raw`[\w.:/?&=-]*(?:\{[+?]?\w+\}[\w.:/?&=-]*){0,8}`, 
 
 function uriTemplate(text: string): boolean {
     if (usualTemplate(text)) return true;
+    chargeHeavily(text);
     // Splitting puts the expressions at the odd positions.
     const parts = text.split(/\{([^{}]*)\}/);
     return (
@@ -154,14 +164,27 @@ function uriTemplate(text: string): boolean {
 function regex(text: string): boolean {
     // Other languages read \Z as the end of the text, where JavaScript would read a letter.
     if (/[^\\]\\Z/.test(text)) return false;
+    chargeHeavily(text);
+    // Parsing a class takes quadratic time.
+    charge((Math.min(text.length, 16_384) ** 2) >> 6);
     try {
         return Boolean(new RegExp(text));
     } catch {
+        charge(400);
         return false;
     }
 }
 
-const base64: Test = line => line.length % 4 === 0 && /^[A-Za-z\d+/]*={0,2}$/.test(line);
+const BASE64_LINE = /^[A-Za-z\d+/]*={0,2}$/gm;
+
+// As in ajv-formats, any one line is enough, even an empty one.
+function byte(text: string): boolean {
+    charge(2 + (text.length >> 2));
+    BASE64_LINE.lastIndex = 0;
+    for (let line; (line = BASE64_LINE.exec(text)); charge(4)) if (line[0].length % 4 === 0) return true;
+    return false;
+}
+
 const fragmentShape = whole(`#(?:/${uriChar(':@/%')}*)?`);
 const numeric = (validate: (value: number) => boolean) => ({ type: 'number' as const, validate });
 
@@ -178,7 +201,8 @@ export const fullFormats = {
     'uri-template': uriTemplate,
     url,
     email: (text: string) =>
-        (text.length < 255 && usualEmail(text)) || (text.includes('@') && emailShape(text) && !/^\.|\.[.@]|@.*(?:\.-|-\.)/.test(text)),
+        (text.length < 255 && usualEmail(text)) ||
+        (text.includes('@') && emailShape(text) && !/^\.|\.[.@]/.test(text) && !/\.-|-\./.test(text.slice(text.indexOf('@')))),
     hostname: whole(raw`(?=.{1,253}\.?$)${LABEL}(?:\.${LABEL})*\.?`),
     ipv4,
     ipv6: (text: string) => ipv6(text, ipv4),
@@ -188,9 +212,8 @@ export const fullFormats = {
     'json-pointer': (text: string) => (text === '' || text[0] === '/') && !BAD_TILDE.test(text),
     'json-pointer-uri-fragment': (text: string) => fragmentShape(text) && !BAD_PERCENT.test(text) && !BAD_TILDE.test(text),
     'relative-json-pointer': (text: string) => /^(?:0|[1-9]\d*)(?:#?$|\/)/.test(text) && !BAD_TILDE.test(text),
-    // ajv-formats is satisfied by any one line, even an empty one.
-    byte: (text: string) => base64(text) || text.split(/[\n\r\u2028\u2029]/).some(line => base64(line)),
-    int32: numeric(value => Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31),
+    byte,
+    int32: numeric(value => Math.imul(value, 1) === value),
     int64: numeric(Number.isInteger),
     float: numeric(() => true),
     double: numeric(() => true),

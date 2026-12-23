@@ -5,7 +5,7 @@ import type { Result } from './errors';
 import { append, pathOf } from './errors';
 import { GROUPS } from './keywords';
 import { ANY, ARRAY, BRANCH, FIRST, kindOf, kindsOf, NULL, NUMBER, OBJECT, OTHER } from './kinds';
-import type { Rule } from './rule';
+import type { Extra, Rule } from './rule';
 import { WIDE } from './rule';
 import type { DataValidationCxt, EngineOptions, ErrorObject, Keyword, Loose, SchemaObject } from './types';
 import { assign, copy, escapeKey, isContainer, unescapeKey } from './values';
@@ -128,7 +128,7 @@ export class DataReference {
         this.keys = path === '#' ? null : tokens.map(token => unescapeKey(token));
         this.opts = builder.opts;
         this.formats = builder.host.formats;
-        builder.contextual = true;
+        builder.contextual = builder.hooked = true;
         builder.effects++;
         if (this.up > level - (this.keys ? 0 : 1)) {
             throw new Error(`Cannot access ${this.keys ? 'data' : 'property/index'} ${up} levels up, current level is ${level}`);
@@ -165,32 +165,39 @@ export class DataReference {
     }
 }
 
-function convert(v: Loose, type: unknown): unknown {
-    const numeric = typeof v === 'boolean' || v === null || (typeof v === 'string' && v !== '' && !Number.isNaN(Number(v)));
-    if (type === 'number' || type === 'integer') return numeric && (type === 'number' || !(v % 1)) ? Number(v) : undefined;
+function convert(v: Loose, type: unknown, coerceTypes: unknown): unknown {
+    if (type === 'number' || type === 'integer') {
+        const n = typeof v === 'boolean' || v === null || (typeof v === 'string' && v !== '') ? Number(v) : Number.NaN;
+        return Number.isNaN(n) || (type === 'integer' && n % 1) ? undefined : n;
+    }
     if (type === 'string') return v === null ? '' : typeof v === 'number' || typeof v === 'boolean' ? String(v) : undefined;
     if (type === 'boolean') return v === 'true' || v === 1 ? true : v === 'false' || v === 0 || v === null ? false : undefined;
     if (type === 'null') return v === '' || v === 0 || v === false ? null : undefined;
-    return type === 'array' && (kindOf(v) & (ARRAY | OBJECT | OTHER)) === 0 ? [v] : undefined;
+    return type === 'array' && coerceTypes === 'array' && (kindOf(v) & (ARRAY | OBJECT | OTHER)) === 0 ? [v] : undefined;
 }
 
-function coercionsOf({ type, types }: Rule, arrays: boolean): unknown[] {
-    return [type, types & NULL ? 'null' : []].flat().filter(name => name !== 'object' && (arrays || name !== 'array'));
+// The value as one of the rule's types, or undefined.
+export function coercion(rule: Rule, v: unknown, coerceTypes: unknown): unknown {
+    const { type } = rule;
+    let coerced: unknown;
+    if (typeof type === 'string') coerced = convert(v, type, coerceTypes);
+    else if (Array.isArray(type))
+        for (let i = 0; i !== type.length && coerced === undefined; i++) coerced = convert(v, type[i], coerceTypes);
+    return coerced === undefined && rule.types & NULL ? convert(v, 'null', coerceTypes) : coerced;
 }
 
 // Tries to give a value of the wrong type one of the right ones.
 export function coerce(visit: Visit): boolean {
     const { rule } = visit;
     const place = visit.place!;
-    const arrays = place.run.opts.coerceTypes === 'array';
-    const types: string[] = ((rule.extra ??= {}).coercions ??= coercionsOf(rule, arrays));
+    const { coerceTypes } = place.run.opts;
     let coerced: unknown;
-    if (arrays && types.length > 0 && visit.kind === ARRAY && place.value.length === 1) {
+    if (coerceTypes === 'array' && rule.types !== OBJECT && visit.kind === ARRAY && place.value.length === 1) {
         place.value = place.value[0];
         const oneType = rule.types === (rule.types & -rule.types) || (rule.types & ~NUMBER) === 0;
         if (oneType && kindOf(place.value) & rule.types) coerced = place.value;
     }
-    for (const type of types) if (coerced === undefined) coerced = convert(place.value, type);
+    if (coerced === undefined) coerced = coercion(rule, place.value, coerceTypes);
     if (coerced !== undefined) {
         place.value = coerced;
         if (place.holder !== undefined && place.propertyName === undefined) assign(place.holder, place.key, coerced);
@@ -206,7 +213,7 @@ export function mutates({ type = 'object', nullable, additionalProperties = true
 // Adds to a rule whatever the options and custom keywords ask for.
 export function extend(builder: Builder, rule: Rule, schema: SchemaObject, at: Position): void {
     const { opts, host } = builder;
-    const add = (name: string, value: unknown, isEffect = true) => {
+    const add = <Name extends keyof Extra>(name: Name, value: Extra[Name], isEffect = true) => {
         if (value === undefined) return;
         (rule.extra ??= {})[name] = value;
         builder.contextual = true;
@@ -238,29 +245,46 @@ export function extend(builder: Builder, rule: Rule, schema: SchemaObject, at: P
         }
     }
     if (custom.length > 0) add('custom', custom);
+    if (rule.extra?.custom || rule.extra?.$comment) builder.hooked = true;
 }
 
 function commentReporter({ opts: { $comment }, host, document }: Builder, comment: string, schemaPath: string): () => unknown {
     return () => (typeof $comment === 'function' ? $comment(comment, schemaPath, document.schema as SchemaObject) : host.log(comment));
 }
 
-function defaults(members: Loose, { useDefaults }: EngineOptions): ((visit: Visit) => void) | undefined {
-    const entries = Object.entries<Loose>(members ?? {}).flatMap(([key, member]) =>
-        member?.default === undefined ? [] : [{ key, fallback: copy(member.default), inherited: key in Object.prototype }]
-    );
-    if (entries.length === 0) return undefined;
-    return visit => {
-        const { place, value } = visit;
-        if (place === null || place.tentative) return;
-        for (const { key, fallback, inherited } of entries) {
-            const current = inherited && !Object.hasOwn(value, key) ? undefined : value[key];
-            if (current === undefined || (useDefaults === 'empty' && (current === null || current === '')))
-                assign(value, key, copy(fallback));
-        }
-    };
+export interface Default {
+    key: string;
+    value: unknown;
+    inherited: boolean;
+    empty: boolean;
 }
 
-function discriminator(builder: Builder, rule: Rule, schema: SchemaObject, at: Position): unknown {
+// eslint-disable-next-line unicorn/prefer-structured-clone -- a Date has to become its string, as it does in Ajv
+const asJson = (value: unknown) => (isContainer(value) ? JSON.parse(JSON.stringify(value)) : value);
+
+function defaults(members: Loose, { useDefaults }: EngineOptions): Default[] | undefined {
+    const entries = Object.entries<Loose>(members ?? {})
+        .filter(([, member]) => member?.default !== undefined)
+        .map(([key, member]) => ({
+            key,
+            value: asJson(member.default),
+            inherited: key in Object.prototype,
+            empty: useDefaults === 'empty'
+        }));
+    return entries.length === 0 ? undefined : entries;
+}
+
+export function lacks(holder: Loose, { key, inherited, empty }: Default): boolean {
+    const current = inherited && !Object.hasOwn(holder, key) ? undefined : holder[key];
+    return current === undefined || (empty && (current === null || current === ''));
+}
+
+export function fillDefaults({ place, value }: Visit, entries: Default[]): boolean {
+    if (place?.tentative === false) for (const entry of entries) if (lacks(value, entry)) assign(value, entry.key, copy(entry.value));
+    return false;
+}
+
+function discriminator(builder: Builder, rule: Rule, schema: SchemaObject, at: Position): Extra['discriminator'] {
     if (kindOf(schema.discriminator) !== OBJECT) throw new Error('discriminator value must be ["object"]');
     const { propertyName: tag, mapping } = schema.discriminator;
     if (typeof tag !== 'string') throw refuse('requires propertyName');
@@ -305,22 +329,23 @@ function customKeyword(
     if (validateSchema && !validateSchema(value)) host.invalidKeyword(keyword, pathOf(rule), validateSchema.errors!);
     if (!reference && !hasType(value)) throw new Error(`${keyword} value must be ${JSON.stringify(schemaTypes)}`);
 
-    const it = { self: host.self, opts, schema, errSchemaPath: pathOf(rule), baseId: at.scope?.resource.uri ?? builder.document.uri };
-    const fail = (visit: Visit, operand: unknown, causes: Result = null) => {
-        const context = { keyword, schema: value, schemaCode: operand, parentSchema: schema, params: {}, it };
-        const { message = `must pass "${keyword}" keyword validation`, params = {} } = definition.error ?? {};
-        const error = visit.error(
-            keyword,
-            typeof params === 'function' ? params(context) : { ...params },
-            typeof message === 'function' ? message(context) : message
-        );
-        return visit.add(append(causes, [error]));
-    };
+    let compositeRule: true | undefined;
+    for (let outer: Rule | null = rule; outer; outer = outer.parent)
+        if (/^(?:(?:any|one)Of\/|not|if|contains|propertyNames)$/.test(outer.keyword)) compositeRule = true;
+    const baseId = at.scope?.resource.uri ?? builder.document.uri;
+    const it = { self: host.self, opts, schema, errSchemaPath: pathOf(rule), baseId, compositeRule };
+    const [message = `must pass "${keyword}" keyword validation`, params = {}] = [definition.error?.message, definition.error?.params].map(
+        part =>
+            typeof part === 'function' ? part({ keyword, schema: value, schemaCode: value, parentSchema: schema, params: {}, it }) : part
+    );
+    if (typeof message !== 'string' || params.constructor?.name !== 'Object')
+        throw new Error(`Keyword "${keyword}" uses Ajv's code generator, which is not supported by @modelcontextprotocol/schema`);
+    const fail = (visit: Visit, causes: Result = null) => visit.add(append(causes, [visit.error(keyword, copy(params), message)]));
     if (definition.macro) {
         const expansion = builder.rule(definition.macro.call(host.self, value, schema, it), rule, keyword, '', at);
         return visit => {
             const causes = visit.operand(expansion, visit.mode === FIRST ? BRANCH : visit.mode, true);
-            return causes !== null && fail(visit, value, causes);
+            return causes !== null && fail(visit, causes);
         };
     }
 
@@ -329,7 +354,7 @@ function customKeyword(
     const dataOnly = (definition.compile && !reference) || definition.schema === false;
     const run = (visit: Visit, operand = value) => {
         const place = visit.place!;
-        if (reference && !(hasType(operand) && (validateSchema?.(operand) ?? true))) return fail(visit, operand);
+        if (reference && !(hasType(operand) && (validateSchema?.(operand) ?? true))) return fail(visit);
         if (definition.errors !== false) validate.errors = null;
         const valid = validate.apply(
             place.run.self,
@@ -340,7 +365,7 @@ function customKeyword(
             visit.refresh();
         }
         if (definition.valid ?? valid) return false;
-        if (definition.errors === false || !Array.isArray(validate.errors)) return fail(visit, operand);
+        if (definition.errors === false || !Array.isArray(validate.errors)) return fail(visit);
         const errors: ErrorObject[] = [...validate.errors];
         for (const error of errors) {
             error.instancePath ??= place.path();

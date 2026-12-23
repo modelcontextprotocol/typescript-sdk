@@ -12,6 +12,10 @@ const gc = runInNewContext('gc');
 
 /** Enough for the bounded tables in the engine and in V8 to fill and be cleared. */
 const REQUESTS = 25_000;
+/** Enough to fill the window of schemas that SchemaValidator keeps. */
+const WARM_UP = 15_000;
+/** The tables fill and are cleared in turn, so the heap is taken at its lowest over this many requests. */
+const CYCLE = 10_000;
 /** In bytes. A retained schema costs over twenty times this. */
 const NOISE = 100;
 
@@ -37,20 +41,23 @@ function growthPerRequest(
     requests = REQUESTS
 ): number {
     function heapAfter(count: number) {
-        for (let request = 0; request < count; request++) {
+        let lowest = Infinity;
+        for (let request = 1; request <= count; request++) {
             const shape = shapes[request % shapes.length]!;
             const n = shape === 'equal' ? 0 : ++serial;
             const validate = compile(SHAPES[shape](n));
             const valid = { [`a${n}`]: `c${n}` };
             // Enough calls for combinations to be fused.
             for (let call = 0; call < 30; call++) validate(call % 10 ? valid : { b: 1 });
+            if (request % 500 !== 0 || request <= count - CYCLE) continue;
+            // V8 keeps generated code and regular expressions through a few collections.
+            for (let i = 0; i < 3; i++) gc();
+            lowest = Math.min(lowest, process.memoryUsage().heapUsed);
         }
-        // V8 keeps generated code and regular expressions through a few collections.
-        for (let i = 0; i < 3; i++) gc();
-        return process.memoryUsage().heapUsed;
+        return lowest;
     }
     // The last request keeps whatever compiles alive until it has been measured.
-    const [before, after] = [heapAfter(1000), heapAfter(requests), heapAfter(1)];
+    const [before, after] = [heapAfter(Math.min(requests, WARM_UP)), heapAfter(requests), heapAfter(1)];
     return (after - before) / requests;
 }
 
@@ -68,7 +75,7 @@ describe.each([false, 'always'] as const)('eval %s', mode => {
         expect(growthPerRequest(['equal', 'unique', 'embedded $id'], schema => ajv.compile(schema))).toBeLessThan(NOISE);
     });
 
-    test('an instance keeps a schema with an $id, as Ajv does', () => {
+    test('an instance keeps a schema with an $id', () => {
         const ajv = instance();
         expect(growthPerRequest(['unique $id'], schema => ajv.compile(schema), 2000)).toBeGreaterThan(20 * NOISE);
     });

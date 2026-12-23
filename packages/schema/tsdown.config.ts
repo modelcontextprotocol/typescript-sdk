@@ -17,6 +17,15 @@ const REFS = {
     )
 };
 
+/** Lets packages that require these files of Ajv's load when this one is installed under its name. */
+const STUBS = {
+    'codegen.cjs': 'exports.operators = {}; exports.Name = class {}; exports._ = exports.str = () => new exports.Name();',
+    'equal.cjs': `const differ = new (require('./index.cjs'))().compile({ type: 'array', uniqueItems: true });
+exports.default = (a, b) => !differ([a, b]);`,
+    'unsupported.cjs': `function unsupported() { throw new Error('Standalone code and JSON Type Definition are not supported by @modelcontextprotocol/schema'); }
+module.exports = unsupported.default = unsupported;`
+};
+
 export default defineConfig({
     failOnWarn: 'ci-only',
     entry: {
@@ -42,6 +51,7 @@ export default defineConfig({
             name: 'refs',
             generateBundle() {
                 for (const [name, source] of Object.entries(REFS)) this.emitFile({ type: 'asset', fileName: `refs/${name}`, source });
+                for (const [fileName, source] of Object.entries(STUBS)) this.emitFile({ type: 'asset', fileName, source });
             }
         }
     ],

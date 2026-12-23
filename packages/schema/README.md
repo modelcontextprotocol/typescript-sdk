@@ -2,7 +2,7 @@
 
 A JSON Schema validator with [Ajv](https://ajv.js.org) 8's API and error objects. It has no dependencies and works with or without `eval`, so it also runs in Cloudflare Workers. It supports JSON Schema 2020-12, 2019-09, draft-07 and draft-06.
 
-The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. [DESIGN.md](DESIGN.md) explains how it works.
+The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped it is about 55 kB, or 47 kB for the SDK entry alone. [DESIGN.md](DESIGN.md) explains how it works.
 
 ## With the MCP SDK
 
@@ -13,11 +13,23 @@ import { SchemaValidator } from '@modelcontextprotocol/client/validators/schema'
 const client = new Client({ name: 'client', version: '1.0.0' }, { jsonSchemaValidator: new SchemaValidator() });
 ```
 
-`@modelcontextprotocol/server/validators/schema` and `@modelcontextprotocol/schema/mcp` export it too. Servers take the same option, and `fromJsonSchema` takes the validator as its second argument. Verdicts and messages match the SDK's default Ajv provider, apart from the [differences from Ajv](#differences-from-ajv) and these:
+`@modelcontextprotocol/server/validators/schema` and `@modelcontextprotocol/schema/mcp` export it too. Servers take the same option, and `fromJsonSchema` takes the validator as its second argument. Verdicts and messages match the SDK's default Ajv provider, apart from the [differences from Ajv](#differences-from-ajv), the [limits on work and memory](#untrusted-schemas-and-data) and these:
 
-- Two schemas with the same `$id` are each validated as written. The Ajv provider reuses the first.
-- Only the last 256 schemas with an `$id` stay available to `$ref`. Other schemas are freed when you drop them.
-- A `$async` schema is validated like any other. The Ajv provider accepts every value for one.
+- A message adds the offending property name or the allowed values, as in `data must NOT have additional properties ("colour")`. It is cut short after about 10,000 characters.
+- Two schemas with the same `$id` are each validated as written.
+- Only the [first and the latest](#memory) schemas with an `$id` stay available to `$ref`. Other schemas are freed when you drop them.
+
+### Coming from the Workers default
+
+In Workers and browsers the SDK uses `@cfworker/json-schema`, which is more forgiving than Ajv and this package. Try your schemas before you switch: a Worker that compiles one of these in global scope fails to start, because `getValidator` throws.
+
+- `nullable` without `type`, as beside `anyOf` or `$ref`.
+- The older `id`, `required: true` and `exclusiveMinimum: true`.
+- An array in `items`, unless `$schema` names an older dialect.
+- A value of the wrong kind, such as `properties: []`, `properties: null`, `format: null`, `minLength: '1'` or `type: 'any'`.
+- A dangling `$ref`, or a `pattern` that is not valid with the `u` flag, even on a property that callers leave out.
+
+Some verdicts change too. The `time` format needs a time zone, `email` rejects `a@localhost`, `int32` and `byte` are checked, `nullable: true` admits `null`, and both `$dynamicRef` and keywords beside a draft-07 `$ref` apply.
 
 ## In place of Ajv
 
@@ -40,6 +52,14 @@ const validate = ajv.compile({ type: 'object', properties: { to: { type: 'string
 if (!validate({ to: 'nobody' })) console.log(ajv.errorsText(validate.errors)); // data/to must match format "email"
 ```
 
+The formats match version 3 of `ajv-formats`. Version 2, which RJSF and JSON Forms use, also accepts a `time` or `date-time` without a time zone, so keep that plugin if you rely on it. The real `ajv-formats` accepts an instance from this package, but needs a cast in TypeScript while Ajv's own types are installed.
+
+Replacing `ajv` everywhere with an npm alias or override works only for some packages. `ajv-formats`, `ajv-keywords`, `conf` and Fastify load. These do not work, whichever way you swap:
+
+- webpack's `schema-utils`, Spectral and `ajv-errors`, which define keywords with `code`.
+- RJSF's precompiled validators, and the standalone modes of Fastify and `fast-json-stringify`.
+- `ajv-draft-04`, and anything else that imports a file that this package lacks, such as `dist/core`, `dist/compile/names`, `dist/compile/ref_error`, `dist/runtime/uri`, `dist/runtime/ucs2length` or `lib/refs`. The `formats` entry has no `fullFormats`.
+
 ## Cloudflare Workers and `eval`
 
 Generated code only makes busy schemas faster. Workers allow it in global scope, from compatibility date 2025-06-01, so compile the schemas you know there, as the [example Worker](example/worker.ts) does. A schema that arrives in a request is validated without it.
@@ -59,10 +79,10 @@ To keep startup short, `'eager'` covers only the first 250 or so subschemas in a
 
 Compiling fresh schema objects for every request does not make memory grow. A validator is freed with its schema, unless the schema has an `$id`:
 
-- `SchemaValidator` keeps the last 256 of those.
-- An Ajv class keeps all of them, as Ajv does, at a few kB each, until you call `removeSchema`. Set `addUsedSchema: false` to keep none.
+- `SchemaValidator` keeps the first 256 and the latest 256 of those, up to about 500 kB of JSON for each group.
+- This package's `Ajv` classes keep all of them, at a few kB each, until you call `removeSchema`. Set `addUsedSchema: false` to keep none.
 
-Equal schemas share their compiled form through a table of bounded size.
+Equal schemas share their compiled form through a table of bounded size. If a schema's compiled form is very large, or large for its text, `SchemaValidator` may keep only the text and compile it again when it is used.
 
 ## Performance
 
@@ -74,46 +94,78 @@ Equal schemas share their compiled form through a table of bounded size.
 These throw:
 
 - Ajv's code generator: `_`, `str`, `KeywordCxt` and the like, and the `code.source` and `code.process` options.
-- Compiling a schema that uses a keyword with `code` or a generated error. That rules out `ajv-errors`, and `typeof`, `regexp`, `transform`, `patternRequired`, `deepRequired` and `select` from `ajv-keywords`. Keywords with `validate`, `compile` or `macro` work, and so does the real `ajv-formats`.
+- Compiling a schema that uses a keyword with `code` or a generated error. That rules out `ajv-errors`, and `typeof`, `regexp`, `transform`, `patternRequired`, `deepRequired` and `select` from `ajv-keywords`. Keywords with `validate`, `compile` or `macro` work, and so does `fjs_type`, which Fastify's serializer adds.
 - Compiling a schema that uses an asynchronous keyword or format. Other `$async` schemas work.
-- JSON Type Definition, standalone code, draft-04 (`schemaId: 'id'`), and imports of Ajv's other files.
+- JSON Type Definition, standalone code, draft-04 (`schemaId: 'id'`), and imports of most of Ajv's other files.
+- The `next` and `unevaluated` options in the draft-07 class. Use `Ajv2019` or `Ajv2020`.
 - A broken reference or malformed keyword in a subschema that Ajv skips because it has no effect, such as an `if` without `then` or `else`.
+- Validating with `coerceTypes: 'array'` when `unevaluatedItems` refers back to its own schema can wrap a value without end, which is a `RangeError`.
 
-These follow the specification where Ajv does not, so verdicts and errors can differ:
+These follow the specification, and verdicts and errors can differ from Ajv's:
 
 - `unevaluatedItems` and `unevaluatedProperties` beside `contains`, `if`, `anyOf`, `oneOf`, `dependentSchemas`, `discriminator` or a recursive `$ref`.
 - `$dynamicRef` and `$recursiveRef`.
-- `multipleOf` divides in decimal, so 0.3 is a multiple of 0.1.
+- `multipleOf` divides in decimal, so 0.3 is a multiple of 0.1, and 1 is not a multiple of `1 / 3`.
 - `toString`, `constructor`, `__proto__` and `""` are ordinary property names.
+- `__proto__` is kept in a `default`.
 - `const`, `enum` and `uniqueItems` compare objects without a prototype like any others.
 - `contains` and `uniqueItems` apply to every array, including an empty one or one shorter than its tuple.
 - The `$vocabulary` of a custom meta-schema counts.
-- An empty `enum` compiles, strict mode knows `$anchor`, an `$id` inside an unknown keyword is not an identifier, and a schema can refer to its own root with `addUsedSchema: false`.
+- An empty `enum` compiles, strict mode knows `$anchor`, and a schema can refer to its own root with `addUsedSchema: false`.
+- An `$id` or `$anchor` inside an unknown keyword gives way to one of the same name in a subschema.
+- Two schemas cannot share a name. That includes a root `$id` such as `#a` that a subschema repeats, or `https://example.com` beside `https://example.com/`.
 
 These differ without throwing:
 
-- The `uriResolver`, `next`, `unevaluated` and `dynamicRef` options are ignored, as are those that only tune generated code. Use `Ajv2019` or `Ajv2020` for the newer keywords.
+- `uriResolver.resolve` is asked where each reference points, but not about `$id`s, and `parse` and `serialize` are never called.
+- Options that only tune generated code or JSON Type Definition have no effect, and neither has `dynamicRef`.
 - A non-enumerable property of a plain object can be ignored unless it is required. Getters on class instances are seen.
 - The meta-schemas, including those in `dist/refs`, have no annotations, defaults or formats, so a `$ref` to one checks no formats and fills in no defaults.
 - Other schemas cannot refer to an `$id` inside a schema that has neither an `$id` nor a key itself, or to a schema that failed its meta-schema.
+- If `addSchema` is given a key such as `#/definitions/A` and a schema has that pointer itself, its `$ref` goes to its own definition. Ajv uses the added one.
 - Strict mode reports each finding once. Their order and exact location can differ, and so can `strictRequired` when neighbouring subschemas define the property.
-- Without `allErrors`, a failed branch that has both `if` and `patternProperties` can report more errors.
-- A `$data` reference that climbs too far may go unnoticed in a `$ref` target that is used at two depths.
+- Without `allErrors`, a schema that has both `if` and `patternProperties` can report more errors. An error under `propertyNames` can have a `propertyName` that Ajv leaves out.
+- The context that a keyword's `compile` or `macro` receives has only `self`, `opts`, `schema`, `baseId`, `errSchemaPath` and `compositeRule`, which does not see past a `$ref`.
+- `getSchema` with a pointer to a bare `$ref` gives the same verdicts, but its `schema` and `schemaPath`s start at that `$ref`.
+- `removeSchema` also drops the pointers that `getSchema` has compiled.
 - Coercion inside `propertyNames` never writes to the data.
+- A default that `removeAdditional` deletes again in a `dependencies` subschema counts as absent.
 - `ajv.RULES`, `ajv.scope` and `validate.evaluated` do not exist, `getKeyword` returns `true` for a built-in keyword, and `addFormats.get` can return a function where `ajv-formats` returns a `RegExp`.
-- `JSONSchemaType` accepts some schemas that Ajv's type rejects.
+- `JSONSchemaType` accepts some schemas that Ajv's type rejects. In TypeScript, a plugin that is typed against Ajv's own class, such as the real `ajv-formats`, needs a cast.
 
 As in Ajv, and unlike the specifications, keywords beside a `$ref` apply in draft-07 and draft-06, and the class decides the dialect of a referenced document.
 
 ## Untrusted schemas and data
 
+Use `SchemaValidator` for schemas or data from a peer that you do not trust. It limits its work and memory. At a limit, `getValidator` throws an `Error`, or the validator returns an invalid result, even under `not` or `if`. A validator never throws and never returns a promise.
+
+Schemas:
+
 - Nothing in a schema becomes code, other than as a quoted string or a number.
-- References that would take exponential time are cut short by remembering verdicts. A repeated failure is then summarised as one `$ref` error.
-- Options that change data, `verbose`, `$data`, custom keywords and `formatMinimum` with its siblings cannot remember verdicts. They throw a `RangeError` after too many steps.
-- After 100,000 errors in one call, or fewer with very long paths, further lists of errors are shortened. The verdict is not affected.
-- `compile()` throws for a schema whose references expand it to many times its own size.
-- As in Ajv, a `pattern` can backtrack for a long time. Pass a linear-time engine as `code.regExp` to the Ajv classes to prevent that.
-- As in Ajv, very deep data or an endless chain of references can throw a `RangeError`.
+- A schema can have about 2 MB of JSON, 256 levels of nesting, and from a few thousand to 30,000 subschemas, depending on their keywords. What it refers to counts too.
+- Small schemas that refer to large ones share an allowance, which is restored whenever the caller yields.
+- A `pattern` can have 32,768 characters and 1,000 named groups.
+- A `$ref` to another schema goes to the first one that claimed the `$id`. An `$id` that has been forgotten can be claimed again, so compile trusted schemas first, or give untrusted ones their own instance.
+
+Data:
+
+- A call gets 5 million steps, and more for each value or 4 characters of its input: 256 each up to 32 million, or 16 each if that comes to more. Data that needs more is invalid even if it matches the schema, with a message that starts `data could not be validated`. Near the limit, that can depend on how much the validator has been used.
+- The same goes for data that is too deep for the stack. With Node 24's default, a recursive object can nest about 3,000 levels, and a recursive `anyOf` about 500.
+- `pattern` and `patternProperties` run in the package's own matcher. Most patterns take linear time even if they can match in very many ways, such as `^(a+)+$`. Lookarounds, backreferences and counted groups can use up the steps.
+- A `regex`, or a `uri-template` that is not a simple one, is invalid if it has more than 16,384 characters.
+- After about 1,000 errors in one call, further errors are left out. The verdict is not affected.
+
+Time and memory still grow in proportion to what a peer sends, so limit the size and number of its messages. The costliest 4 MB lists of tools that were tried take about 2 seconds to compile or keep about 60 MB in Node 24, and all fit in workerd with 128 MB. Calling every tool in such a list adds up to about 25 MB. These figures do not hold with `eval: 'always'`, which generates code for every schema.
+
+### With the classes
+
+This package's `Ajv` classes have fewer limits, and throw a `RangeError` for data that reaches one, or that is too deep for the stack.
+
+- They have no allowance of steps for a call, and run patterns with `RegExp`. Pass `code: { regExp: safeRegExp }` to give them the package's matcher.
+- `compile()` throws for a schema whose references expand it to several times the size of the documents involved.
+- References that would take exponential time are cut short by remembering verdicts, and a repeated failure is summarised as one `$ref` error. Options that change data, `verbose`, `$data`, custom keywords and `formatMinimum` with its siblings cannot remember verdicts, so they throw instead.
+- Errors stop at about 100,000 in one call, or fewer with very deep data.
+- Do not use options that change data with untrusted schemas. `useDefaults` lets a schema grow the data without limit, and data can nest only about 1,000 levels with it.
 
 ## Development
 

@@ -1,10 +1,12 @@
 // The compiled form of a schema. It holds no reference to the original, so later edits to that change nothing.
 import type { Site } from './errors';
+import type { DataReference, Default } from './extensions';
 import type { Fusion } from './fuse';
 import { ANY } from './kinds';
-import type { Loose } from './types';
+import type { Plan } from './settle';
+import type { Loose, SchemaObject } from './types';
 import { copy } from './values';
-import type { Step } from './walk';
+import type { Step, Visit } from './walk';
 
 // Rule.flags holds the kinds that the rule has keywords for, and these.
 export const CONST = 0x4_00;
@@ -16,8 +18,12 @@ export const UNEVALUATED = 0x40_00;
 
 // In a contextual schema: whatever the shared loops accept, the walker would accept without side effects.
 export const INERT = 0x80_00;
-// Inert once the defaults of its own properties are filled in.
-export const DEFAULTED = 0x40_00_00;
+
+export const isInert = (rule: Rule): boolean => (rule.flags & INERT) !== 0 || rule.keyword === '';
+
+// Properties from this rank on share one bit.
+export const LAST_RANK = 29;
+export const rankBit = (rank: number): number => 1 << Math.min(rank, LAST_RANK);
 
 // The first required properties weigh one bit each, and the rest weigh OVERFLOW.
 export const WEIGHED = 20;
@@ -101,6 +107,67 @@ export interface Limits {
     number: ((value: number) => unknown) | null;
 }
 
+export interface Pattern {
+    test(text: string): boolean;
+}
+
+export type Bound =
+    | `${'min' | 'max'}${'imum' | 'Length' | 'Items' | 'Properties'}`
+    | 'exclusiveMinimum'
+    | 'exclusiveMaximum'
+    | 'multipleOf';
+
+export interface Extra extends Partial<Record<Bound, number | DataReference>> {
+    enum?: DataReference;
+    const?: unknown;
+    pattern?: string | DataReference;
+    format?: string | DataReference;
+    regExp?: Pattern;
+    formatTest?: { kinds: number; test(v: Loose): unknown };
+    codeUnits?: boolean;
+    precision?: number;
+
+    uniqueItems?: boolean | DataReference;
+    prefixItems?: Rule[] | null;
+    additionalItems?: Rule | null;
+    unevaluatedItems?: Rule | null;
+    contains?: Rule | null;
+    minContains?: number;
+    maxContains?: number;
+    containsEvaluates?: boolean;
+    itemKinds?: number;
+
+    required?: string[] | DataReference;
+    propertyNames?: Rule | null;
+    patternProperties?: [Pattern, Rule][];
+    patternsRunOn?: boolean;
+    dependencies?: [string, string[] | Rule][];
+    dependentRequired?: [string, string[] | Rule][];
+    dependentSchemas?: [string, string[] | Rule][];
+    unevaluatedProperties?: Rule | null;
+    removeUndeclared?: boolean;
+    // The slots by name, if there are many.
+    index?: Map<string, Slot>;
+
+    // Only in contextual schemas.
+    source?: SchemaObject;
+    $comment?: (visit: Visit) => void;
+    itemDefaults?: Default[];
+    propertyDefaults?: Default[];
+    discriminator?: { tag: string; branches: Map<unknown, Rule> };
+    custom?: (Omit<Step, 'operand'> & { before?: string })[];
+
+    // Made on first use.
+    steps?: Step[];
+    placedSteps?: Step[];
+    properties?: Map<string, Rule>;
+    fusions?: Fusion[];
+    fused?: number;
+    plan?: Plan;
+    reach?: Set<string>;
+    quick?: (v: unknown) => boolean;
+}
+
 // One subschema.
 export class Rule {
     // Kinds that are valid without a closer look.
@@ -131,7 +198,7 @@ export class Rule {
     declare key: string;
     declare sites: Site | null;
     // The compiled values of the other keywords, by name, and whatever only the walker needs.
-    declare extra: (Record<string, Loose> & { steps?: Step[]; index?: Map<string, Slot> }) | null;
+    declare extra: Extra | null;
 
     constructor(parent: Rule | null, keyword: string, key: string, type: unknown, types: number) {
         this.pass = types;

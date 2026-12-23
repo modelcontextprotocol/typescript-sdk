@@ -1,4 +1,6 @@
 // Ajv's error objects. Their constant text is built when a keyword first fails.
+import { cache } from './growth';
+import { charge, meter } from './meter';
 import type { Rule } from './rule';
 import type { ErrorObject, Loose } from './types';
 import { escapeKey } from './values';
@@ -20,6 +22,8 @@ export interface Site {
 
 export function pathOf({ parent, keyword, key }: Rule): string {
     if (parent === null) return keyword;
+    // A metered validator's paths are never shown, and all of them together can be far longer than the schema.
+    if (meter.running) return '#';
     return `${pathOf(parent)}/${keyword}${keyword.endsWith('/') ? encodeURIComponent(escapeKey(key).toWellFormed()) : ''}`;
 }
 
@@ -55,16 +59,15 @@ export function describe(keyword: string, p: Params): string {
 }
 
 function addSite(rule: Rule, keyword: string, params: Params): Site {
-    return (rule.sites = { keyword, schemaPath: `${pathOf(rule)}/${keyword}`, message: describe(keyword, params), next: rule.sites });
+    const site = { keyword, schemaPath: `${pathOf(rule)}/${keyword}`, message: describe(keyword, params), next: rule.sites };
+    return cache(rule, 'sites', site, 8 + (site.message.length >> 3));
 }
 
-export const error = (schemaPath: string, keyword: string, params: Params, message: string): ErrorObject => ({
-    instancePath: '',
-    schemaPath,
-    keyword,
-    params,
-    message
-});
+export function error(schemaPath: string, keyword: string, params: Params, message: string): ErrorObject {
+    effort.errors++;
+    charge(6);
+    return { instancePath: '', schemaPath, keyword, params, message };
+}
 
 export function siteOf(rule: Rule, keyword: string, params: Params): Site {
     let site = rule.sites;
@@ -80,27 +83,26 @@ export function fail(rule: Rule, keyword: string, params: Params): ErrorObject[]
 
 export function append(errors: Result, more: Result): Result {
     if (errors === null) return more;
-    if (more !== null) for (let i = 0; i !== more.length; i++) errors.push(more[i]!);
+    if (more === null || surplus(more)) return errors;
+    charge(more.length >> 2);
+    for (let i = 0; i !== more.length; i++) errors.push(more[i]!);
     return errors;
 }
 
-// A small schema and small data can multiply into millions of errors. Past this many in one call, long lists are cut short.
-export const MAX_ERRORS = 100_000;
+// Whether to leave errors out of a list that has others. If so, they no longer count.
+export function surplus({ length }: ErrorObject[]): boolean {
+    if (effort.errors - length <= meter.maxErrors) return false;
+    effort.errors -= length;
+    return true;
+}
+
 const LONG = 16;
 // Each error is visited at every level above it, so many errors in deep data are cut short too.
-const MAX_MOVES = 3_000_000;
-
-function ration(errors: ErrorObject[]): void {
-    let fresh = 0;
-    for (const error of errors) if (error.instancePath.length === 0) fresh++;
-    if ((fresh > LONG && effort.errors > MAX_ERRORS) || (effort.moves += errors.length) > MAX_MOVES) errors.length = LONG;
-    effort.errors += fresh;
-    effort.steps++;
-}
+const MOVES_PER_ERROR = 30;
 
 // Moves errors from a member of a value up to the value.
 export function under(segment: string, errors: ErrorObject[]): ErrorObject[] {
-    if (errors.length > LONG) ration(errors);
+    if (errors.length > LONG && (effort.moves += errors.length) > MOVES_PER_ERROR * meter.maxErrors) errors.length = LONG;
     for (let i = 0; i !== errors.length; i++) {
         const error = errors[i]!;
         error.instancePath = error.instancePath.length === 0 ? segment : segment + error.instancePath;
