@@ -45,8 +45,8 @@ function tables(results: Results) {
 
     function cell(scenario: string, id: string, metric: string): Cell {
         if (metric === 'gzip') return [results.libraries.find(l => l.id === id)!.gzip];
-        // A runtime's name alone means the geometric mean over the servers.
-        if (scenario !== 'node' && scenario !== 'bun')
+        // Without a server's id, these mean the geometric mean over the servers.
+        if (!['node', 'bun', 'sdk'].includes(scenario))
             return results.samples[`${scenario}/${id}/${metric}`] ?? results.failures[`${scenario}/${id}`];
         const each = servers.map(s => results.samples[`${scenario}:${s.id}/${id}/${metric}`]!);
         return each[0]?.map((_, i) => Math.exp(each.reduce((sum, s) => sum + Math.log(s[i]!), 0) / each.length));
@@ -218,21 +218,29 @@ ${table({ 'node-setup': '' }, [
 
 ## Through the MCP SDK's interface
 
-${focus.name}, through \`getValidator\` on one shared provider, against the SDK's two providers as it ships them. Its cfworker provider stops at the first error, and its Ajv provider collects them all. On a server, tools declared with Zod never reach the provider.
+Through \`getValidator\` on one shared provider, against the SDK's two providers as it ships them. Its cfworker provider stops at the first error, and its Ajv provider collects them all. On a server, tools declared with Zod never reach the provider.
 
 The request column is the cost of writing JSON Schemas inline in a handler that runs on every request: get a validator for a new copy of each of the ${focus.schemas} schemas, then validate one payload. A server that makes its validators once does not pay it.
 
-In Node:
+In Node, as the geometric mean over the servers:
 
-${table({ 'sdk-node': '' }, [...sdk, rebuild])}
+${table({ sdk: '' }, sdk)}
 
-In workerd, with validators made in global scope:
+${focus.name} alone:
+
+${table({ [`sdk:${focus.id}`]: '' }, [...sdk, rebuild])}
+
+In workerd, with validators made in global scope. ${focus.name}:
 
 ${table({ 'sdk-startup': '' }, [...sdk, ...coldWorker])}
 
-In workerd, with validators made in each request:
+Playwright:
 
-${table({ 'sdk-precompile': ' with `precompile`', 'sdk-request': '' }, [rebuild])}
+${table({ 'small-sdk': '' }, sdk)}
+
+${focus.name} in workerd, with validators made in each request:
+
+${table({ 'sdk-request': '' }, [rebuild])}
 
 ## Other use cases
 
@@ -250,7 +258,7 @@ ${table({ 'gateway-distinct': '' }, gateway)}
 
 ### Schemas that arrive in requests
 
-In workerd, one long-lived instance or provider compiles a schema that it has not seen, calls it once and drops the validator. Memory that keeps growing means that the schemas are being retained.
+In workerd, one long-lived instance or provider compiles a schema that it has not seen, calls it once and drops the validator. Memory that keeps growing means that the schemas are being retained. These schemas differ by one property name. In a separate run where each also had its own enum and pattern and was sent invalid data, this package's provider grew the heap by up to 14 MB before levelling off.
 
 ${table({ churn: '' }, [
     ['Copy, compile and call', 'compile'],

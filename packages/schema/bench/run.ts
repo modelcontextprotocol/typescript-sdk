@@ -139,12 +139,17 @@ for (let round = 1; round <= rounds; round++) {
                 }
             }
         }
+        for (const { id, kind, file } of contenders) {
+            if (kind !== 'provider' || !suite.tools) continue;
+            for (const workloads of sdk)
+                record(`sdk:${suite.id}/${id}`, inProcess('node', 'speed', file, { cases: casesOf(suite.id), workloads }));
+        }
     }
     console.error(`round ${round}/${rounds}: setup cost, workerd and SDK providers`);
     for (const { id, kind, phases, file } of contenders) {
         const inNode = (workloads: Workload[]) => inProcess('node', 'speed', file, { cases, workloads });
         if (kind === 'baseline' || isTimed({ id, kind })) record(`node:${results.focus}/${id}`, inNode(['parse']));
-        if (kind !== 'library') record(`sdk-node/${id}`, inNode(['rebuild']));
+        if (kind !== 'library') record(`sdk:${results.focus}/${id}`, inNode(['rebuild']));
         if (kind === 'baseline') {
             await inWorker(`sdk-request/${id}`, file, { cases, workloads: ['rebuild'] });
             for (let i = 0; i < 3; i++) await inWorker(`workerd/${id}`, file, cold);
@@ -154,7 +159,6 @@ for (let round = 1; round <= rounds; round++) {
             for (let i = 0; i < 3; i++) record(`${runtime}-setup/${id}`, inProcess(runtime, 'cold', file, cold));
         }
         record(`node-setup/${id}`, inProcess('node', 'setup', file, { cases: distinct, workloads: [] }));
-        if (kind === 'provider') for (const workloads of sdk) record(`sdk-node/${id}`, inNode(workloads));
         for (const phase of phases) {
             const key = `${kind === 'provider' ? 'sdk' : 'workerd'}-${phase}/${id}`;
             if (kind === 'provider' && phase !== 'startup') {
@@ -163,7 +167,8 @@ for (let round = 1; round <= rounds; round++) {
             }
             for (const workloads of kind === 'provider' ? sdk : [verdicts, messages]) {
                 await inWorker(key, file, { cases, workloads, phase });
-                if (kind === 'library' && small.length) await inWorker(`small-${phase}/${id}`, file, { cases: small, workloads, phase });
+                if (small.length)
+                    await inWorker(`small-${kind === 'provider' ? 'sdk' : phase}/${id}`, file, { cases: small, workloads, phase });
             }
             for (let i = 0; i < 3; i++) await inWorker(key, file, { ...cold, phase });
         }
