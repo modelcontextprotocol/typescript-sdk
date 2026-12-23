@@ -1106,18 +1106,17 @@ function warnCredentialInvalidation(provider: OAuthClientProvider, error: OAuthE
  * This can be used as a single entry point for all authorization functionality,
  * instead of linking together the other lower-level functions in this module.
  *
- * Overlapping calls on one provider object share a single token refresh and its outcome.
+ * A call that needs a token refresh while one is running for the same provider object and
+ * resource shares its outcome.
  */
 export async function auth(provider: OAuthClientProvider, options: AuthOptions): Promise<AuthResult> {
-    const authorize = () => authWithRecovery(provider, options);
-    // A code exchange and a forced sign-in never send the refresh token.
-    if (options.authorizationCode !== undefined || options.forceReauthorization) return authorize();
-    return shareRefresh(provider, (options as InternalAuthOptions).rejectedAccessToken, authorize);
+    const run: Promise<AuthResult> = authWithRecovery(provider, options, () => run);
+    return run;
 }
 
-async function authWithRecovery(provider: OAuthClientProvider, options: AuthOptions): Promise<AuthResult> {
+async function authWithRecovery(provider: OAuthClientProvider, options: AuthOptions, run: () => Promise<AuthResult>): Promise<AuthResult> {
     try {
-        return await authInternal(provider, options);
+        return await authInternal(provider, options, run);
     } catch (error) {
         // Handle recoverable error types by invalidating credentials and retrying
         if (error instanceof OAuthError) {
@@ -1128,7 +1127,7 @@ async function authWithRecovery(provider: OAuthClientProvider, options: AuthOpti
                 // real invalid_client.
                 await provider.invalidateCredentials?.('client');
                 await provider.invalidateCredentials?.('tokens');
-                return await authInternal(provider, options);
+                return await authInternal(provider, options, run);
             } else if (error.code === OAuthErrorCode.InvalidGrant || error.code === OAuthErrorCode.InvalidDpopProof) {
                 // invalid_dpop_proof on refresh typically means the stored refresh token is bound
                 // (RFC 9449 §5) to a DPoP key this process no longer holds — e.g. a non-extractable
@@ -1136,7 +1135,7 @@ async function authWithRecovery(provider: OAuthClientProvider, options: AuthOpti
                 // drop it and fall through to a fresh authorization.
                 warnCredentialInvalidation(provider, error, 'tokens');
                 await provider.invalidateCredentials?.('tokens');
-                return await authInternal(provider, options);
+                return await authInternal(provider, options, run);
             }
         }
 
@@ -1189,8 +1188,10 @@ async function authInternal(
         resourceMetadataUrl,
         fetchFn,
         skipIssuerMetadataValidation,
-        forceReauthorization
-    }: AuthOptions
+        forceReauthorization,
+        rejectedAccessToken
+    }: InternalAuthOptions,
+    run: () => Promise<AuthResult>
 ): Promise<AuthResult> {
     const logger = guardLogger(provider.sdkLogger);
     // SEP-837 / SEP-2207: resolve spec defaults for the DCR body. determineScope()
@@ -1429,7 +1430,29 @@ async function authInternal(
 
     // SEP-2352: a refresh_token stamped for a different authorization server reads back
     // as `undefined`, so it is never POSTed to this AS's token endpoint.
-    let tokens = discardIfIssuerMismatch(await provider.tokens(infoCtx), issuer, { logger });
+    const readTokens = async () => discardIfIssuerMismatch(await provider.tokens(infoCtx), issuer, { logger });
+    const flow = { authorizationServerUrl, metadata, clientInformation, resource, resolvedScope, infoCtx, fetchFn, forceReauthorization };
+    const authorize = (tokens: StoredOAuthTokens | undefined) => refreshOrSignIn(provider, tokens, flow);
+    // A forced sign-in never sends the refresh token.
+    if (forceReauthorization) return authorize(await readTokens());
+    return shareRefresh(provider, { target: `${issuer} ${resource}`, rejectedAccessToken, run: run(), readTokens, authorize });
+}
+
+async function refreshOrSignIn(
+    provider: OAuthClientProvider,
+    tokens: StoredOAuthTokens | undefined,
+    flow: Pick<AuthOptions, 'fetchFn' | 'forceReauthorization'> & {
+        authorizationServerUrl: string | URL;
+        metadata: AuthorizationServerMetadata | undefined;
+        clientInformation: OAuthClientInformationMixed;
+        resource: string | URL | undefined;
+        resolvedScope: string | undefined;
+        infoCtx: OAuthClientInformationContext;
+    }
+): Promise<AuthResult> {
+    const { authorizationServerUrl, metadata, clientInformation, resource, resolvedScope, infoCtx, fetchFn, forceReauthorization } = flow;
+    const { issuer } = infoCtx;
+    const logger = guardLogger(provider.sdkLogger);
     if (tokens && tokens.issuer === undefined) {
         // SEP-2352 back-stamp: bind a legacy unstamped token set to the first-resolved AS
         // so the stamp check is effective from the next call onward.
@@ -1497,7 +1520,7 @@ async function authInternal(
         metadata,
         clientInformation,
         state,
-        redirectUrl: provider.redirectUrl,
+        redirectUrl: provider.redirectUrl!,
         scope: resolvedScope,
         resource,
         skipOfflineAccessConsentPrompt: provider.skipOfflineAccessConsentPrompt

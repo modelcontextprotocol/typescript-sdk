@@ -123,6 +123,10 @@ verifies('client-auth:refresh:shared-failure', async () => {
     expect(await twice('server_error')).toMatchObject([{ value: 'REDIRECT' }, { value: 'REDIRECT' }]);
     expect(provider.redirectToAuthorization).toHaveBeenCalledTimes(1);
     expect(await authorize()).toBe('AUTHORIZED');
+
+    provider.invalidateCredentials = () => void (provider.tokens = vi.fn());
+    expect(await twice('invalid_grant')).toMatchObject([{ value: 'REDIRECT' }, { value: 'REDIRECT' }]);
+    expect(provider.redirectToAuthorization).toHaveBeenCalledTimes(2);
 });
 
 verifies('client-auth:refresh:stalled', async () => {
@@ -164,4 +168,37 @@ verifies('client-auth:refresh:not-shared', async () => {
     expect(bob.refreshed).toHaveBeenCalledTimes(1);
     expect(await auth(shared, { serverUrl, fetchFn: alice.fetch, forceReauthorization: true })).toBe('REDIRECT');
     expect(await auth(shared, { serverUrl, fetchFn: alice.fetch, authorizationCode: 'code' })).toBe('AUTHORIZED');
+});
+
+verifies('client-auth:refresh:from-tokens', async () => {
+    const { provider, fetch, refreshed, authorize } = signedInUser();
+    const stored = provider.tokens;
+    let pending: Promise<unknown> | undefined;
+    provider.tokens = async ctx => {
+        if (!ctx) await (pending ??= authorize());
+        return stored();
+    };
+
+    await withOAuth(provider)(fetch)(serverUrl);
+    expect(refreshed).toHaveBeenCalledTimes(1);
+});
+
+verifies('client-auth:refresh:per-resource', async () => {
+    const { provider, fetch, refreshed, expire, authorize } = signedInUser();
+    const other = new URL('https://other.example.com/');
+    const fetchFn: FetchLike = async (url, init) =>
+        new URL(url).origin === other.origin ? Response.json({ resource: other, authorization_servers: [issuer] }) : fetch(url, init);
+    // Every 401 is held back until a refresh for the other resource has finished.
+    const late: FetchLike = async (url, init) => {
+        const response = await fetch(url, init);
+        if (response.status === 401) await auth(provider, { serverUrl: other, fetchFn });
+        return response;
+    };
+
+    expire();
+    await withOAuth(provider)(late)(serverUrl);
+    expect(refreshed).toHaveBeenCalledTimes(2);
+
+    expect(await Promise.all([authorize(), auth(provider, { serverUrl: other, fetchFn })])).toEqual(['AUTHORIZED', 'AUTHORIZED']);
+    expect(refreshed).toHaveBeenCalledTimes(4);
 });

@@ -3348,9 +3348,7 @@ describe('OAuth Authorization', () => {
             ...mockProvider,
             invalidateCredentials,
             clientInformation: vi.fn().mockResolvedValue({ client_id: 'test-client', client_secret: 'test-secret' }),
-            tokens: vi
-                .fn()
-                .mockImplementation(() => (invalidateCredentials.mock.calls.flat().includes('tokens') ? undefined : storedTokens)),
+            tokens: vi.fn().mockResolvedValueOnce(storedTokens).mockResolvedValue(undefined),
             saveTokens: vi.fn().mockResolvedValue(undefined),
             redirectToAuthorization: vi.fn(),
             saveCodeVerifier: vi.fn(),

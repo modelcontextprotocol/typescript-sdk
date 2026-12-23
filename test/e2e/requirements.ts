@@ -2434,7 +2434,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'client-auth:refresh:late-401': {
         source: 'sdk',
         behavior:
-            'A 401 for an access token that has already been replaced is retried with the stored token and causes no second refresh, on both HTTP transports and withOAuth.',
+            'With an interactive provider, a 401 for an access token that has already been replaced is retried with the stored token and causes no second refresh, on both HTTP transports and withOAuth.',
         transports: ['streamableHttp'],
         note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
     },
@@ -2458,9 +2458,21 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     },
     'client-auth:refresh:wait-limit': {
         source: 'sdk',
-        behavior: 'A call that has waited 60 seconds for a shared refresh rejects with SdkErrorCode.RequestTimeout.',
+        behavior: 'An auth() call that has waited 60 seconds for a shared refresh rejects with SdkErrorCode.RequestTimeout.',
         transports: ['streamableHttp'],
         note: 'This exercises the OAuth client; the matrix transport arg is ignored.'
+    },
+    'client-auth:refresh:from-tokens': {
+        source: 'sdk',
+        behavior: 'A provider whose tokens() awaits auth() before a request is sent refreshes once and does not wait on itself.',
+        transports: ['streamableHttp'],
+        note: 'The matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell.'
+    },
+    'client-auth:refresh:per-resource': {
+        source: 'sdk',
+        behavior: 'A running or finished refresh for one resource does not stand in for a refresh for another on the same provider.',
+        transports: ['streamableHttp'],
+        note: 'The matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell.'
     },
     'client-auth:refresh:not-shared': {
         source: 'sdk',

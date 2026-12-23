@@ -171,7 +171,7 @@ class PinnedResourceProvider extends MyOAuthProvider {
 
 ## Send requests in parallel
 
-Requests that hit an expired access token together share one refresh: the first refreshes, and the others wait and retry with the token it saves. If that refresh fails, they all get its outcome.
+When the provider holds a refresh token, requests that hit an expired access token together share one refresh: the first refreshes, and the others wait and retry with the token it saves. If that refresh fails, they all get its outcome.
 
 Sharing is per provider object, so pass the same one to every transport that uses the same tokens. Separate provider objects or processes can still send the same refresh token twice, and an authorization server that rotates refresh tokens may then sign the user out.
 
