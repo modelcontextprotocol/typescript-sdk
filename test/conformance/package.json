@@ -40,6 +40,7 @@
         "test:conformance:server:skills:2025": "for s in sep-2640-skills-enumeration sep-2640-skills-manifest sep-2640-skills-directory; do scripts/run-server-conformance.sh --scenario $s --spec-version 2025-11-25 --force || exit 1; done",
         "test:conformance:server:events": "export CONFORMANCE_CLI=\"node ${EVENTS_CONFORMANCE_DIR:?set EVENTS_CONFORMANCE_DIR to a built checkout of conformance#541}/dist/index.js\"; for s in events-discovery events-poll events-push events-webhook events-webhook-delivery; do scripts/run-server-conformance.sh --scenario $s --expected-failures ./expected-failures.yaml --timeout 60000 || exit 1; done",
         "test:conformance:server:run": "node --import tsx ./src/everythingServer.ts",
+        "test:conformance:server:dpop": "scripts/run-dpop-server-conformance.sh",
         "test:conformance:all": "pnpm run test:conformance:client:all && pnpm run test:conformance:server:all"
     },
     "devDependencies": {
