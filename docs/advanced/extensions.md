@@ -249,7 +249,7 @@ const adminUpdates: ServerExtension = {
 
 - **Call `next` once, before any other `await`.** That keeps messages in order without buffering them. A late or second call forwards nothing and is reported to `onerror`.
 - **Errors.** An error from middleware or from `next` rejects the send, or goes to `onerror` when nothing waits for it. Catching one from `next` doesn't suppress it. On an Events stream, a middleware error goes to the extension's `onerror` and skips that notification, or ends the stream if it was `active`.
-- **Dropping.** A dropped change notification doesn't evict the client's cache. A cancelled listen stream ends regardless. Always forward `notifications/cancelled`, `notifications/initialized` and `notifications/subscriptions/acknowledged`.
+- **Dropping.** A dropped change notification doesn't evict the client's cache. Always forward `notifications/cancelled`, `notifications/initialized` and `notifications/subscriptions/acknowledged`.
 - **Listen streams.** With middleware on `subscriptions/listen` or a notification it carries, `createMcpHandler` keeps that server instance connected until the stream ends, so the factory must return a new one each time. A change notification runs middleware once per subscription on HTTP, and once for all of them on stdio. On both, the empty result that ends a stream at shutdown skips the server's middleware.
 
 ## How middleware composes
