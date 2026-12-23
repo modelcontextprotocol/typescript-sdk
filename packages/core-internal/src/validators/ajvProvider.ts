@@ -14,12 +14,15 @@ import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator, JsonSche
 interface AjvLike {
     compile: (schema: unknown) => AjvValidateFunction;
     getSchema: (keyRef: string) => AjvValidateFunction | undefined;
+    removeSchema?: (schema: JsonSchemaType) => unknown;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     errorsText: (errors?: any) => string;
 }
 
 interface AjvValidateFunction {
     (input: unknown): boolean;
+    /** The schema this function was compiled from. */
+    schema?: unknown;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     errors?: any;
 }
@@ -36,6 +39,18 @@ function createDefaultAjvInstance(engineClass: typeof Ajv2020 | typeof Ajv2019 |
     });
     addFormats(ajv);
     return ajv;
+}
+
+function isSameSchema(a: unknown, b: unknown): boolean {
+    return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Compiles in `engine` itself, replacing any schema it holds under the same `$id`: Ajv refuses a second one. */
+function compileInPlace(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
+    if (schema.$id !== undefined) {
+        engine.removeSchema?.(schema);
+    }
+    return engine.compile(schema);
 }
 
 /**
@@ -129,9 +144,19 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
         return (this._ajvDraft7 ??= createDefaultAjvInstance(Draft7Ajv));
     }
 
-    private _compileWithoutId(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
-        if (this._userAjv) {
+    private _compileWithId(schema: JsonSchemaType, id: string, engine: AjvLike): AjvValidateFunction {
+        const registered = engine.getSchema(id);
+        if (!registered) {
             return engine.compile(schema);
+        }
+        // Another schema can carry the same $id: a second tool's, or a newer version of this one.
+        return registered.schema === undefined || isSameSchema(registered.schema, schema) ? registered : this._compileAlone(schema, engine);
+    }
+
+    /** Compiles a schema without registering it in the shared engine, unless it needs that engine. */
+    private _compileAlone(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
+        if (this._userAjv) {
+            return compileInPlace(schema, engine);
         }
         let validate = this._compiled.get(schema);
         if (!validate) {
@@ -143,7 +168,7 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
                 if (!(error instanceof Draft7Ajv.MissingRefError && error.missingSchema && engine.getSchema(error.missingRef))) {
                     throw error;
                 }
-                validate = engine.compile(schema);
+                validate = compileInPlace(schema, engine);
             }
             this._compiled.set(schema, validate);
         }
@@ -154,8 +179,8 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
         const engine = this._engineFor(schema);
         const ajvValidator =
             '$id' in schema && typeof schema.$id === 'string'
-                ? (engine.getSchema(schema.$id) ?? engine.compile(schema))
-                : this._compileWithoutId(schema, engine);
+                ? this._compileWithId(schema, schema.$id, engine)
+                : this._compileAlone(schema, engine);
 
         return (input: unknown): JsonSchemaValidatorResult<T> => {
             const valid = ajvValidator(input);
