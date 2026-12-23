@@ -161,7 +161,10 @@ export class UriTemplate {
         if (part.names.length > 1) {
             const values = part.names.map(name => variables[name]).filter(v => isDefined(v));
             if (values.length === 0) return '';
-            return values.map(v => (Array.isArray(v) ? v[0] : v)).join(',');
+            const items = values.map(v => (Array.isArray(v) ? v[0] : v));
+            if (part.operator !== '' || part.exploded) return items.join(',');
+            // match() splits {a,b} on commas, so a comma inside a value must be escaped.
+            return items.map(item => String(item ?? '').replaceAll(',', '%2C')).join(',');
         }
 
         const value = variables[part.name];
@@ -222,10 +225,10 @@ export class UriTemplate {
 
     private literalToRegExp(literal: string): string {
         // A URI percent-encodes spaces and non-ASCII characters (RFC 6570 section 3.1); lone surrogates have no encoding.
-        return this.escapeRegExp(literal).replaceAll(/[^!-~\p{Surrogate}]/gu, char => `(?:${char}|${encodeURIComponent(char)})`);
+        return this.escapeRegExp(literal).replaceAll(/[^!-~\uD800-\uDFFF]/gu, char => `(?:${char}|${encodeURIComponent(char)})`);
     }
 
-    private partToRegExp(part: ExpressionPart): Array<{ pattern: string; name: string }> {
+    private partToRegExp(part: ExpressionPart): Array<{ pattern: string; name: string; splitInto?: string[] }> {
         const patterns: Array<{ pattern: string; name: string }> = [];
 
         // Validate variable name length for matching
@@ -253,6 +256,11 @@ export class UriTemplate {
                 });
             }
             return patterns;
+        }
+
+        if (part.operator === '' && !part.exploded && part.names.length > 1) {
+            // Undefined variables expand to nothing (RFC 6570 section 3.2.1), so there may be fewer values than names.
+            return [{ pattern: `([^/,]+(?:,[^/,]*){0,${part.names.length - 1}}?)`, name: part.name, splitInto: part.names }];
         }
 
         let pattern: string;
@@ -288,7 +296,7 @@ export class UriTemplate {
     match(uri: string): Variables | null {
         UriTemplate.validateLength(uri, MAX_TEMPLATE_LENGTH, 'URI');
         let pattern = '^';
-        const names: Array<{ name: string; exploded: boolean }> = [];
+        const names: Array<{ name: string; exploded: boolean; splitInto?: string[] }> = [];
 
         for (const [index, part] of this.parts.entries()) {
             if (typeof part === 'string') {
@@ -297,9 +305,9 @@ export class UriTemplate {
                 pattern += isSeparator ? this.escapeRegExp(part) : this.literalToRegExp(part);
             } else {
                 const patterns = this.partToRegExp(part);
-                for (const { pattern: partPattern, name } of patterns) {
+                for (const { pattern: partPattern, name, splitInto } of patterns) {
                     pattern += partPattern;
-                    names.push({ name, exploded: part.exploded });
+                    names.push({ name, exploded: part.exploded, splitInto });
                 }
             }
         }
@@ -313,9 +321,13 @@ export class UriTemplate {
 
         const result: Variables = {};
         for (const [i, name_] of names.entries()) {
-            const { name, exploded } = name_!;
+            const { name, exploded, splitInto } = name_!;
             // A `;` parameter expanded from an empty string has no `=` group.
             const value = match[i + 1] ?? '';
+            if (splitInto) {
+                for (const [j, item] of value.split(',').entries()) result[splitInto[j]!] = item;
+                continue;
+            }
             const cleanName = name.replace('*', '');
 
             result[cleanName] = exploded && value.includes(',') ? value.split(',') : value;

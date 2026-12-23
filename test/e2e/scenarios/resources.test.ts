@@ -286,6 +286,27 @@ verifies('typescript:resources:read:template-path-style', async ({ transport }: 
     expect(result.contents).toEqual([{ uri: 'file:///docs/intro;lang=en;version=2', text: 'intro in en, version 2' }]);
 });
 
+verifies('typescript:resources:read:template-multi-variable', async ({ transport }: TestArgs) => {
+    const makeServer = () => {
+        const s = new McpServer({ name: 's', version: '0' });
+        const template = new ResourceTemplate('data://users/{id,format}', { list: undefined });
+        s.registerResource('user', template, {}, (uri, { id, format = 'text' }) => ({
+            contents: [{ uri: uri.href, text: `${id} as ${format}` }]
+        }));
+        return s;
+    };
+    const client = newClient();
+    await using _ = await wire(transport, makeServer, client);
+
+    for (const { uri, text } of [
+        { uri: 'data://users/42,json', text: '42 as json' },
+        { uri: 'data://users/42', text: '42 as text' }
+    ]) {
+        const result = await client.readResource({ uri });
+        expect(result.contents).toEqual([{ uri, text }]);
+    }
+});
+
 verifies('resources:list-changed', async ({ transport }: TestArgs) => {
     let server!: McpServer;
     const makeServer = () => {

@@ -31,6 +31,13 @@ const EVENTS_CELLS = {
 } as const;
 
 export const REQUIREMENTS: Record<string, Requirement> = {
+    'server-card:hosting': {
+        source: 'https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c/docs/discovery.md',
+        behavior: 'The AI Catalog leads to the Server Card, and a matching ETag answers 304.',
+        transports: ['streamableHttp'],
+        note: 'The card is plain HTTP, so the test hosts its own server.'
+    },
+
     // Tasks extension (io.modelcontextprotocol/tasks)
     'tasks:create:handle-then-completed': {
         source: TASKS_SPEC,
@@ -135,7 +142,7 @@ export const REQUIREMENTS: Record<string, Requirement> = {
     'extensions:registration:refused-method-names': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
-            'ctx.setRequestHandler refuses core request and notification names; use() and ctx.use throw a TypeError for a method they could never wrap: a notification, subscriptions/listen on a server, or a core request this side is never sent.',
+            'ctx.setRequestHandler refuses core request and notification names; use() and ctx.use throw a TypeError for a method they could never wrap: a notification, subscriptions/listen, the handshake on a client, or a core request a server is never sent.',
         transports: ['inMemory'],
         note: 'local API; the transport plays no part'
     },
@@ -143,6 +150,37 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
         behavior:
             'Middleware on a request runs extension middleware first, in extension order, then middleware the application adds with use(), then the handler.'
+    },
+    'extensions:middleware:outgoing:meta': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: "Client middleware on tools/call can add _meta that reaches the server and read the _meta of the server's result."
+    },
+    'extensions:middleware:outgoing:early-return': {
+        source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
+        behavior: 'Client middleware that returns without calling next answers the caller, and the server is not called.'
+    },
+    'typescript:extensions:middleware:outgoing:input-required': {
+        source: 'sdk',
+        behavior:
+            'Client middleware runs once around all the rounds of a multi-round-trip call; input_required reaches only a caller that allowed it.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'input_required exists on 2026-07-28 only'
+    },
+    'typescript:extensions:middleware:outgoing:param-headers': {
+        source: 'sdk',
+        behavior: 'Mcp-Param-* headers mirror the tool arguments as client middleware left them.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'Mcp-Param-* headers exist on 2026-07-28 over HTTP only'
+    },
+    'typescript:extensions:middleware:outgoing:shared-cache': {
+        source: 'sdk',
+        behavior:
+            'A client with middleware on a cacheable method caches its results for itself, and neither writes them to nor serves them from a shared store.',
+        addedInSpecVersion: '2026-07-28',
+        transports: ['entryModern'],
+        note: 'cache hints exist on 2026-07-28 only'
     },
     'extensions:setup:async-failure-fails-connect': {
         source: 'https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371',
@@ -885,6 +923,10 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior:
             'A resource template with an RFC 6570 path-style expression such as {;lang,version} passes each ;name=value parameter to the resource function.'
+    },
+    'typescript:resources:read:template-multi-variable': {
+        source: 'sdk',
+        behavior: 'Each variable of an {a,b} expression reaches the resource function, and trailing ones may be omitted.'
     },
     'resources:read:text': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/server/resources#reading-resources',
