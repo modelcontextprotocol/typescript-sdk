@@ -1,5 +1,20 @@
 # @modelcontextprotocol/client
 
+## 2.7.0
+
+### Patch Changes
+
+- [#3384](https://github.com/modelcontextprotocol/typescript-sdk/pull/3384) [`3e9a061`](https://github.com/modelcontextprotocol/typescript-sdk/commit/3e9a061d94d0948d330c6acfb9ea77918dc24256) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Fix a memory leak in the default Ajv validator, seen when refreshing and calling tools, or calling `fromJsonSchema()` or `elicitInput()` per request. A self-contained schema without a root `$id` is now freed once it is no longer in use. An `$id` nested inside such a schema is no longer visible to other schemas.
+
+- [#3345](https://github.com/modelcontextprotocol/typescript-sdk/pull/3345) [`c64fdd5`](https://github.com/modelcontextprotocol/typescript-sdk/commit/c64fdd592c1ee7d4d18a463d73125ccb383b1db6) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `client.use` and a client extension's `ctx.use` (both experimental) now wrap the core requests a client sends, such as `tools/call`, instead of throwing. The middleware receives the typed request, the call's `RequestOptions` and `next`. `initialize`, `server/discover` and `subscriptions/listen` still throw, and middleware on `ping`, `tasks/*` or a custom method still wraps only the request the client receives. A wrapped list or read is cached in the client's own memory instead of `responseCacheStore`. `use` is now overloaded, so a function that replaces it, or middleware passed through a generic helper or with an `any` method, may need its parameters annotated.
+
+- [#3370](https://github.com/modelcontextprotocol/typescript-sdk/pull/3370) [`be37b5c`](https://github.com/modelcontextprotocol/typescript-sdk/commit/be37b5cdb5842d3ba256162956489f1fdc06ab3a) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `connect()` now waits for async extension setup before sending the `server/discover` probe.
+
+- [#3383](https://github.com/modelcontextprotocol/typescript-sdk/pull/3383) [`5b47fd0`](https://github.com/modelcontextprotocol/typescript-sdk/commit/5b47fd0b7dede07033f5ca8800de4a5330042338) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `UriTemplate.match()` now extracts every variable of an `{a,b}` expression, and `expand()` writes a comma inside one of its values as `%2C`. With the template `data://users/{id,format}`, reading `data://users/42,json` answered "Resource not found" or fell through to a later template; the first template's callback and `scopeChallenge` now apply. If another expression in the template also accepts commas, as in `{a,b}.{+c}`, a URI with a comma may be divided between the variables differently than before.
+
+- Updated dependencies []:
+    - @modelcontextprotocol/core@2.7.0
+
 ## 2.6.0
 
 ### Minor Changes
