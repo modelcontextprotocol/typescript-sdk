@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Schema probe</title>
+<style>
+    :root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
+    body { max-width: 36rem; margin: 0 auto; padding: 1rem; }
+    h1 { font-size: 1.3rem; margin: 0.3rem 0; }
+    button { font: inherit; font-weight: 600; padding: 0.8rem 1.3rem; border: 0; border-radius: 8px; background: #2458d3; color: #fff; }
+    button:disabled { opacity: 0.4; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: 0.4rem 0.3rem; border-bottom: 1px solid #8884; text-align: right; white-space: nowrap; vertical-align: top; }
+    tr > :first-child { text-align: left; white-space: normal; }
+    small { display: block; opacity: 0.7; }
+    ul { padding: 0; list-style: none; }
+</style>
+<h1>SchemaValidator against cfworker</h1>
+<p>Takes a minute or two. Use Wi-Fi and keep this page open.</p>
+<button id="run">Run</button> <button id="copy" disabled>Copy results</button>
+<p id="state" role="status"></p>
+<ul id="checks"></ul>
+<table id="table"></table>
+<p><small>Times are whole requests minus an empty one, per payload or per rebuild. ± is a rough 95% range. Startup time and memory are not measured.</small></p>
+<script type="module">
+    const $ = id => document.getElementById(id);
+    const say = text => ($('state').textContent = text);
+    const NAMES = { github: 'GitHub', playwright: 'Playwright', valid: 'valid', errors: 'errors', rebuild: 'rebuild' };
+    const quantile = (list, q) => [...list].sort((a, b) => a - b)[Math.round((list.length - 1) * q)];
+    const show = ms => (ms >= 1 ? +ms.toPrecision(2) + ' ms' : ms >= 1e-3 ? +(ms * 1e3).toPrecision(2) + ' µs' : +(ms * 1e6).toPrecision(2) + ' ns');
+    let lines, limited;
+
+    async function post(path) {
+        const start = performance.now();
+        const response = await fetch(path, { method: 'POST' });
+        const text = await response.text();
+        const ms = performance.now() - start;
+        if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { limit: response.status === 503 || text.includes('1102') });
+        return { ms, ...JSON.parse(text) };
+    }
+    const run = query => post('/run?' + new URLSearchParams(query));
+    const empty = async () => (await run({ work: 'none' })).ms;
+    const pause = () => new Promise(resolve => setTimeout(resolve, 1000));
+
+    function note(ok, text) {
+        lines.push((ok ? '✓ ' : '✗ ') + text);
+        $('checks').append(Object.assign(document.createElement('li'), { textContent: lines.at(-1) }));
+    }
+
+    async function verdicts(schemas, lib, label) {
+        let n = 0, wrong = 0, cut = 0;
+        for (const server in schemas) {
+            for (let from = 0; from < schemas[server]; from += 8) {
+                try {
+                    const result = await run({ work: 'verdicts', lib, server, n: from });
+                    n += result.n;
+                    wrong += result.wrong;
+                } catch (error) {
+                    if (!error.limit || ++cut > 5) throw error;
+                    limited = true;
+                    await pause();
+                }
+            }
+        }
+        note(!wrong && !cut, label + ': ' + (n - wrong) + ' of ' + n + ' verdicts right' + (cut ? ', ' + cut + ' batches cut off by a limit' : ''));
+    }
+
+    async function greet(name) {
+        const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+        const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'greet', arguments: { name } } });
+        return (await fetch('/mcp', { method: 'POST', headers, body })).text();
+    }
+
+    // Grows the batch until it takes about the target time, which also warms it up.
+    async function calibrate(query, target) {
+        const base = Math.min(await empty(), await empty(), await empty());
+        let n = query.work === 'rebuild' ? 1 : 100;
+        for (;;) {
+            const [a, b] = [await run({ ...query, n }), await run({ ...query, n })];
+            const ms = Math.min(a.ms, b.ms) - base;
+            if (a.n < n || ms >= target * 0.7) return a.n;
+            n = Math.ceil(n * Math.min(4, target / Math.max(ms, 1)));
+        }
+    }
+
+    async function measure(server, work) {
+        const sides = ['ours', 'cfworker'].map(lib => ({ query: { server, work, lib }, samples: [] }));
+        for (const side of sides) side.n = await calibrate(side.query, limited ? 4 : 50);
+        for (let round = limited ? 0 : -2; round < (limited ? 25 : 11); round++) {
+            for (const side of sides) {
+                const before = await empty();
+                const { ms, wrong } = await run({ ...side.query, n: side.n });
+                if (wrong) throw new Error('wrong verdict from ' + side.query.lib);
+                if (round >= 0) side.samples.push((ms - before) / side.n);
+            }
+        }
+        return sides.map(({ samples }) => {
+            const time = quantile(samples, 0.5);
+            const range = (1.58 * (quantile(samples, 0.75) - quantile(samples, 0.25))) / Math.sqrt(samples.length);
+            return { time, range, clear: time > 2 * range };
+        });
+    }
+
+    async function row(server, work) {
+        const label = NAMES[server] + ', ' + NAMES[work];
+        say('Timing ' + label + '…');
+        let cells = ['hit a limit', '', ''];
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const [a, b] = await measure(server, work);
+                const cell = s => (s.clear ? show(s.time) + '<small> ±' + Math.ceil((100 * s.range) / s.time) + '%</small>' : 'in noise');
+                const apart = a.clear && b.clear && Math.abs(a.time - b.time) > a.range + b.range;
+                const ratio = +(Math.max(a.time, b.time) / Math.min(a.time, b.time)).toPrecision(2);
+                cells = [cell(a), cell(b), apart ? '<b>' + ratio + '×</b><small> ' + (a.time < b.time ? 'faster' : 'slower') + '</small>' : 'unclear'];
+                break;
+            } catch (error) {
+                if (!error.limit) throw error;
+                limited = true;
+                await pause();
+            }
+        }
+        $('table').insertRow().innerHTML = [label, ...cells].map(c => '<td>' + c + '</td>').join('');
+        lines.push([...$('table').rows[$('table').rows.length - 1].cells].map(c => c.textContent).join(' | '));
+    }
+
+    $('run').onclick = async () => {
+        [lines, limited] = [[], false];
+        $('run').disabled = $('copy').disabled = true;
+        $('checks').innerHTML = $('table').innerHTML = '';
+        const awake = await navigator.wakeLock?.request().catch(() => {});
+        try {
+            say('Checking…');
+            const info = await post('/info');
+            lines.push('Build ' + info.build + ', ' + (info.colo ? 'Cloudflare ' + info.colo : 'local') + ', ' + new Date().toISOString());
+            note(info.evalAtStartup === 'allowed' && info.generated > 0, 'Eval in global scope: ' + info.evalAtStartup + ', ' + info.generated + ' functions made');
+            note(info.evalInRequest === 'EvalError', 'Eval in a request: ' + (info.evalInRequest === 'EvalError' ? 'refused, as expected' : info.evalInRequest));
+            note((await greet('probe')).includes('Hello, probe') && (await greet(1)).includes('must be string'), 'MCP tool accepts good and rejects bad input');
+            await verdicts(info.schemas, 'ours', 'Ours');
+            await verdicts(info.schemas, 'cfworker', 'cfworker');
+            $('table').innerHTML = '<tr><th></th><th>Ours</th><th>cfworker</th><th>Ours is</th></tr>';
+            lines.push('Test | Ours | cfworker | Ours is');
+            for (const work of ['valid', 'errors', 'rebuild']) for (const server of ['github', 'playwright']) await row(server, work);
+            say('Checking…');
+            await verdicts(info.schemas, 'late', 'Ours, compiled in a request');
+            say(limited ? 'Done. The Worker hit a resource limit, so batches were small and times are noisier.' : 'Done.');
+        } catch (error) {
+            say('Stopped: ' + error.message + (error.limit ? ', probably the CPU limit.' : ''));
+        }
+        lines.push($('state').textContent);
+        awake?.release();
+        $('run').disabled = $('copy').disabled = false;
+    };
+    $('copy').onclick = () => navigator.clipboard.writeText(lines.join('\n')).then(() => say('Copied.'), () => say('Could not copy. Take a screenshot instead.'));
+</script>
+</html>
