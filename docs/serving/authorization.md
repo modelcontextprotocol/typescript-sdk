@@ -9,7 +9,7 @@ Protecting a server you run → this page. Signing a user in from a client you b
 
 ## Require a bearer token
 
-Your MCP server is an OAuth **resource server**: it verifies access tokens that an authorization server issued, and it never issues them. `requireBearerAuth` from `@modelcontextprotocol/express` is that whole gate — build it from a verifier and mount it in front of the `/mcp` route from the [Express recipe](./express.md).
+Your MCP server is an OAuth **resource server**: it verifies access tokens that an authorization server issued, and it never issues them. `requireBearerAuth` from `@modelcontextprotocol/express` is that whole gate — build it from a verifier and mount it in front of the `/mcp` route from the [Express recipe](./express.md). The `buildServer` callback below is your server factory: it returns a configured `McpServer`; see [Serve over HTTP](./http.md) for a complete server setup.
 
 ```ts source="../../examples/guides/serving/authorization.examples.ts#requireBearerAuth_basic"
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/express';
