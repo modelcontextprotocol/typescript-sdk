@@ -29,7 +29,8 @@ import {
     OpenIdProviderDiscoveryMetadataSchema,
     resourceUrlFromServerUrl,
     stampErrorBrands,
-    withoutIssuer
+    withoutIssuer,
+    withoutNullFields
 } from '@modelcontextprotocol/core-internal';
 import pkceChallenge from 'pkce-challenge';
 
@@ -1675,7 +1676,7 @@ export function extractResourceMetadataUrl(res: Response): URL | undefined {
 async function readMetadata(response: Response): Promise<unknown> {
     const json: unknown = await response.json();
     if (typeof json === 'object' && json !== null) Reflect.deleteProperty(json, '__proto__');
-    return json;
+    return withoutNullFields(json);
 }
 
 /**
@@ -2319,7 +2320,7 @@ export async function executeTokenRequest(
     const json: unknown = await response.json();
 
     try {
-        return OAuthTokensSchema.parse(withoutIssuer(json));
+        return OAuthTokensSchema.parse(withoutNullFields(withoutIssuer(json)));
     } catch (parseError) {
         // Some OAuth servers (e.g., GitHub) return error responses with HTTP 200 status.
         // Check for error field only if token parsing failed.
@@ -2629,5 +2630,5 @@ export async function registerClient(
         throw new RegistrationRejectedError({ status: response.status, body: await response.text(), submittedMetadata });
     }
 
-    return OAuthClientInformationFullSchema.parse(withoutIssuer(await response.json()));
+    return OAuthClientInformationFullSchema.parse(withoutNullFields(withoutIssuer(await response.json())));
 }

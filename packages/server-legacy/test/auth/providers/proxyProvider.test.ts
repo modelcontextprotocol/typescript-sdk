@@ -300,6 +300,24 @@ describe('Proxy OAuth Server Provider', () => {
             expect(result).not.toHaveProperty('issuer');
         });
 
+        it('treats null optional fields in the upstream registration response as absent', async () => {
+            const newClient: OAuthClientInformationFull = {
+                client_id: 'new-client',
+                redirect_uris: ['https://new-client.com/callback']
+            };
+
+            (global.fetch as Mock).mockImplementation(() =>
+                Promise.resolve({
+                    ok: true,
+                    json: () => Promise.resolve({ ...newClient, contacts: null, client_secret: null, tos_uri: null, logo_uri: null })
+                })
+            );
+
+            const result = await provider.clientsStore.registerClient!(newClient);
+
+            expect(result).toEqual(newClient);
+        });
+
         it('handles registration failure', async () => {
             mockFailedResponse();
             const newClient: OAuthClientInformationFull = {

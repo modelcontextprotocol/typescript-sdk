@@ -1,5 +1,5 @@
 import type { FetchLike, OAuthClientInformationFull, OAuthTokenRevocationRequest, OAuthTokens } from '@modelcontextprotocol/core-internal';
-import { OAuthClientInformationFullSchema, OAuthTokensSchema, withoutIssuer } from '@modelcontextprotocol/core-internal';
+import { OAuthClientInformationFullSchema, OAuthTokensSchema, withoutIssuer, withoutNullFields } from '@modelcontextprotocol/core-internal';
 import type { Response } from 'express';
 
 import type { OAuthRegisteredClientsStore } from '../clients';
@@ -119,7 +119,7 @@ export class ProxyOAuthServerProvider implements OAuthServerProvider {
                     }
 
                     const data = await response.json();
-                    return OAuthClientInformationFullSchema.parse(withoutIssuer(data));
+                    return OAuthClientInformationFullSchema.parse(withoutNullFields(withoutIssuer(data)));
                 }
             })
         };
@@ -194,7 +194,7 @@ export class ProxyOAuthServerProvider implements OAuthServerProvider {
         }
 
         const data = await response.json();
-        return OAuthTokensSchema.parse(withoutIssuer(data));
+        return OAuthTokensSchema.parse(withoutNullFields(withoutIssuer(data)));
     }
 
     async exchangeRefreshToken(
@@ -235,7 +235,7 @@ export class ProxyOAuthServerProvider implements OAuthServerProvider {
         }
 
         const data = await response.json();
-        return OAuthTokensSchema.parse(withoutIssuer(data));
+        return OAuthTokensSchema.parse(withoutNullFields(withoutIssuer(data)));
     }
 
     async verifyAccessToken(token: string): Promise<AuthInfo> {
