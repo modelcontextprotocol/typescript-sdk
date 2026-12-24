@@ -23,7 +23,10 @@ export interface EventContext {
     readonly principal: string | null;
     /** How the subscription's events are delivered. */
     readonly mode: DeliveryMode;
-    /** Aborts when the request or the subscription ends. */
+    /**
+     * Aborts when the request or the subscription ends. For a webhook subscription in `storage` it aborts only when
+     * the subscribe fails or a `check` times out, so clean up in `onUnsubscribe`.
+     */
     readonly signal: AbortSignal;
 }
 
@@ -153,7 +156,8 @@ export interface CheckEventDefinition<I extends StandardSchemaWithJSON, P extend
  * An event type fed by `emit()` on its handle. Poll clients read a bounded
  * in-memory buffer, and push and webhook subscriptions that pass a cursor
  * replay it first unless `replay` is `false`; events emitted before a restart
- * are lost, and so is anything older than the buffer holds.
+ * are lost, and so is anything older than the buffer holds. With `storage`,
+ * every mode reads the stored log instead, which survives a restart.
  *
  * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
  *
@@ -226,6 +230,8 @@ export interface EventHandle {
      * the client reads what its socket already holds, or closes when the client disconnects. A poll lease answers
      * its next poll with `error`; a later poll for the same principal, event name and arguments, such as from
      * another client that shares the lease, starts a new lease and runs `onSubscribe` again.
+     *
+     * With `storage` it takes effect at once: events a subscription has not read from the log yet are not sent.
      */
     terminate(error: EventsError, options?: { subscriptionId?: string }): Promise<void>;
 }
@@ -240,8 +246,12 @@ export interface EventHandle {
 export interface EmitOnlyEventHandle<P> extends EventHandle {
     /**
      * Publishes one event to every subscription whose `match` accepts it (every subscription without `match`),
-     * shaped per subscription by `transform`. Route an event meant for one subscriber with `match`, on the
-     * subscription's arguments or `ctx.principal`.
+     * shaped per subscription by `transform`. Route an event meant for one subscriber with `match`, on
+     * `ctx.principal`: any caller can pass any arguments.
+     *
+     * With `storage` it rejects when the storage does, possibly after storing the event. Calling it
+     * again is safe only with your own `eventId`: an event whose `eventId`, `data` and `_meta` the log already
+     * holds is not added twice.
      */
     emit(input: EventInput<P>): Promise<void>;
 }
@@ -354,6 +364,58 @@ export interface WebhookRedelivery {
 }
 
 /**
+ * A value in an {@linkcode EventsStorage}, with the version the SDK gave it.
+ *
+ * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+ *
+ * @experimental
+ */
+export interface EventsRecord {
+    value: string;
+    version: string;
+}
+
+/**
+ * Part of a log in an {@linkcode EventsStorage}.
+ *
+ * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+ *
+ * @experimental
+ */
+export interface EventsLogPage {
+    /** In ascending order of `seq`. */
+    entries: Array<{ seq: number; value: string }>;
+    /** The last `seq` ever appended, or 0. Read it with `entries` or before them, never after. */
+    head: number;
+}
+
+/**
+ * Storage that every instance of a server shares: records, and append-only logs. Keys and values are opaque, and
+ * a read must see every write that finished before it. Records hold webhook secrets and can reach 1 MiB.
+ *
+ * Delete a log's oldest entries whenever you like, as long as its `head` stays: a subscriber that had not
+ * read them is told of a gap.
+ *
+ * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+ *
+ * @experimental
+ */
+export interface EventsStorage {
+    get(key: string): Promise<EventsRecord | undefined>;
+    /**
+     * Atomically stores `next` (`undefined` deletes) if the record's version is `expectedVersion` (`undefined`: if
+     * there is no record), and resolves to whether it did.
+     */
+    swap(key: string, expectedVersion: string | undefined, next: EventsRecord | undefined): Promise<boolean>;
+    /** Every record key that starts with `prefix`, taken literally. */
+    keys(prefix: string): Promise<string[]>;
+    /** Atomically adds an entry whose `seq` is the log's `head` plus one, unless the log holds an entry with this `id`. */
+    append(log: string, id: string, value: string): Promise<void>;
+    /** The first `limit` entries (which may be 0) whose `seq` is above `after`. */
+    read(log: string, after: number, limit: number): Promise<EventsLogPage>;
+}
+
+/**
  * Options for `new EventsExtension(options)`. Durations are in milliseconds;
  * every number must be positive and finite, and the counts
  * (`maxSubscriptions`, `emitBuffer.maxEvents`) and the durations clients
@@ -364,6 +426,18 @@ export interface WebhookRedelivery {
  * @experimental
  */
 export interface EventsOptions {
+    /**
+     * Keeps emitted events, webhook subscriptions, their cursors and their retries outside the process, so any
+     * instance serves every delivery mode. It replaces `emitBuffer`, `webhookStore`, `webhookRetryQueue` and
+     * `replay: false`, which throw `TypeError` with it. `maxSubscriptions` then counts webhook subscriptions across
+     * the storage, apart from each process's poll leases and push streams.
+     */
+    storage?: EventsStorage;
+    /**
+     * With `storage`, whether this process sends webhooks on its own timers. Set `false` on a host that freezes
+     * between requests, such as AWS Lambda, and call `flush()` yourself. Default `true`, except on Cloudflare Workers.
+     */
+    autoFlush?: boolean;
     /** The longest webhook subscription TTL granted. Set it with `webhookSender` (and `getPrincipal`) to turn webhook delivery on. */
     webhookTtlMs?: number;
     /** Sends webhook POSTs; set together with `webhookTtlMs`. */

@@ -20,7 +20,7 @@ export const MAX_HELD_MESSAGES = 10_000;
 // The reason an event abandoned past MAX_HELD_MESSAGES is reported with.
 const PAST_THE_CAP = `past the ${MAX_HELD_MESSAGES} messages it holds waiting, retrying or parked`;
 // The most event POSTs of one subscription in flight at once.
-const MAX_IN_FLIGHT_PER_SUBSCRIPTION = 10;
+export const MAX_IN_FLIGHT_PER_SUBSCRIPTION = 10;
 // Abandoned events are reported at once, then counted and reported together at most this often per subscription.
 const ABANDON_REPORT_INTERVAL_MS = 60_000;
 // Delivery is suspended once more than 95 % of at least 100 attempts in the last 60 minutes failed, counted per minute.
@@ -31,14 +31,14 @@ const SUSPENSION_FAILURE_PERCENT = 95;
 // A failed verification of a (principal, url) is answered again for this long without a POST.
 const FAILED_VERIFICATION_MS = 60_000;
 // Verification POSTs to one destination host: one at a time, and at most 10 in any 60 s; at most 10 more wait their turn. One principal gets no more there once 3 of its verifications to the host failed in the window, until it moves.
-const VERIFICATIONS_PER_WINDOW = 10;
-const PRINCIPAL_FAILURES_PER_WINDOW = 3;
+export const VERIFICATIONS_PER_WINDOW = 10;
+export const PRINCIPAL_FAILURES_PER_WINDOW = 3;
 // Across every host, as many hostnames reach one destination: one principal holds at most 3 verifications at once, sending or waiting, and gets no more once 10 of its verifications failed in the window.
 const PRINCIPAL_VERIFICATIONS_AT_ONCE = 3;
-const PRINCIPAL_FAILURES_ANYWHERE = 10;
-const VERIFICATION_WINDOW_MS = 60_000;
+export const PRINCIPAL_FAILURES_ANYWHERE = 10;
+export const VERIFICATION_WINDOW_MS = 60_000;
 // The retry hint when the host's wait is full or the principal holds its three places: nodeWebhookSender's 5 s timeout, by when a verification in flight has ended.
-const QUEUE_FULL_RETRY_MS = 5000;
+export const QUEUE_FULL_RETRY_MS = 5000;
 // The most failed pairs, destination hosts, principals' failures at a host and principals' failures anywhere the verification limits remember.
 const MAX_REMEMBERED = 10_000;
 // setTimeout fires at once for longer delays; a longer grant re-arms when the timer fires early.
@@ -272,15 +272,15 @@ function unref(timer: ReturnType<typeof setTimeout>): ReturnType<typeof setTimeo
     return timer;
 }
 
-function byteLength(text: string): number {
+export function byteLength(text: string): number {
     return encoder.encode(text).byteLength;
 }
 
-function isSuccess(status: number): boolean {
+export function isSuccess(status: number): boolean {
     return status >= 200 && status < 300;
 }
 
-function isRetryable(outcome: WebhookSendOutcome): boolean {
+export function isRetryable(outcome: WebhookSendOutcome): boolean {
     return 'error' in outcome || (!isSuccess(outcome.status) && !FINAL_STATUSES.has(outcome.status));
 }
 
@@ -304,15 +304,44 @@ function signingKey(secret: string): Uint8Array {
     return key;
 }
 
+// The record's secret, and its previous one during the rotation grace window.
+export function secretsOf(record: WebhookSubscriptionRecord, now: number): string[] {
+    const previous = record.previousSecret;
+    return previous !== undefined && now < previous.expiresAt ? [record.secret, previous.secret] : [record.secret];
+}
+
+export async function signedHeaders(
+    subscriptionId: string,
+    secrets: readonly string[],
+    webhookId: string,
+    body: string,
+    now: number
+): Promise<Record<string, string>> {
+    const timestamp = Math.floor(now / 1000);
+    const signature = await signWebhook(
+        secrets.map(secret => signingKey(secret)),
+        webhookId,
+        timestamp,
+        body
+    );
+    return {
+        'Content-Type': 'application/json',
+        'webhook-id': webhookId,
+        'webhook-timestamp': String(timestamp),
+        'webhook-signature': signature,
+        [WEBHOOK_SUBSCRIPTION_ID_HEADER]: subscriptionId
+    };
+}
+
 // A single-use verification challenge: base64url of 32 random bytes.
-function challengeNonce(): string {
+export function challengeNonce(): string {
     let binary = '';
     for (const byte of globalThis.crypto.getRandomValues(new Uint8Array(32))) binary += String.fromCodePoint(byte);
     return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
 // Whether a verification answer is a 2xx whose JSON body echoes the challenge.
-function echoes(outcome: { status: number; body: string }, challenge: string): boolean {
+export function echoes(outcome: { status: number; body: string }, challenge: string): boolean {
     if (!isSuccess(outcome.status)) return false;
     let echoed: unknown;
     try {
@@ -323,7 +352,7 @@ function echoes(outcome: { status: number; body: string }, challenge: string): b
     return typeof echoed === 'string' && timingSafeEqualString(echoed, challenge);
 }
 
-function verificationError(reason: DeliveryErrorCategory): EventsError {
+export function verificationError(reason: DeliveryErrorCategory): EventsError {
     return new EventsError('callbackEndpointError', `Webhook endpoint verification failed: ${reason}`, { reason });
 }
 
@@ -352,7 +381,7 @@ export function recoveryDue(last: number | undefined, now: number): boolean {
     return last === undefined || now < last || now - last >= RECOVER_EVERY_MS;
 }
 
-function verificationLimit(retryAfterMs: number): EventsError {
+export function verificationLimit(retryAfterMs: number): EventsError {
     return new EventsError('resourceExhausted', 'Too many webhook endpoint verifications', {
         limit: 'verification',
         retryAfterMs
@@ -1188,7 +1217,7 @@ export class WebhookEngine {
         const outcome = await this.#post(
             record.url,
             record.id,
-            this.#secretsOf(record),
+            secretsOf(record, this.#now()),
             message.webhookId,
             body,
             attempt.controller.signal
@@ -1340,7 +1369,7 @@ export class WebhookEngine {
         const controller = new AbortController();
         lifetime.add(controller);
         if (handOff !== undefined) handOff.controller = controller;
-        const outcome = await this.#post(record.url, record.id, this.#secretsOf(record), webhookId, body, controller.signal)
+        const outcome = await this.#post(record.url, record.id, secretsOf(record, this.#now()), webhookId, body, controller.signal)
             .catch((error: unknown): WebhookSendOutcome => {
                 if (wanted()) this.#onerror(toError(error));
                 return { error: 'connection_refused' };
@@ -1484,7 +1513,7 @@ export class WebhookEngine {
         control.sentAt = this.#now();
         // The answer for a body stopped meanwhile, or for a send recovery gave up on, is ignored.
         const ignored = (): boolean => !this.#controls.has(control) || control.controller !== controller;
-        this.#post(record.url, record.id, this.#secretsOf(record), control.webhookId, text, controller.signal).then(
+        this.#post(record.url, record.id, secretsOf(record, this.#now()), control.webhookId, text, controller.signal).then(
             outcome => {
                 if (ignored()) return;
                 control.last = outcome;
@@ -1549,12 +1578,6 @@ export class WebhookEngine {
         this.#notify();
     }
 
-    // The record's secret, and its previous one during the rotation grace window.
-    #secretsOf(record: WebhookSubscriptionRecord): string[] {
-        const previous = record.previousSecret;
-        return previous !== undefined && this.#now() < previous.expiresAt ? [record.secret, previous.secret] : [record.secret];
-    }
-
     async #post(
         url: string,
         subscriptionId: string,
@@ -1563,20 +1586,7 @@ export class WebhookEngine {
         body: string,
         signal: AbortSignal
     ): Promise<WebhookSendOutcome> {
-        const timestamp = Math.floor(this.#now() / 1000);
-        const signature = await signWebhook(
-            secrets.map(secret => signingKey(secret)),
-            webhookId,
-            timestamp,
-            body
-        );
-        const headers = {
-            'Content-Type': 'application/json',
-            'webhook-id': webhookId,
-            'webhook-timestamp': String(timestamp),
-            'webhook-signature': signature,
-            [WEBHOOK_SUBSCRIPTION_ID_HEADER]: subscriptionId
-        };
+        const headers = await signedHeaders(subscriptionId, secrets, webhookId, body, this.#now());
         return this.#sender({ url, headers, body, trusted: this.#trustedOrigins.has(new URL(url).origin), signal });
     }
 }

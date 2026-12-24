@@ -94,6 +94,11 @@ for await (const event of resumed) {
 }
 //#endregion subscribe_cursor
 
+//#region poll_once
+const page = await events.poll({ name: 'ticket.updated', arguments: { queue: 'billing' }, cursor: saved });
+// Handle page.events, then save page.cursor for the next call.
+//#endregion poll_once
+
 //#region webhook_receiver
 import { Hono } from 'hono';
 
@@ -121,6 +126,7 @@ try {
 const claim = (ok: boolean, what: string): void => {
     if (!ok) throw new Error(`clients/events.md: ${what}`);
 };
+claim(page.events.length === 2 && page.cursor === '2', 'poll() must return the page after the saved cursor');
 claim(
     JSON.stringify(logged) ===
         JSON.stringify([

@@ -1,6 +1,19 @@
-import type { DeliveryMode, EventDescriptor, ListEventsResult } from '@modelcontextprotocol/core/ext/events';
-import { EVENTS_EXTENSION_ID, EVENTS_LIST_METHOD, eventsCapabilityOf } from '@modelcontextprotocol/core/ext/events';
+import type {
+    DeliveryMode,
+    EventDescriptor,
+    ListEventsResult,
+    PollEventsRequestParams,
+    PollEventsResult
+} from '@modelcontextprotocol/core/ext/events';
+import {
+    EVENTS_EXTENSION_ID,
+    EVENTS_LIST_METHOD,
+    EVENTS_POLL_METHOD,
+    eventsCapabilityOf,
+    PollEventsResultSchema
+} from '@modelcontextprotocol/core/ext/events';
 import { EventsError } from '@modelcontextprotocol/core-internal/ext/events';
+import type { RequestOptions } from '@modelcontextprotocol/core-internal/public';
 import { SdkError, SdkErrorCode } from '@modelcontextprotocol/core-internal/public';
 
 import type { ClientExtension, ClientExtensionContext } from '../../client/extension';
@@ -140,6 +153,25 @@ export class EventsClientExtension implements ClientExtension {
      */
     async list(params: { cursor?: string } = {}): Promise<ListEventsResult> {
         return this.#require(EVENTS_LIST_METHOD).list(params.cursor);
+    }
+
+    /**
+     * Polls an event type once and returns the server's page, leaving the
+     * cursor, waiting, retrying and deduplicating to the caller. As
+     * {@linkcode EventsClientExtension.subscribe} does, it lists the event
+     * types when it does not know this one and, except in a browser, sends
+     * the `Mcp-Param` headers, listing again and retrying once on a `-32020`.
+     * `options` applies to each of these requests.
+     *
+     * @throws {EventsError} when the server does not list the event type (`notFound`) or refuses the poll.
+     * @throws {ProtocolError} `-32020` when the server still rejects the `Mcp-Param` headers, or another JSON-RPC error.
+     * @throws {SdkError} `CapabilityNotSupported` when {@linkcode EventsClientExtension.supported} is `false`.
+     */
+    async poll(params: PollEventsRequestParams, options?: RequestOptions): Promise<PollEventsResult> {
+        const connection = this.#require(EVENTS_POLL_METHOD);
+        if (connection.descriptor(params.name) === undefined) await connection.list(undefined, options);
+        if (connection.descriptor(params.name) === undefined) throw new EventsError('notFound', 'Event type not found', { kind: 'event' });
+        return connection.request(EVENTS_POLL_METHOD, params, PollEventsResultSchema, params, options);
     }
 
     /**

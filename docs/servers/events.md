@@ -11,19 +11,33 @@ Events is an MCP extension at the Beta stage, defined by SEP-3415; see [its spec
 `registerEvent` with a `check` function publishes an **event type**: the SDK reads new events from your upstream for every client that subscribes.
 
 ```ts source="../../examples/guides/servers/events.examples.ts#registerEvent_check"
-import { EventsExtension } from '@modelcontextprotocol/server/ext/events';
+import type { ServerContext } from '@modelcontextprotocol/server';
+import { EventsError, EventsExtension } from '@modelcontextprotocol/server/ext/events';
 import * as z from 'zod/v4';
 
 // Your upstream: here, a log of ticket changes, each with the time it happened, where a cursor is a position in the log.
 const changes: Array<{ changeId: string; at: string; queue: string; ticketId: string; status: string }> = [];
 
-const events = new EventsExtension();
+// The user your token verifier authenticated; this one puts the subject in AuthInfo.extra.
+function principalOf(ctx: ServerContext): string | null {
+    const sub = ctx.http?.authInfo?.extra?.sub;
+    return typeof sub === 'string' ? sub : null;
+}
+
+// Your access rule: here, a table of what each user may read.
+const grants = new Map([['alice', ['queue:billing', 'incidents']]]);
+function canRead(principal: string | null, resource: string): boolean {
+    return principal !== null && (grants.get(principal) ?? []).includes(resource);
+}
+
+const events = new EventsExtension({ getPrincipal: principalOf });
 
 events.registerEvent('ticket.updated', {
     description: 'A ticket in a queue changed status',
     inputSchema: z.object({ queue: z.string() }),
     payloadSchema: z.object({ ticketId: z.string(), status: z.string() }),
-    check: (ctx, { queue }, cursor) => {
+    check: async (ctx, { queue }, cursor) => {
+        if (!(await canRead(ctx.principal, 'queue:' + queue))) throw new EventsError('forbidden', 'No access');
         if (cursor === null) return { events: [], cursor: String(changes.length) };
         const from = Number(cursor);
         const to = Math.min(changes.length, from + (ctx.maxEvents ?? changes.length));
@@ -36,6 +50,10 @@ events.registerEvent('ticket.updated', {
     }
 });
 ```
+
+::: warning Check access yourself
+The caller chooses its arguments and cursor, so a type that filters on arguments alone lets any caller receive and replay another user's events. Check `ctx.principal` in `check`, or for an emit-only type in both `onSubscribe` and `match`. This example and the next refuse a caller with no authenticated user, as on stdio; leave the checks out only when every caller may read every event. To authenticate callers, [verify their token and pass `authInfo` to the handler](../serving/authorization.md).
+:::
 
 Clients subscribe by poll (`events/poll`) or push (`events/stream`), or by webhook (`events/subscribe`) once you turn it on, and the SDK runs each mode from this one definition. `check` returns the events since `cursor` and the cursor to resume from; for a subscription that starts now the SDK passes `cursor: null` and sends only the cursor you return. Return at most `ctx.maxEvents` events, set `hasMore` when more are waiting, and set `truncated: true` when the upstream no longer has the history since `cursor`. Give every event an `eventId` that stays the same whenever `check` returns that event again, so clients can drop a replayed one; the SDK drops an event without one and reports it to `onerror`.
 
@@ -60,8 +78,11 @@ const incidents = events.registerEvent('incident.created', {
     description: 'A new incident was opened',
     inputSchema: z.object({ severity: z.enum(['P1', 'P2', 'P3']).optional() }),
     payloadSchema: z.object({ incidentId: z.string(), title: z.string(), severity: z.enum(['P1', 'P2', 'P3']) }),
-    match: (ctx, event, { severity }) => severity === undefined || event.data.severity === severity,
-    onSubscribe: ctx => {
+    // match cannot await: keep canRead synchronous, and last, so a promise skips the event instead of counting as true.
+    match: (ctx, event, { severity }) =>
+        (severity === undefined || event.data.severity === severity) && canRead(ctx.principal, 'incidents'),
+    onSubscribe: async ctx => {
+        if (!(await canRead(ctx.principal, 'incidents'))) throw new EventsError('forbidden', 'No access');
         open.add(ctx.subscriptionId);
     },
     onUnsubscribe: ctx => {
@@ -73,7 +94,7 @@ const incidents = events.registerEvent('incident.created', {
 await incidents.emit({ eventId: 'INC-7', data: { incidentId: 'INC-7', title: 'Checkout is down', severity: 'P1' } });
 ```
 
-`emit()` sends the event to every subscription that `match` accepts, and `transform` reshapes it per subscription. Route an event meant for one subscriber with `match`, on the subscription's arguments or `ctx.principal`. `match` and `transform` must be synchronous. An event emitted without an `eventId` gets one the SDK generates, which every replay of it keeps. The SDK drops an event whose `data` fails `payloadSchema`, or whose `transform` output does, and one that cannot be serialised to JSON (a `BigInt` in its `data` or `_meta`, say), and reports it to `onerror`, for both kinds.
+`emit()` sends the event to every subscription that `match` accepts, and `transform` reshapes it per subscription. Route an event meant for one subscriber with `match`, on `ctx.principal`. `match` and `transform` must be synchronous. An event emitted without an `eventId` gets one the SDK generates, which every replay of it keeps. The SDK drops an event whose `data` fails `payloadSchema`, or whose `transform` output does, and one that cannot be serialised to JSON (a `BigInt` in its `data` or `_meta`, say), and reports it to `onerror`, for both kinds.
 
 Poll clients read emit-only events from an in-memory buffer (`emitBuffer`, by default the last 10 minutes and at most 10 000 events), so events emitted before a restart are lost, and a poll from a cursor the buffer has since evicted gets `truncated: true` with the oldest events it still holds. Push and webhook subscriptions that pass a cursor replay that buffer first. `onSubscribe` and `onUnsubscribe` run as a subscription starts and ends, in every mode, and `ctx.subscriptionId` names it.
 
@@ -91,7 +112,7 @@ const handler = createMcpHandler(() => new McpServer({ name: 'helpdesk', version
 
 While it is constructed, each server advertises the extension and calls its `setup`, which registers the `events/*` methods (see [Extensions](../advanced/extensions.md)). Push streams under every `responseMode`, `'json'` included, as `subscriptions/listen` does. On a host that buffers whole responses push cannot work: the SDK's client falls back to poll once its first push stream times out, or set `delivery: { push: false }` on the event type so clients choose poll at once.
 
-A push stream carries no SSE comment keepalive. The server sends `notifications/events/heartbeat` whenever the stream has been quiet for the granted interval, `heartbeatMs` (30 seconds by default) or a shorter one the client asks for, and the SDK's client reconnects after three intervals of silence. Keep `heartbeatMs` below your load balancer's idle timeout.
+A push stream carries no SSE comment keepalive. The server sends `notifications/events/heartbeat` whenever the stream has been quiet for the granted interval, `heartbeatMs` (30 seconds by default) or a shorter one the client asks for, and the SDK's client reconnects after three intervals of silence. Keep `heartbeatMs` below your load balancer's idle timeout. `Bun.serve` closes a quiet stream after 10 seconds by default, so pass it `idleTimeout: 60`.
 
 Both hold under `createMcpHandler`. A custom HTTP entry built directly on `PerRequestHTTPServerTransport` must stream `events/stream` itself: serve it with `responseMode` `'auto'` or `'sse'`, never `'json'`, and the transport's `keepAliveMs` applies to it as to any stream.
 
@@ -106,14 +127,7 @@ One `EventsExtension` serves at most `maxSubscriptions` subscriptions at once, 1
 Set `webhookTtlMs`, `webhookSender` and `getPrincipal` together to offer webhook delivery. On hosts that freeze or end the process once it has answered a request, such as AWS Lambda and Cloudflare Workers, also follow [Run on serverless hosts](#run-on-serverless-hosts).
 
 ```ts source="../../examples/guides/servers/events.examples.ts#webhook_setup"
-import type { ServerContext } from '@modelcontextprotocol/server';
 import { nodeWebhookSender } from '@modelcontextprotocol/server/ext/events/node';
-
-// The user your token verifier authenticated; this one puts the subject in AuthInfo.extra.
-function principalOf(ctx: ServerContext): string | null {
-    const sub = ctx.http?.authInfo?.extra?.sub;
-    return typeof sub === 'string' ? sub : null;
-}
 
 const webhookEvents = new EventsExtension({
     webhookTtlMs: 30 * 60_000,
@@ -129,6 +143,71 @@ Setting `webhookTtlMs` or `webhookSender` without the other two throws `TypeErro
 ::: warning
 `trustedOrigins` is for development only. Its exact origins, such as `http://127.0.0.1:9000`, are exempt from the `https` rule and the private-address check, so a receiver on your machine can take deliveries; endpoint verification, signing and the no-redirect rule still apply.
 :::
+
+## Keep events in your own storage
+
+Pass `storage` to keep emitted events, webhook subscriptions, cursors and retries outside the process. Any instance then serves poll, push and webhook for the same event type, even one that lives for a single request.
+
+```ts source="../../examples/guides/servers/events.examples.ts#storage"
+import { InMemoryEventsStorage } from '@modelcontextprotocol/server/ext/events';
+
+const durable = new EventsExtension({
+    // In production, your own EventsStorage on a database every instance shares.
+    storage: new InMemoryEventsStorage(),
+    webhookTtlMs: 30 * 60_000,
+    webhookSender: nodeWebhookSender(),
+    getPrincipal: principalOf
+});
+
+const orders = durable.registerEvent('order.paid', {
+    emitOnly: true,
+    payloadSchema: z.object({ orderId: z.string(), customer: z.string() }),
+    match: (ctx, event) => event.data.customer === ctx.principal
+});
+
+await orders.emit({ eventId: 'order-42', data: { orderId: '42', customer: 'alice' } });
+```
+
+`emit()` saves an event, and `flush()` sends the webhooks that have not gone out yet. A long-lived server flushes on its own timers; call `flush()` once at startup to resume what the last process left, and periodically if an instance can stop without another starting.
+
+### Flush on a serverless host
+
+Nothing runs between requests on a host such as Cloudflare Workers, so call `flush()` after `emit()` and from cron. On a Node.js host that freezes, such as AWS Lambda, await it and set `autoFlush: false`, or a POST that a timer starts can be frozen part-way and use up its retries. That is the default on Workers, so a Durable Object also flushes after `emit()` and from an alarm.
+
+```ts source="../../examples/guides/servers/events.examples.ts#storage_flush"
+async function onOrderPaid(data: { orderId: string; customer: string }, ctx: ExecutionContext) {
+    await orders.emit({ data });
+    ctx.waitUntil(durable.flush());
+}
+
+// From cron, to retry failed sends.
+const onCron = () => durable.flush();
+```
+
+`flush()` also runs `check` for webhook subscribers, so call it after writing something a `check` reads. Retries, a new subscription's replay, `terminated` POSTs and the cleanup of expired subscriptions can wait until the next flush. Calls may overlap, on any instances. Poll and push need no flush.
+
+Every flush covers every event type, whatever `checkIntervalMs` is. If you emit often and also have `check` types, leave `flush()` to cron and follow `emit()` with `ctx.waitUntil(durable.settled({ signal: AbortSignal.timeout(25_000) }).catch(() => {}))`. It serves only the types this instance emitted, and the retries and new subscriptions it has pending.
+
+### Implement the storage
+
+An `EventsStorage` is five methods over opaque strings: `get`, `swap` (compare-and-set) and `keys` for records, and `append` and `read` for logs. Reads must see earlier writes, so an eventually consistent store will not do. Records hold webhook secrets; encrypt `value` in your implementation to protect them at rest, and keep old keys readable, as a record that cannot be read never expires. A storage error goes to `onerror`; the client is told only that the storage failed. Retention is yours: delete a log's oldest entries when you like, and subscribers that had not read them are told of a gap.
+
+### Limits with storage
+
+- `storage` replaces `emitBuffer`, `webhookStore`, `webhookRetryQueue` and `replay: false`. The next two sections describe a server without it.
+- Give every instance the same options and event types. One without the webhook options or the type sends nothing new for it and skips its `onUnsubscribe`; without the options its `terminate` does not reach webhooks either.
+- A flush makes about 2 to 6 storage calls per webhook subscription. It starts POSTs for about 15 seconds per subscription and leaves a longer backlog to the next flush.
+- `flush()` also waits, for up to 65 seconds, for work a timer began, so do not await it in a `check`, a hook or a webhook receiver in the same process.
+- `emit()` can reject after it has stored the event. Pass your own `eventId` if you retry it, or subscribers may get the event twice under different ids.
+- A `check` type needs cursors for webhook delivery: if it returns `cursor: null` the subscribe is refused, so set `delivery: { webhook: false }` on it. A flush gives up on a `check` after 60 seconds.
+- Webhook delivery is at least once: a POST whose instance died is due again 65 seconds after it started, under the same `webhook-id`, and counts as a failed attempt. Delivery is never suspended, but later events wait while 100 of a subscription's events, or 384 KiB of them, are unsettled.
+- `flush()` reads, and may write, every webhook subscription, at most 64 at once, so your host's limits on one invocation cap how many it can serve. When the storage or a `check` fails, it rejects after serving the other subscriptions.
+- `maxSubscriptions` and the verification limits count across the storage, so all instances together verify at most ten endpoints a minute per callback host. A terminated subscription counts until its `terminated` POST is done.
+- A long-lived server queues each subscription once, however many emits wake it. Its timers make at most 256 runs at once per event type and two per subscription, so slow storage, or many slow receivers, delays that type's webhooks. A run stops counting after 130 seconds, so give storage calls a timeout. On a serverless host each request makes its own pass over the subscriptions.
+- Challenges to one callback host may run at the same time, and a failed one is not remembered: subscribing again sends another, until the failure limit answers `resourceExhausted`. Abandoned events go to `onerror` as they are dropped, not once a minute.
+- Push streams read the log every `checkIntervalMs`. They and poll leases still belong to one process, so `terminate` on another does not reach them.
+- `terminate` takes effect at once, so an event emitted just before it may never be sent.
+- Any subscriber, even a new one, can replay every retained event that the type's current `match` accepts, including events from before a `remove()` or a deploy. Events replay as they were emitted, whatever the current `payloadSchema`, so use a new event name, or delete the log's entries, when you remove a field or widen the audience.
 
 ## Share webhook subscriptions across replicas
 
@@ -259,7 +338,7 @@ A redelivery carries the event body but no secret, and `redeliver()` signs and s
 
 A subscription has no position when its event type has no replay: emit-only types with `replay: false`, and `check` types that return `cursor: null`, whose event bodies carry `cursor: null`. Types with replay keep their retries in the process, as `gap` and `terminated` bodies do: the cursor in an event body never passes an earlier event still being delivered, and an event waiting in a queue would let later cursors pass it. So set `replay: false` on the emit-only types you deliver this way; as [Emit events as they happen](#emit-events-as-they-happen) explains, it also keeps each new instance from reporting a gap.
 
-`check` loops and expiry timers need a long-lived process too: serve `check` types to webhook subscribers from one, or set `delivery: { webhook: false }` on them. A lapsed subscription's `onUnsubscribe` may wait until a process next reads its record.
+`check` loops and expiry timers need a long-lived process too: serve `check` types to webhook subscribers from one, use [`storage`](#keep-events-in-your-own-storage), or set `delivery: { webhook: false }` on them. A lapsed subscription's `onUnsubscribe` may wait until a process next reads its record.
 
 On Cloudflare Workers, pass `settled()` to `waitUntil` after `emit()`, with a signal that aborts within the runtime's `waitUntil` budget of about 30 seconds and retry waits that fit in it: `ctx.waitUntil(events.settled({ signal: AbortSignal.timeout(25_000) }).catch(() => {}))`. Write the `WebhookSender` on `fetch` (`nodeWebhookSender()` uses Node.js's `dns` and `https` modules), following no redirects (`redirect: 'manual'`) and giving up after a timeout of its own, as `WebhookSender` asks. The SDK gives each attempt an `AbortSignal` made when that attempt starts, which the sender may pass to `fetch`. Work that a finished request left behind, such as a POST whose answer never came, a retry timer the runtime dropped, a fan-out pass or a new subscription's replay stuck on a store call, a `webhookRetryQueue` call that never settled, or a subscribe or refresh cut off mid-request, is taken up the next time webhook delivery is used, in any request: a POST or queue call about 60 seconds after it started, a pass or replay once it has made no progress for about 60 seconds, a retry once it is overdue, a subscribe or refresh about 60 seconds after it started. Such a POST counts as a failed attempt and is retried on the schedule, and such a queue call as one that rejected. Such a pass counts as one whose store read failed, so the type's next pass gives the subscriptions it reaches a gap; such a replay gives its own subscription one. A subscribe or refresh unanswered that long is treated as cut off on any host, even one that is only slow: a termination that waited for it is then applied, by an end `settled()` waits for until its store delete is answered; an end not that far about 60 seconds later starts once more, and is given up on and reported to `onerror` if that attempt is not that far 60 seconds later either; any later one for its subscription is applied without waiting for it or the requests behind it; and a subscribe of a new subscription stops counting toward `maxSubscriptions`, so one that still completes can take a place past that limit.
 
@@ -276,15 +355,13 @@ Some work on Workers is not taken up that way:
 `terminate` ends subscriptions with an `EventsError`, for example when the subscriber lost access.
 
 ```ts source="../../examples/guides/servers/events.examples.ts#terminate"
-import { EventsError } from '@modelcontextprotocol/server/ext/events';
-
 // Ends one subscription, by the id its hooks received as ctx.subscriptionId.
 function revoke(subscriptionId: string): Promise<void> {
     return incidents.terminate(new EventsError('forbidden', 'Access revoked'), { subscriptionId });
 }
 ```
 
-Without `subscriptionId`, `terminate` ends every subscription of the type. The client gets the error in its mode's form (an error response to the lease's next poll, a push `terminated` notification after the events emitted before it, a webhook `terminated` POST; a push stream whose client is, or falls, more than 1 MiB behind as it ends is abandoned instead, as above), and the SDK's client ends its loop with it, unless it is `notFound` and the type is still offered in that mode. A push client may reconnect at any time, including when it closes its own stream while its loop is behind, and a later poll for the same principal, event name and arguments (from another client that shares the lease, or the same one polling again) starts a new lease, so refuse them in `onSubscribe` too when the end must stick. `terminate` reaches webhook subscriptions on every replica through the store, and push and poll subscriptions on this process only.
+Without `subscriptionId`, `terminate` ends every subscription of the type. The client gets the error in its mode's form (an error response to the lease's next poll, a push `terminated` notification after the events emitted before it (with `storage`, those it has read), a webhook `terminated` POST; a push stream whose client is, or falls, more than 1 MiB behind as it ends is abandoned instead, as above), and the SDK's client ends its loop with it, unless it is `notFound` and the type is still offered in that mode. A push client may reconnect at any time, including when it closes its own stream while its loop is behind, and a later poll for the same principal, event name and arguments (from another client that shares the lease, or the same one polling again) starts a new lease, so refuse them in `onSubscribe` too when the end must stick. `terminate` reaches webhook subscriptions on every replica through the store, and push and poll subscriptions on this process only.
 
 Throw an `EventsError` from `onSubscribe` to refuse a subscription, or `EventsError('forbidden', …)` from `check` to end one. Change an event type with the handle's `update()` for additive changes only; registering the name again with a different schema ends its subscriptions with `unsupported` (`reason: 'schema_changed'`), and `remove()` ends them with `notFound`.
 
@@ -298,7 +375,7 @@ An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reache
 - A push reconnect runs `onUnsubscribe`, then `onSubscribe`. If those hooks stop and start an emit-only type's upstream listener, the events in between are lost, and a type with replay reports no gap. Keep the listener running, or use a `check` type.
 - On Cloudflare Workers, set the `enable_request_signal` compatibility flag to serve push. Without it a client that disconnects goes unnoticed: `onUnsubscribe` does not run, and its stream keeps counting toward `maxSubscriptions`.
 - A webhook refresh does not run `onSubscribe`, and a refresh on one replica can undo a `terminate()` on another. Check access in `match` or `check` too.
-- Each process verifies at most ten webhook endpoints a minute per callback host; further subscribers on that host start late.
+- Each process (with `storage`, all of them together) verifies at most ten webhook endpoints a minute per callback host; further subscribers on that host start late.
 - A burst of failed webhook deliveries suspends the subscription until its next refresh, so keep `webhookTtlMs` short.
 - Replaying or emitting thousands of events to many push streams at once blocks the event loop. Lower `emitBuffer.maxEvents` and pace large bursts.
 
@@ -308,6 +385,7 @@ An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reache
 - `emitOnly: true` and the handle's `emit()` publish events as they happen; poll reads them from a bounded in-memory buffer.
 - One `EventsExtension` serves every server constructed with it in `extensions` by poll and push, and by webhook once configured, on 2026-07-28 only; push streams under every `responseMode`.
 - Webhook delivery needs `webhookTtlMs`, `webhookSender` and `getPrincipal`; `trustedOrigins` is for development only.
+- With `storage`, any instance serves every delivery mode; on a serverless host, call `flush()` after `emit()` and from cron.
 - A shared `WebhookSubscriptionStore` holds webhook secrets and lets replicas share webhook subscriptions, while push streams and the poll buffer stay on one process.
-- On serverless hosts, wait for `settled()` after `emit()`, fit `webhookRetryDelaysMs` to the time limit, and hand longer retries of types without replay to `webhookRetryQueue` and `redeliver()`.
+- On serverless hosts without `storage`, wait for `settled()` after `emit()`, fit `webhookRetryDelaysMs` to the time limit, and hand longer retries of types without replay to `webhookRetryQueue` and `redeliver()`.
 - `terminate` ends subscriptions with an `EventsError`, such as `forbidden` when access is revoked.

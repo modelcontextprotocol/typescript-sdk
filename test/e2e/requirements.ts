@@ -4064,6 +4064,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior: 'registerEvent takes check or emitOnly: true, never both.'
     },
+    'typescript:events:client:poll-once': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior:
+            'poll() sends one events/poll with its Mcp-Param headers, returns the page and starts no loop; a refusal is an EventsError.'
+    },
     'typescript:events:errors': {
         ...EVENTS_CELLS,
         source: 'sdk',
@@ -4079,6 +4085,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior:
             "A server rebuilt over the same WebhookSubscriptionStore keeps delivering an emit-only type to a stored subscription, without a resubscribe or a new verification; a check type resumes at the subscription's next refresh, from the cursor the client supplies."
+    },
+    'typescript:events:storage:any-instance': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior: 'With shared storage, an event emitted on one instance reaches poll, push and webhook subscriptions made on another.'
     },
     'typescript:events:trusted-origins': {
         ...EVENTS_CELLS,

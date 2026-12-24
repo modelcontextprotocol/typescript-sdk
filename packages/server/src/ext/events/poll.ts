@@ -8,6 +8,7 @@ import type { SubscriptionSource } from './extension';
 import type { Lease } from './leases';
 import { leaseKey, LeaseTable } from './leases';
 import type { RegisteredEvent } from './registry';
+import type { StoredLog } from './storedLog';
 import type { EventContext, EventInput, EventResult } from './types';
 import type { SubscriptionValidator } from './validation';
 import { abortQuietly } from './webhookEngine';
@@ -33,6 +34,8 @@ interface PollLease extends Lease {
 export interface PollDeps {
     readonly validator: SubscriptionValidator;
     readonly buffer: EmitBuffer;
+    // With `storage`, read in place of the buffer.
+    readonly log?: StoredLog;
     readonly pollSubscriptionTtlMs: number;
     readonly defaultNextPollMs: number;
     report(error: unknown): void;
@@ -200,6 +203,20 @@ export class PollSource implements SubscriptionSource {
         const maxEvents = Math.min(params.maxEvents ?? DEFAULT_MAX_EVENTS, MAX_POLL_EVENTS);
         const cursor = params.cursor ?? null;
         const { check } = entry.definition;
+        if (check === undefined && this.#deps.log !== undefined) {
+            const page = await this.#deps.log.read(entry, makeContext({ ...fields, maxEvents, maxAgeMs: params.maxAgeMs }), args, cursor);
+            // A poll result has one cursor, and none on its events.
+            for (const event of page.events) delete event.cursor;
+            const checked = await Promise.all(page.events.map(occurrence => checkedSelection(entry, occurrence, this.#deps.report)));
+            const events = checked.filter((occurrence): occurrence is EventOccurrence => occurrence !== undefined);
+            return {
+                events,
+                cursor: page.position,
+                truncated: page.truncated,
+                hasMore: page.hasMore === true,
+                nextPollMs: this.#nextPollMs(undefined)
+            };
+        }
         if (check === undefined) {
             const selectCtx = makeContext(fields);
             const { replay } = entry;
