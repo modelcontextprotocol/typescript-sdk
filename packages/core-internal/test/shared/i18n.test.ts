@@ -65,6 +65,23 @@ describe('SEP-2792 metadata helpers', () => {
             getMessageContentLanguage({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: {}, _meta: meta } })
         ).toBe('fr');
     });
+
+    it.each(['fr', 'en-US', 'zh-Hant-TW', 'de, fr', 'sl-rozaj-biske', 'x-private', 'i-klingon', ', en'])(
+        'reports well-formed contentLanguage %s',
+        value => {
+            expect(getContentLanguage({ _meta: { [CONTENT_LANGUAGE_META]: value } })).toBe(value);
+        }
+    );
+
+    it.each(['not_a_language', '', ' , ', 'en-', 'en--US', 'toolongtag', 'fr;q=1'])(
+        'ignores malformed contentLanguage %j but keeps the raw value for mirror agreement',
+        value => {
+            const meta = { [CONTENT_LANGUAGE_META]: value };
+            expect(getContentLanguage({ _meta: meta })).toBeUndefined();
+            expect(getErrorContentLanguage({ _meta: meta })).toBeUndefined();
+            expect(getMessageContentLanguage({ jsonrpc: '2.0', id: 1, result: { _meta: meta } })).toBe(value);
+        }
+    );
 });
 
 describe('Accept-Language grammar and RFC 4647 lookup', () => {
