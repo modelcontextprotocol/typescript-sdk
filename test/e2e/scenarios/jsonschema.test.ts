@@ -134,6 +134,48 @@ verifies('client:jsonschema:unsupported-dialect-graceful', async ({ transport }:
     expect(err.message).toMatch(/invalid outputSchema.*unsupported dialect/i);
 });
 
+const sharedId = (field: string) => ({
+    $id: 'https://example.com/shared',
+    type: 'object' as const,
+    properties: { [field]: { type: 'string' } },
+    required: [field]
+});
+
+verifies('client:jsonschema:shared-id', async ({ transport }: TestArgs) => {
+    const makeServer = (): Server => {
+        const s = new Server({ name: 's', version: '0' }, { capabilities: { tools: {} } });
+        s.setRequestHandler('tools/list', () => ({
+            tools: ['city', 'country'].map(name => ({ name, inputSchema: { type: 'object' }, outputSchema: sharedId(name) }))
+        }));
+        s.setRequestHandler('tools/call', req => ({ structuredContent: req.params.arguments, content: [] }));
+        return s;
+    };
+    const client = newClient();
+    await using _ = await wire(transport, makeServer, client);
+    await client.listTools();
+
+    const valid = await client.callTool({ name: 'country', arguments: { country: 'France' } });
+    expect(valid.structuredContent).toEqual({ country: 'France' });
+    await expect(client.callTool({ name: 'country', arguments: { city: 'Paris' } })).rejects.toThrow(/country/);
+});
+
+verifies('server:jsonschema:shared-id', async ({ transport }: TestArgs) => {
+    const makeServer = (): McpServer => {
+        const s = new McpServer({ name: 's', version: '0' });
+        for (const name of ['city', 'country']) {
+            s.registerTool(name, { inputSchema: fromJsonSchema(sharedId(name)) }, () => ({ content: [] }));
+        }
+        return s;
+    };
+    const client = newClient();
+    await using _ = await wire(transport, makeServer, client);
+
+    const valid = await client.callTool({ name: 'country', arguments: { country: 'France' } });
+    expect(valid.isError).toBeFalsy();
+    const invalid = await client.callTool({ name: 'country', arguments: { city: 'Paris' } });
+    expect(invalid.isError).toBe(true);
+});
+
 verifies('client:jsonschema:bad-schema-isolates-tool', async ({ transport }: TestArgs) => {
     const client = newClient();
     await using _ = await wire(transport, refSchemaServer, client);
