@@ -724,7 +724,8 @@ export function isStrictScopeSuperset(union: string | undefined, current: string
  * the code-present path — **before** the callback's error parameters are read; only after that
  * passes are they surfaced as an {@linkcode OAuthError}. When no issuer baseline can be
  * obtained either way, a generic {@linkcode UnauthorizedError} is thrown without surfacing the
- * callback's `error`/`error_description`/`error_uri`.
+ * callback's `error`/`error_description`/`error_uri`; invalid protected resource metadata
+ * surfaces its validation error instead.
  *
  * @internal Exported for the transport `finishAuth` overloads; not part of the public barrel.
  */
@@ -752,7 +753,10 @@ export async function resolveAuthorizationCallbackParams(
         try {
             const serverInfo = await discoverOAuthServerInfo(serverUrl, opts);
             metadata = serverInfo.authorizationServerMetadata;
-        } catch {
+        } catch (error) {
+            if (error instanceof OAuthProtectedResourceMetadataValidationError) {
+                throw error;
+            }
             metadata = undefined;
         }
     }
@@ -1222,6 +1226,9 @@ async function authInternal(
                 if (error instanceof TypeError) {
                     throw error;
                 }
+                if (error instanceof OAuthProtectedResourceMetadataValidationError) {
+                    throw error;
+                }
                 // RFC 9728 not available — selectResourceURL will handle undefined
             }
         }
@@ -1678,6 +1685,13 @@ async function readMetadata(response: Response): Promise<unknown> {
     return json;
 }
 
+class OAuthProtectedResourceMetadataValidationError extends Error {
+    constructor(cause: unknown) {
+        super(`Invalid OAuth protected resource metadata: ${cause instanceof Error ? cause.message : String(cause)}`);
+        this.name = 'OAuthProtectedResourceMetadataValidationError';
+    }
+}
+
 /**
  * Looks up {@link https://datatracker.ietf.org/doc/html/rfc9728 | RFC 9728}
  * OAuth 2.0 Protected Resource Metadata.
@@ -1704,7 +1718,11 @@ export async function discoverOAuthProtectedResourceMetadata(
         await response.text?.().catch(() => {});
         throw new Error(`HTTP ${response.status} trying to load well-known OAuth protected resource metadata.`);
     }
-    return OAuthProtectedResourceMetadataSchema.parse(await readMetadata(response));
+    try {
+        return OAuthProtectedResourceMetadataSchema.parse(await readMetadata(response));
+    } catch (error) {
+        throw new OAuthProtectedResourceMetadataValidationError(error);
+    }
 }
 
 /**
@@ -2097,6 +2115,9 @@ export async function discoverOAuthServerInfo(
         // transient reachability problems, not "server doesn't support PRM" — propagate so the
         // caller sees the real error instead of silently falling back to a different auth server.
         if (error instanceof TypeError) {
+            throw error;
+        }
+        if (error instanceof OAuthProtectedResourceMetadataValidationError) {
             throw error;
         }
         // RFC 9728 not supported -- fall back to treating the server URL as the authorization server
