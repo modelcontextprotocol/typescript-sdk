@@ -1,3 +1,7 @@
+export function normalizeHostname(hostname: string): string {
+    return hostname.length > 1 && hostname.endsWith('.') ? hostname.slice(0, -1) : hostname;
+}
+
 export type HostHeaderValidationResult =
     | { ok: true; hostname: string }
     | {
@@ -10,7 +14,11 @@ export type HostHeaderValidationResult =
 
 export function includesHostname(allowedHostnames: string[], hostname: string): boolean {
     // Untyped callers can pass a lone hostname, or an entry from an unset environment variable.
-    return [allowedHostnames].flat().some(allowed => typeof allowed === 'string' && allowed.toLowerCase() === hostname.toLowerCase());
+    return [allowedHostnames]
+        .flat()
+        .some(
+            allowed => typeof allowed === 'string' && normalizeHostname(allowed).toLowerCase() === normalizeHostname(hostname).toLowerCase()
+        );
 }
 
 /**
@@ -27,7 +35,7 @@ export function validateHostHeader(hostHeader: string | null | undefined, allowe
     // Use URL API to parse hostname (handles IPv4, IPv6, and regular hostnames)
     let hostname: string;
     try {
-        hostname = new URL(`http://${hostHeader}`).hostname;
+        hostname = normalizeHostname(new URL(`http://${hostHeader}`).hostname);
     } catch {
         return { ok: false, errorCode: 'invalid_host_header', message: `Invalid Host header: ${hostHeader}`, hostHeader };
     }

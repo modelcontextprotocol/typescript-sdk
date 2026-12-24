@@ -20,6 +20,14 @@ describe('validateOriginHeader', () => {
         expect(validateOriginHeader('http://[::1]:8080', localhostAllowedOrigins()).ok).toBe(true);
     });
 
+    it('allows trailing-dot hostnames matching an allowlist entry', () => {
+        expect(validateOriginHeader('http://localhost.:3000', localhostAllowedOrigins()).ok).toBe(true);
+        expect(validateOriginHeader('https://example.com.', ['example.com']).ok).toBe(true);
+        expect(validateOriginHeader('https://example.com', ['example.com.']).ok).toBe(true);
+        expect(validateOriginHeader('https://example.com', ['EXAMPLE.COM.']).ok).toBe(true);
+        expect(validateOriginHeader('https://evil.example.com.', localhostAllowedOrigins()).ok).toBe(false);
+    });
+
     it('rejects origins whose hostname is not on the allowlist', () => {
         const result = validateOriginHeader('http://evil.example.com', localhostAllowedOrigins());
         expect(result.ok).toBe(false);
