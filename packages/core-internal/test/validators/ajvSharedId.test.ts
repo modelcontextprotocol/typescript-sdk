@@ -62,7 +62,8 @@ describe.each([
         provider.getValidator(requires('city'));
         expect(() => provider.getValidator(broken)).toThrow(/can't resolve/);
 
-        for (const schema of [requires('city'), { $ref: $id }]) {
+        // The $ref comes first: compiling the other schema again would register the $id.
+        for (const schema of [{ $ref: $id }, requires('city')]) {
             const validate = provider.getValidator(schema);
             expect(validate({ city: 'Paris' }).valid).toBe(true);
             expect(validate({ country: 'France' }).valid).toBe(false);

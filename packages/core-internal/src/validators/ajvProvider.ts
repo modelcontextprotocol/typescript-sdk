@@ -55,6 +55,8 @@ function compileInPlace(schema: JsonSchemaType, engine: AjvLike, replaced?: unkn
         // Ajv keeps a schema that failed to compile, and throws again at each lookup of its $id.
         engine.removeSchema?.(schema);
         if (replaced !== undefined) {
+            // Still in Ajv's cache, it would compile without being registered under its $id again.
+            engine.removeSchema?.(replaced as JsonSchemaType);
             engine.compile(replaced);
         }
         throw error;
