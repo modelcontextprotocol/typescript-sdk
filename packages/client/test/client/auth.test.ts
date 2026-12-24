@@ -198,6 +198,92 @@ describe('OAuth Authorization', () => {
                 errorDescription: 'needs admin'
             });
         });
+
+        it('reads the Bearer challenge when another scheme comes first', () => {
+            const resourceUrl = 'https://resource.example.com/.well-known/oauth-protected-resource';
+            const headers = new Headers();
+            headers.append('WWW-Authenticate', 'Basic realm="api"');
+            headers.append('WWW-Authenticate', `Bearer resource_metadata="${resourceUrl}", scope="read"`);
+
+            expect(extractWWWAuthenticateParams(new Response(null, { status: 401, headers }))).toEqual({
+                resourceMetadataUrl: new URL(resourceUrl),
+                scope: 'read'
+            });
+        });
+
+        it('ignores parameters that belong to another challenge', () => {
+            const response = new Response(null, {
+                status: 401,
+                headers: { 'WWW-Authenticate': 'Bearer realm="mcp", Basic realm="legacy", scope="basic-only"' }
+            });
+
+            expect(extractWWWAuthenticateParams(response)).toEqual({});
+        });
+
+        it('does not read a parameter name from inside a quoted value', () => {
+            const response = new Response(null, {
+                status: 403,
+                headers: {
+                    'WWW-Authenticate':
+                        'Bearer error="insufficient_scope", error_description="needs scope=files:write", scope="files:read files:write"'
+                }
+            });
+
+            expect(extractWWWAuthenticateParams(response)).toEqual({
+                error: 'insufficient_scope',
+                errorDescription: 'needs scope=files:write',
+                scope: 'files:read files:write'
+            });
+        });
+
+        it('does not match a parameter name inside a longer name', () => {
+            const response = new Response(null, {
+                status: 401,
+                headers: {
+                    'WWW-Authenticate': 'Bearer x_resource_metadata="https://decoy.example.com/", error_scope="decoy", scope="read"'
+                }
+            });
+
+            expect(extractWWWAuthenticateParams(response)).toEqual({ scope: 'read' });
+        });
+
+        it('matches parameter names case-insensitively and unescapes quoted values', () => {
+            const resourceUrl = 'https://resource.example.com/.well-known/oauth-protected-resource';
+            const response = new Response(null, {
+                status: 401,
+                headers: {
+                    'WWW-Authenticate': `bearer Resource_Metadata="${resourceUrl}", error=invalid_token, error_description="token \\"abc\\" expired, sign in again"`
+                }
+            });
+
+            expect(extractWWWAuthenticateParams(response)).toEqual({
+                resourceMetadataUrl: new URL(resourceUrl),
+                error: 'invalid_token',
+                errorDescription: 'token "abc" expired, sign in again'
+            });
+        });
+
+        it('accepts parameters separated by spaces only', () => {
+            const resourceUrl = 'https://resource.example.com/.well-known/oauth-protected-resource';
+            const response = new Response(null, {
+                status: 401,
+                headers: { 'WWW-Authenticate': `Bearer resource_metadata="${resourceUrl}" scope="mcp:custom"` }
+            });
+
+            expect(extractWWWAuthenticateParams(response)).toEqual({
+                resourceMetadataUrl: new URL(resourceUrl),
+                scope: 'mcp:custom'
+            });
+        });
+
+        it('skips token68 credentials of another scheme', () => {
+            const response = new Response(null, {
+                status: 401,
+                headers: { 'WWW-Authenticate': 'Negotiate YIIBhgYGKwYBBQUCoIIBejCCAXagMDAuBgkqhkiC9xIBAgIGCSqGSIb3==, Bearer scope="read"' }
+            });
+
+            expect(extractWWWAuthenticateParams(response)).toEqual({ scope: 'read' });
+        });
     });
 
     describe('computeScopeUnion', () => {
