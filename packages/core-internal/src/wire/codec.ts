@@ -277,12 +277,11 @@ export interface WireCodec {
      * Outbound error-code mapping (the error half of the stamp seam). A
      * handler-thrown `ProtocolError`'s numeric code passes through here on
      * its way to the JSON-RPC error response, so per-era wire-code selection
-     * lives in the codec rather than in handler/funnel code. The current
-     * mapping is identical on both eras (the `-32002` resource-not-found
-     * domain code maps to `-32602` Invalid Params on the wire — the
-     * 2026-07-28 spec MUST, and what the deployed v1.x SDK already emits on
-     * earlier revisions); the seam is the structural home for any future
-     * per-era divergence. Unknown codes pass through unchanged.
+     * lives in the codec rather than in handler/funnel code. The 2026-07-28
+     * codec maps the `-32002` resource-not-found code to `-32602` Invalid
+     * Params (that revision's MUST); the 2025-11-25 codec passes `-32002`
+     * through, since that revision documents it. Other codes pass through
+     * unchanged.
      */
     encodeErrorCode(code: number): number;
 
