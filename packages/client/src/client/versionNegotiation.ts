@@ -141,7 +141,7 @@ export function resolveVersionNegotiation(
     if (typeof mode === 'object') {
         if (!isModernProtocolVersion(mode.pin)) {
             throw new TypeError(
-                `versionNegotiation: { pin: '${mode.pin}' } is not a modern protocol revision — ` +
+                `versionNegotiation: { mode: { pin: '${mode.pin}' } } is not a modern protocol revision — ` +
                     `pinning is for 2026-07-28 and later; omit versionNegotiation (or use mode: 'legacy') for 2025-era servers.`
             );
         }

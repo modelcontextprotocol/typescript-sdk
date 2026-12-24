@@ -73,6 +73,12 @@ describe('option surface (Q5/Q12)', () => {
         expect(resolveVersionNegotiation({ mode: { pin: MODERN } }, undefined)).toMatchObject({ kind: 'pin', version: MODERN });
         expect(() => resolveVersionNegotiation({ mode: { pin: '2025-11-25' } }, undefined)).toThrow(TypeError);
     });
+
+    test('the pin error quotes the option as the caller wrote it', () => {
+        expect(() => resolveVersionNegotiation({ mode: { pin: '2025-11-25' } }, undefined)).toThrow(
+            "versionNegotiation: { mode: { pin: '2025-11-25' } } is not a modern protocol revision"
+        );
+    });
 });
 
 /* ------------------------------------------------------------------------- *
