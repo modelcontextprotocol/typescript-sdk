@@ -83,6 +83,21 @@ describe('@modelcontextprotocol/client root entry is browser-safe', () => {
         }
     });
 
+    test('only the validators/schema subpath carries SchemaValidator, and it vendors it', () => {
+        const read = (entry: string) => moduleGraphOf(join(distDir, entry)).map(file => readFileSync(file, 'utf8'));
+        const carries = (entry: string) => read(entry).some(content => /\bSchemaDocument\b/.test(content));
+
+        const entries = ['index.mjs', 'shimsNode.mjs', 'shimsWorkerd.mjs', 'shimsBrowser.mjs', 'validators/schema.mjs'];
+        expect(entries.filter(carries)).toEqual(['validators/schema.mjs']);
+        expect(read('validators/schema.mjs').flatMap(content => content.match(/^import\b.*["'][^.].*["'];$/gm) ?? [])).toEqual([]);
+    });
+
+    test('CJS validators/schema subpath validates at runtime', () => {
+        const { SchemaValidator } = requireDist('./dist/validators/schema.cjs') as typeof import('../../src/validators/schema');
+
+        expect(new SchemaValidator().getValidator({ type: 'string' })(1).errorMessage).toBe('data must be string');
+    });
+
     test('CJS AJV validator subpath exposes Ajv at runtime', () => {
         const { Ajv, AjvJsonSchemaValidator, addFormats } = requireDist(
             './dist/validators/ajv.cjs'

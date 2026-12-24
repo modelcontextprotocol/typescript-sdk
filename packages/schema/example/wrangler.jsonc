@@ -1,0 +1,6 @@
+{
+    "name": "mcp-schema-example",
+    "main": "worker.ts",
+    // Workers allow eval in global scope from this date on.
+    "compatibility_date": "2025-06-01"
+}

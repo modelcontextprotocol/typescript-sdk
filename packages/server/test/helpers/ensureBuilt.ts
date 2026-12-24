@@ -27,7 +27,9 @@ const DIST_SENTINELS: Record<string, string[]> = {
         'shimsNode.mjs',
         'shimsNode.cjs',
         'shimsBrowser.mjs',
-        'shimsBrowser.cjs'
+        'shimsBrowser.cjs',
+        'validators/schema.mjs',
+        'validators/schema.cjs'
     ]
 };
 

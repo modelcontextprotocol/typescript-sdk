@@ -93,6 +93,16 @@
                 "default": "./dist/validators/cfWorker.cjs"
             }
         },
+        "./validators/schema": {
+            "import": {
+                "types": "./dist/validators/schema.d.mts",
+                "default": "./dist/validators/schema.mjs"
+            },
+            "require": {
+                "types": "./dist/validators/schema.d.cts",
+                "default": "./dist/validators/schema.cjs"
+            }
+        },
         "./_shims": {
             "workerd": {
                 "import": {
@@ -152,6 +162,9 @@
             "validators/cf-worker": [
                 "dist/validators/cfWorker.d.mts"
             ],
+            "validators/schema": [
+                "dist/validators/schema.d.mts"
+            ],
             "stdio": [
                 "dist/stdio.d.mts"
             ],
@@ -189,6 +202,7 @@
         "@modelcontextprotocol/tsconfig": "workspace:^",
         "@modelcontextprotocol/vitest-config": "workspace:^",
         "@modelcontextprotocol/eslint-config": "workspace:^",
+        "@modelcontextprotocol/schema": "workspace:^",
         "@modelcontextprotocol/test-helpers": "workspace:^",
         "@cfworker/json-schema": "catalog:runtimeShared",
         "ajv": "catalog:runtimeShared",

@@ -1,0 +1,1 @@
+`vendor/` is an unmodified copy of the validation tests of the [JSON Schema Test Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite), without `proposals/`. See its [licence](vendor/LICENSE).

@@ -49,6 +49,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
             './ext/tasks',
             './validators/ajv',
             './validators/cf-worker',
+            './validators/schema',
             './_shims'
         ]
     },
@@ -70,6 +71,7 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
             './ext/server-card',
             './validators/ajv',
             './validators/cf-worker',
+            './validators/schema',
             './_shims'
         ]
     },
@@ -186,7 +188,7 @@ describe('the package set itself is pinned', () => {
         // of packages is itself published surface. A new package must be added
         // to PUBLIC_PACKAGES here deliberately (or pinned as private below) —
         // otherwise it would ship to npm without any pin applying to it.
-        expect(discoverManifestDirs()).toEqual([...Object.keys(PUBLIC_PACKAGES), 'core-internal'].sort());
+        expect(discoverManifestDirs()).toEqual([...Object.keys(PUBLIC_PACKAGES), 'core-internal', 'schema'].sort());
     });
 });
 
@@ -194,6 +196,12 @@ describe('internal packages stay private', () => {
     test('@modelcontextprotocol/core-internal is private (bundled into client/server dists)', () => {
         const manifest = readManifest('core-internal');
         expect(manifest.name).toBe('@modelcontextprotocol/core-internal');
+        expect(manifest.private).toBe(true);
+    });
+
+    test('@modelcontextprotocol/schema is private', () => {
+        const manifest = readManifest('schema');
+        expect(manifest.name).toBe('@modelcontextprotocol/schema');
         expect(manifest.private).toBe(true);
     });
 

@@ -1,0 +1,176 @@
+{
+    "name": "@modelcontextprotocol/schema",
+    "private": true,
+    "version": "0.0.0",
+    "description": "Model Context Protocol for TypeScript — a JSON Schema validator with Ajv's API that runs with or without eval",
+    "license": "Apache-2.0",
+    "author": "Anthropic, PBC (https://anthropic.com)",
+    "homepage": "https://modelcontextprotocol.io",
+    "bugs": "https://github.com/modelcontextprotocol/typescript-sdk/issues",
+    "type": "module",
+    "sideEffects": false,
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git",
+        "directory": "packages/schema"
+    },
+    "engines": {
+        "node": ">=20"
+    },
+    "keywords": [
+        "modelcontextprotocol",
+        "mcp",
+        "json-schema",
+        "validator",
+        "ajv"
+    ],
+    "exports": {
+        ".": {
+            "import": {
+                "types": "./dist/index.d.mts",
+                "default": "./dist/index.mjs"
+            },
+            "require": {
+                "types": "./dist/index.d.cts",
+                "default": "./dist/index.cjs"
+            }
+        },
+        "./dist/2019": {
+            "import": {
+                "types": "./dist/2019.d.mts",
+                "default": "./dist/2019.mjs"
+            },
+            "require": {
+                "types": "./dist/2019.d.cts",
+                "default": "./dist/2019.cjs"
+            }
+        },
+        "./dist/2019.js": {
+            "import": {
+                "types": "./dist/2019.d.mts",
+                "default": "./dist/2019.mjs"
+            },
+            "require": {
+                "types": "./dist/2019.d.cts",
+                "default": "./dist/2019.cjs"
+            }
+        },
+        "./dist/2020": {
+            "import": {
+                "types": "./dist/2020.d.mts",
+                "default": "./dist/2020.mjs"
+            },
+            "require": {
+                "types": "./dist/2020.d.cts",
+                "default": "./dist/2020.cjs"
+            }
+        },
+        "./dist/2020.js": {
+            "import": {
+                "types": "./dist/2020.d.mts",
+                "default": "./dist/2020.mjs"
+            },
+            "require": {
+                "types": "./dist/2020.d.cts",
+                "default": "./dist/2020.cjs"
+            }
+        },
+        "./formats": {
+            "import": {
+                "types": "./dist/formats.d.mts",
+                "default": "./dist/formats.mjs"
+            },
+            "require": {
+                "types": "./dist/formats.d.cts",
+                "default": "./dist/formats.cjs"
+            }
+        },
+        "./mcp": {
+            "import": {
+                "types": "./dist/mcp.d.mts",
+                "default": "./dist/mcp.mjs"
+            },
+            "require": {
+                "types": "./dist/mcp.d.cts",
+                "default": "./dist/mcp.cjs"
+            }
+        },
+        "./dist/compile/codegen": "./dist/codegen.cjs",
+        "./dist/jtd": "./dist/unsupported.cjs",
+        "./dist/runtime/equal": "./dist/equal.cjs",
+        "./dist/standalone": "./dist/unsupported.cjs",
+        "./dist/refs/*": "./dist/refs/*",
+        "./lib/refs/*": "./dist/refs/*",
+        "./package.json": "./package.json"
+    },
+    "typesVersions": {
+        "*": {
+            "dist/2019": [
+                "dist/2019.d.mts"
+            ],
+            "dist/2019.js": [
+                "dist/2019.d.mts"
+            ],
+            "dist/2020": [
+                "dist/2020.d.mts"
+            ],
+            "dist/2020.js": [
+                "dist/2020.d.mts"
+            ],
+            "formats": [
+                "dist/formats.d.mts"
+            ],
+            "mcp": [
+                "dist/mcp.d.mts"
+            ]
+        }
+    },
+    "main": "./dist/index.cjs",
+    "types": "./dist/index.d.mts",
+    "files": [
+        "dist",
+        "example",
+        "DESIGN.md",
+        "NOTICE"
+    ],
+    "scripts": {
+        "typecheck": "tsgo -p tsconfig.json --noEmit",
+        "build": "tsdown",
+        "build:watch": "tsdown --watch",
+        "prepack": "pnpm run build",
+        "lint": "eslint src/ && prettier --ignore-path ../../.prettierignore --check .",
+        "lint:fix": "eslint src/ --fix && prettier --ignore-path ../../.prettierignore --write .",
+        "check": "pnpm run typecheck && pnpm run lint",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "bench": "pnpm --silent --filter @modelcontextprotocol/server... build && tsx bench/run.ts",
+        "bench:quick": "pnpm --silent --filter @modelcontextprotocol/server... build && tsx bench/run.ts --quick",
+        "bench:fetch": "tsx bench/competitors.ts",
+        "profile": "pnpm --silent --filter @modelcontextprotocol/server... build && tsx bench/profile.ts",
+        "corpus": "tsx bench/corpus/refresh.ts"
+    },
+    "devDependencies": {
+        "@cfworker/json-schema": "^4.1.7",
+        "@datadog/pprof": "^5.20.0",
+        "@eslint/js": "catalog:devTools",
+        "@modelcontextprotocol/eslint-config": "workspace:^",
+        "@modelcontextprotocol/tsconfig": "workspace:^",
+        "@modelcontextprotocol/vitest-config": "workspace:^",
+        "@typescript/native-preview": "catalog:devTools",
+        "ajv": "8.20.0",
+        "ajv-formats": "catalog:runtimeShared",
+        "esbuild": "^0.27.7",
+        "eslint": "catalog:devTools",
+        "eslint-config-prettier": "catalog:devTools",
+        "eslint-plugin-n": "catalog:devTools",
+        "miniflare": "4.20260317.3",
+        "prettier": "catalog:devTools",
+        "tsdown": "catalog:devTools",
+        "tsx": "catalog:devTools",
+        "typebox": "^1.3.16",
+        "typescript": "catalog:devTools",
+        "typescript-eslint": "catalog:devTools",
+        "vitest": "catalog:devTools",
+        "workerd": "1.20261023.1"
+    }
+}

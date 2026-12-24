@@ -1,0 +1,292 @@
+{
+    "$schema": "../validation-test-schema.json",
+    "description": "idn-email validation",
+    "tests": [
+        {
+            "description": "validation of non-string idn-email values",
+            "compatibility": "7",
+            "schema": {
+                "format": "idn-email"
+            },
+            "tests": [
+                {
+                    "description": "all string formats ignore integers",
+                    "data": 12,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore floats",
+                    "data": 13.7,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore objects",
+                    "data": {},
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore arrays",
+                    "data": [],
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore booleans",
+                    "data": false,
+                    "valid": true
+                },
+                {
+                    "description": "all string formats ignore nulls",
+                    "data": null,
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "idn-email format",
+            "compatibility": "7",
+            "tags": ["format-annotation"],
+            "schema": {
+                "format": "idn-email"
+            },
+            "tests": [
+                {
+                    "description": "invalid idn-email string is only an annotation by default",
+                    "data": "2962",
+                    "valid": true
+                }
+            ]
+        },
+        {
+            "description": "validation of an internationalized e-mail addresses",
+            "compatibility": "7",
+            "tags": ["format-assertion"],
+            "schema": {
+                "format": "idn-email"
+            },
+            "tests": [
+                {
+                    "description": "a valid idn e-mail (example@example.test in Hangul)",
+                    "data": "실례@실례.테스트",
+                    "valid": true
+                },
+                {
+                    "description": "an invalid e-mail/idn e-mail address",
+                    "data": "2962",
+                    "valid": false
+                },
+                {
+                    "description": "a valid e-mail address",
+                    "data": "joe.bloggs@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a non-ASCII local part with an ASCII domain is valid",
+                    "data": "δοκιμή@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a non-ASCII quoted local part is valid",
+                    "data": "\"δοκιμή\"@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a domain label that is not in Unicode NFC is valid",
+                    "data": "user@cafe\u0301.com",
+                    "valid": true
+                },
+                {
+                    "description": "a local part that is not in Unicode NFC is valid",
+                    "data": "cafe\u0301@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a C1 control in the local part is valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc6531#section-3.3 atext =/ UTF8-non-ascii; https://www.rfc-editor.org/rfc/rfc3629#section-4 UTF8-2 admits U+0085",
+                    "data": "\u0085@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a noncharacter in the local part is valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc6531#section-3.3 atext =/ UTF8-non-ascii; https://www.rfc-editor.org/rfc/rfc3629#section-4 UTF8-3 admits U+FFFF",
+                    "data": "\uffff@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a local part at the 64-octet limit is valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.1 every implementation must be able to receive a local part of 64 octets",
+                    "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a fullwidth commercial at is not a local-part separator",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Mailbox = Local-part \"@\" ( Domain / address-literal ) splits on U+0040, and any IDN mapping applies only to the domain that split produces, so U+FF20 cannot become the delimiter",
+                    "data": "user\uff20example.com",
+                    "valid": false
+                },
+                {
+                    "description": "a local part with a supplementary-plane character is valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc6531#section-3.3 atext =/ UTF8-non-ascii, and https://www.rfc-editor.org/rfc/rfc3629#section-4 UTF8-4 covers U+10000 and above",
+                    "data": "\ud835\udd4f@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a dot before the local part is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Dot-string = Atom *(\".\" Atom), so a local part cannot start with a dot",
+                    "data": ".δοκιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "a dot after the local part is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Dot-string = Atom *(\".\" Atom), so a local part cannot end with a dot",
+                    "data": "δοκιμή.@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "two subsequent dots inside the local part are not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Atom = 1*atext, so there is no empty atom between two dots",
+                    "data": "δοκ..ιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "two non-ASCII atoms separated by a dot are valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc6531#section-3.3 atext =/ UTF8-non-ascii, and https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Dot-string = Atom *(\".\" Atom)",
+                    "data": "δοκ.ιμή@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "an unquoted space in the local part is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 a space is not atext",
+                    "data": "δοκ ιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "a quoted non-ASCII local part with a space is valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 qtextSMTP includes %d32, and https://www.rfc-editor.org/rfc/rfc6531#section-3.3 adds qtextSMTP =/ UTF8-non-ascii",
+                    "data": "\"δοκ ιμή\"@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "a quoted non-ASCII local part with an @ is valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 qtextSMTP includes %d64, and https://www.rfc-editor.org/rfc/rfc6531#section-3.3 adds qtextSMTP =/ UTF8-non-ascii",
+                    "data": "\"δοκ@ιμή\"@example.com",
+                    "valid": true
+                },
+                {
+                    "description": "two unquoted @ signs are not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 \"@\" is not atext, so an unquoted local part cannot contain one",
+                    "data": "δοκιμή@δοκιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "a comma in an unquoted local part is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 \",\" is not atext",
+                    "data": "δοκ,ιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "a comment in the local part is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Mailbox has no CFWS; comments are RFC 5322 syntax",
+                    "data": "δοκιμή(σχόλιο)@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "an unclosed double quote in the local part is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Quoted-string = DQUOTE *QcontentSMTP DQUOTE",
+                    "data": "\"δοκιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "text after the closing double quote is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Local-part = Dot-string / Quoted-string, so a quoted local part ends at its closing DQUOTE",
+                    "data": "\"δοκ\"ιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "an unescaped double quote in an unquoted local part is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 DQUOTE is not atext",
+                    "data": "δοκ\"ιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "a tab in the local part is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 HTAB is not atext",
+                    "data": "δοκ\tιμή@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "local part is required",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Local-part = Dot-string / Quoted-string, and a Dot-string has at least one atext",
+                    "data": "@example.com",
+                    "valid": false
+                },
+                {
+                    "description": "an empty string is not valid",
+                    "data": "",
+                    "valid": false
+                },
+                {
+                    "description": "a domain label starting with a hyphen is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 sub-domain = Let-dig [Ldh-str], so a label starts with a letter or digit; RFC 6531 section 3.3 only adds sub-domain =/ U-label",
+                    "data": "δοκιμή@-example.com",
+                    "valid": false
+                },
+                {
+                    "description": "a domain label ending with a hyphen is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Ldh-str = *( ALPHA / DIGIT / \"-\" ) Let-dig, so a label ends with a letter or digit",
+                    "data": "δοκιμή@example-.com",
+                    "valid": false
+                },
+                {
+                    "description": "a domain starting with a dot is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Domain = sub-domain *(\".\" sub-domain) admits no empty sub-domain",
+                    "data": "δοκιμή@.example.com",
+                    "valid": false
+                },
+                {
+                    "description": "a domain ending with a dot is not valid",
+                    "data": "δοκιμή@example.com.",
+                    "valid": false
+                },
+                {
+                    "description": "two subsequent dots inside the domain are not valid",
+                    "data": "δοκιμή@example..com",
+                    "valid": false
+                },
+                {
+                    "description": "a single-label non-ASCII domain is valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Domain = sub-domain *(\".\" sub-domain) allows a single sub-domain, and https://www.rfc-editor.org/rfc/rfc6531#section-3.3 adds sub-domain =/ U-label",
+                    "data": "δοκιμή@테스트",
+                    "valid": true
+                },
+                {
+                    "description": "a space in the domain is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 a space is not allowed in a sub-domain, and is not valid in a U-label",
+                    "data": "δοκιμή@exa mple.com",
+                    "valid": false
+                },
+                {
+                    "description": "a domain label starting with a combining mark is not valid",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5891#section-4.2.3.2 a label must not begin with a combining mark, so it is not a U-label (RFC 6531 section 3.3 sub-domain =/ U-label); UTS #46 section 4.1 rejects it too",
+                    "data": "δοκιμή@\u0300례.테스트",
+                    "valid": false
+                },
+                {
+                    "description": "domain is required",
+                    "comment": "https://www.rfc-editor.org/rfc/rfc5321#section-4.1.2 Mailbox = Local-part \"@\" ( Domain / address-literal )",
+                    "data": "δοκιμή@",
+                    "valid": false
+                },
+                {
+                    "description": "a trailing line feed is not valid",
+                    "data": "δοκιμή@example.com\n",
+                    "valid": false
+                },
+                {
+                    "description": "a trailing carriage return is not valid",
+                    "data": "δοκιμή@example.com\r",
+                    "valid": false
+                }
+            ]
+        }
+    ]
+}

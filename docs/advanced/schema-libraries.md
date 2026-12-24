@@ -155,6 +155,18 @@ const edge = new McpServer({ name: 'schema-zoo', version: '1.0.0' }, { jsonSchem
 
 `edge` runs the same two validation paths through `@cfworker/json-schema` instead of AJV, on any runtime.
 
+## Use one validator on every runtime
+
+`SchemaValidator`, from the `validators/schema` subpath, is an opt-in replacement for both defaults. Its error messages are based on AJV's, and it runs with or without `eval`.
+
+```ts source="../../examples/guides/advanced/schema-libraries.examples.ts#jsonSchemaValidator_schema"
+import { SchemaValidator } from '@modelcontextprotocol/server/validators/schema';
+
+const portable = new McpServer({ name: 'schema-zoo', version: '1.0.0' }, { jsonSchemaValidator: new SchemaValidator() });
+```
+
+The client has the same subpath. Read [how it differs](https://github.com/modelcontextprotocol/typescript-sdk/tree/main/packages/schema#with-the-mcp-sdk) before you switch: it limits its work on very large inputs, and it rejects some malformed schemas that `@cfworker/json-schema` accepts.
+
 ## Recap
 
 - `inputSchema`, `outputSchema`, and a prompt's `argsSchema` accept any Standard Schema that exposes JSON Schema — Zod and ArkType as-is, Valibot through `@valibot/to-json-schema`.
@@ -162,3 +174,4 @@ const edge = new McpServer({ name: 'schema-zoo', version: '1.0.0' }, { jsonSchem
 - `fromJsonSchema(document)` registers a JSON Schema you already have; the generic parameter types the handler's arguments.
 - `jsonSchemaValidator` on the server options swaps the validator for elicitation form responses; `fromJsonSchema` takes its own as a second argument.
 - The default validator is runtime-selected — AJV on Node.js, `@cfworker/json-schema` on workerd and browsers — and the `validators/ajv` and `validators/cf-worker` subpaths force either one.
+- `SchemaValidator` from `validators/schema` is an opt-in alternative to both, on any runtime.
