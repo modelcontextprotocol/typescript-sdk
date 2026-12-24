@@ -3175,7 +3175,7 @@ describe('OAuth Authorization', () => {
         });
         const refreshRequestBody = () => String(mockFetch.mock.calls.find(call => call[0].toString().includes('/token'))![1].body);
 
-        it('sends no scope on refresh by default, even when the stored tokens record one', async () => {
+        it('sends no scope on refresh by default, and preserves the stored scope when the response omits it (#3405)', async () => {
             mockDiscoveryWithTokenEndpoint(refreshedWithoutScope);
             (mockProvider.clientInformation as Mock).mockResolvedValue({ client_id: 'test-client' });
             (mockProvider.tokens as Mock).mockResolvedValue({ ...storedTokens, scope: 'read write' });
@@ -3189,15 +3189,64 @@ describe('OAuth Authorization', () => {
                 'grant_type=refresh_token&refresh_token=refresh123&resource=https%3A%2F%2Fapi.example.com%2Fmcp-server&client_id=test-client'
             );
             expect(mockProvider.saveTokens).toHaveBeenCalledWith(
-                { access_token: 'new-access', token_type: 'Bearer', refresh_token: 'refresh123', issuer: 'https://auth.example.com' },
+                {
+                    access_token: 'new-access',
+                    token_type: 'Bearer',
+                    refresh_token: 'refresh123',
+                    scope: 'read write',
+                    issuer: 'https://auth.example.com'
+                },
                 expect.anything()
             );
+        });
+
+        it('uses the scope returned by the server on refresh rather than the prior stored scope', async () => {
+            mockDiscoveryWithTokenEndpoint(() => ({
+                ok: true,
+                status: 200,
+                json: async () => ({ access_token: 'new-access', token_type: 'Bearer', scope: 'read' })
+            }));
+            (mockProvider.clientInformation as Mock).mockResolvedValue({ client_id: 'test-client' });
+            (mockProvider.tokens as Mock).mockResolvedValue({ ...storedTokens, scope: 'read write' });
+            (mockProvider.saveTokens as Mock).mockResolvedValue(undefined);
+
+            await expect(auth(mockProvider, { serverUrl: 'https://api.example.com/mcp-server' })).resolves.toBe('AUTHORIZED');
+
+            expect(mockProvider.saveTokens).toHaveBeenCalledWith(
+                {
+                    access_token: 'new-access',
+                    token_type: 'Bearer',
+                    refresh_token: 'refresh123',
+                    scope: 'read',
+                    issuer: 'https://auth.example.com'
+                },
+                expect.anything()
+            );
+        });
+
+        it('preserves stored scope across a scope-less refresh so subsequent step-up keeps previously granted scopes (#3405)', async () => {
+            mockDiscoveryWithTokenEndpoint(refreshedWithoutScope);
+            let saved: StoredOAuthTokens | undefined = { ...storedTokens, token_type: 'Bearer', scope: 'files:read' };
+            (mockProvider.clientInformation as Mock).mockResolvedValue({ client_id: 'test-client' });
+            (mockProvider.tokens as Mock).mockImplementation(() => Promise.resolve(saved));
+            (mockProvider.saveTokens as Mock).mockImplementation(t => {
+                saved = t;
+                return Promise.resolve();
+            });
+
+            // 1. Refresh omits `scope` in response.
+            await expect(auth(mockProvider, { serverUrl: 'https://api.example.com/mcp-server' })).resolves.toBe('AUTHORIZED');
+            expect(saved?.scope).toBe('files:read');
+
+            // 2. Subsequent 403 insufficient_scope step-up computes union with the retained `files:read`.
+            const stepUpScope = computeScopeUnion(saved?.scope, 'files:write');
+            expect(stepUpScope).toBe('files:read files:write');
         });
 
         it('sends what scopeForRefresh() returns on refresh, and saves it when the response has no scope', async () => {
             mockDiscoveryWithTokenEndpoint(refreshedWithoutScope);
             const stored = { ...storedTokens, scope: 'read write' };
-            const scopeForRefresh = vi.fn(async (tokens: StoredOAuthTokens) => tokens.scope);
+            const scopeForRefresh = vi.fn(async () => 'read');
             const provider: OAuthClientProvider = { ...mockProvider, scopeForRefresh };
             (mockProvider.clientInformation as Mock).mockResolvedValue({ client_id: 'test-client' });
             (mockProvider.tokens as Mock).mockResolvedValue(stored);
@@ -3206,8 +3255,8 @@ describe('OAuth Authorization', () => {
             await expect(auth(provider, { serverUrl: 'https://api.example.com/mcp-server' })).resolves.toBe('AUTHORIZED');
 
             expect(scopeForRefresh).toHaveBeenCalledExactlyOnceWith(stored);
-            expect(new URLSearchParams(refreshRequestBody()).get('scope')).toBe('read write');
-            expect(mockProvider.saveTokens).toHaveBeenCalledWith(expect.objectContaining({ scope: 'read write' }), expect.anything());
+            expect(new URLSearchParams(refreshRequestBody()).get('scope')).toBe('read');
+            expect(mockProvider.saveTokens).toHaveBeenCalledWith(expect.objectContaining({ scope: 'read' }), expect.anything());
         });
 
         it('rejects with the error scopeForRefresh() throws, and starts no new authorization', async () => {

@@ -1470,7 +1470,8 @@ async function authInternal(
         // token, so silently dropping the new tokens would leave the client
         // with credentials that are already invalid server-side.
         if (newTokens) {
-            await provider.saveTokens({ ...newTokens, issuer }, infoCtx);
+            // Preserve the previously granted scope when the refresh response omits `scope` (RFC 6749 §5.1, §6).
+            await provider.saveTokens({ ...newTokens, ...(tokens.scope && !newTokens.scope && { scope: tokens.scope }), issuer }, infoCtx);
             return 'AUTHORIZED';
         }
     }
