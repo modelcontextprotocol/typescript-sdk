@@ -31,6 +31,13 @@ const EVENTS_CELLS = {
 } as const;
 
 export const REQUIREMENTS: Record<string, Requirement> = {
+    'server-card:hosting': {
+        source: 'https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c/docs/discovery.md',
+        behavior: 'The AI Catalog leads to the Server Card, and a matching ETag answers 304.',
+        transports: ['streamableHttp'],
+        note: 'The card is plain HTTP, so the test hosts its own server.'
+    },
+
     // Tasks extension (io.modelcontextprotocol/tasks)
     'tasks:create:handle-then-completed': {
         source: TASKS_SPEC,
@@ -921,6 +928,10 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior:
             'A resource template with spaces or non-ASCII characters in a fixed URI segment serves URIs that spell them as written or percent-encoded.'
+    },
+    'typescript:resources:read:template-multi-variable': {
+        source: 'sdk',
+        behavior: 'Each variable of an {a,b} expression reaches the resource function, and trailing ones may be omitted.'
     },
     'resources:read:text': {
         source: 'https://modelcontextprotocol.io/specification/2025-11-25/server/resources#reading-resources',
