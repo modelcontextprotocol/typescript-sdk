@@ -1,10 +1,17 @@
 /**
  * Runnable SEP-2792 client showing per-request changes/omission, stdio-neutral
- * `_meta`, Streamable HTTP mirroring, default fallback, stable identifiers, and
- * automatic MRTR elicitation retries.
+ * `_meta`, Streamable HTTP mirroring, default fallback, stable identifiers,
+ * untranslated error messages, and automatic MRTR elicitation retries.
  */
 import { check, parseExampleArgs, siblingPath } from '@mcp-examples/shared';
-import { Client, CONTENT_LANGUAGE_META, getContentLanguage, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import {
+    Client,
+    CONTENT_LANGUAGE_META,
+    getContentLanguage,
+    getErrorContentLanguage,
+    ProtocolError,
+    StreamableHTTPClientTransport
+} from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const { transport, url, era } = parseExampleArgs();
@@ -58,5 +65,16 @@ await deploy('English', 'en', 'en');
 await deploy('French Canadian lookup', 'fr', 'fr-CA, fr;q=0.9');
 await deploy('Unsupported Japanese falls back to server default', 'en', 'ja');
 await deploy('Omitted after Japanese still uses server default', 'en');
+
+// Error.message stays developer-facing; the localized detail lives in error.data.
+try {
+    await client.callTool({ name: 'deploy_release', arguments: { environment: 'mars' } }, { acceptLanguage: 'fr' });
+    throw new Error('expected an unknown-environment error');
+} catch (error) {
+    if (!(error instanceof ProtocolError)) throw error;
+    check.equal(error.message.includes('Unknown deployment environment: mars'), true);
+    check.equal(getErrorContentLanguage(error.data), 'fr');
+    console.log(`error: ${error.message} / ${(error.data as { detail: string }).detail}`);
+}
 
 await client.close();

@@ -13,12 +13,16 @@ import {
     getAcceptLanguage,
     inputRequired,
     negotiateLanguage,
-    Server
+    ProtocolError,
+    ProtocolErrorCode,
+    Server,
+    setErrorContentLanguage
 } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 
 const LANGUAGES = ['en', 'fr', 'de'] as const;
 const DEFAULT_LANGUAGE = 'en';
+const ENVIRONMENTS = ['staging', 'production'];
 
 const COPY = {
     en: {
@@ -26,6 +30,8 @@ const COPY = {
         description: 'Deploys a release after localized operator approval',
         question: (environment: string) => `Deploy the release to ${environment}?`,
         approvalTitle: 'Approve deployment',
+        approvalDescription: 'Confirm that this release may go live',
+        unknownEnvironment: (environment: string) => `There is no deployment target named ${environment}.`,
         progress: 'Preparing the deployment',
         success: (environment: string) => `Deployed successfully to ${environment}.`,
         declined: 'Deployment was not approved.'
@@ -35,6 +41,8 @@ const COPY = {
         description: 'Déploie une version après approbation localisée de l’opérateur',
         question: (environment: string) => `Déployer la version vers ${environment} ?`,
         approvalTitle: 'Approuver le déploiement',
+        approvalDescription: 'Confirmez que cette version peut être mise en ligne',
+        unknownEnvironment: (environment: string) => `Aucune cible de déploiement ne s’appelle ${environment}.`,
         progress: 'Préparation du déploiement',
         success: (environment: string) => `Déploiement réussi vers ${environment}.`,
         declined: 'Le déploiement n’a pas été approuvé.'
@@ -44,6 +52,8 @@ const COPY = {
         description: 'Stellt ein Release nach lokalisierter Freigabe bereit',
         question: (environment: string) => `Release in ${environment} bereitstellen?`,
         approvalTitle: 'Bereitstellung freigeben',
+        approvalDescription: 'Bestätigen Sie, dass dieses Release live gehen darf',
+        unknownEnvironment: (environment: string) => `Es gibt kein Bereitstellungsziel namens ${environment}.`,
         progress: 'Bereitstellung wird vorbereitet',
         success: (environment: string) => `Erfolgreich in ${environment} bereitgestellt.`,
         declined: 'Die Bereitstellung wurde nicht freigegeben.'
@@ -94,6 +104,14 @@ function buildServer(): Server {
             typeof request.params.arguments?.['environment'] === 'string' ? request.params.arguments.environment : 'production';
         const language = selectedLanguage(ctx);
         const copy = COPY[language];
+        if (!ENVIRONMENTS.includes(environment)) {
+            // Error.message and code stay developer-facing; only error.data is localized.
+            throw new ProtocolError(
+                ProtocolErrorCode.InvalidParams,
+                `Unknown deployment environment: ${environment}`,
+                setErrorContentLanguage({ detail: copy.unknownEnvironment(environment) }, language)
+            );
+        }
         const approval = acceptedContent<{ approve: boolean }>(ctx.mcpReq.inputResponses, 'approval');
 
         if (approval === undefined) {
@@ -120,7 +138,7 @@ function buildServer(): Server {
                                 type: 'object',
                                 properties: {
                                     // The key remains "approve"; only display text changes.
-                                    approve: { type: 'boolean', title: copy.approvalTitle }
+                                    approve: { type: 'boolean', title: copy.approvalTitle, description: copy.approvalDescription }
                                 },
                                 required: ['approve']
                             }
