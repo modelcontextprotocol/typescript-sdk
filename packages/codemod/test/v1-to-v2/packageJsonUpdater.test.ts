@@ -343,6 +343,21 @@ describe('review-round hardening', () => {
         expect(changes[0]!.warnings?.[0]).toContain('zod');
     });
 
+    it('warns on npm alias zod ranges below the floor and accepts satisfying aliases', () => {
+        for (const range of ['npm:zod@^3.25.0', 'npm:zod@~4.1.0', 'npm:@scope/zod@3.25.0', 'npm:zod@^3.25.0 || npm:zod@~4.1.0']) {
+            writeJson('package.json', { name: 'app', dependencies: { '@modelcontextprotocol/sdk': '^1.0.0', zod: range } });
+            const manifests = discoverManifests(dir);
+            const changes = updatePackageJson(manifests, new Map([[manifests[0]!.path, new Set(['@modelcontextprotocol/server'])]]), false);
+            expect(changes[0]!.warnings?.[0], range).toContain('zod');
+        }
+        for (const range of ['npm:zod@^4.2.0', 'npm:@scope/zod@^4.2.0', 'npm:zod', 'npm:zod@^3.25.0 || npm:zod@^4.2.0']) {
+            writeJson('package.json', { name: 'app', dependencies: { '@modelcontextprotocol/sdk': '^1.0.0', zod: range } });
+            const manifests = discoverManifests(dir);
+            const changes = updatePackageJson(manifests, new Map([[manifests[0]!.path, new Set(['@modelcontextprotocol/server'])]]), false);
+            expect(changes[0]!.warnings, range).toBeUndefined();
+        }
+    });
+
     it('honors a relative --ignore pattern during collection', () => {
         writeJson('package.json', { name: 'app', dependencies: { '@modelcontextprotocol/sdk': '^1.29.0' } });
         mkdirSync(path.join(dir, 'src/legacy'), { recursive: true });

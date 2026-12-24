@@ -20,7 +20,8 @@ type ZodSegmentVerdict = 'ok' | 'v3' | 'v4pre42';
  */
 function classifyZodSegment(segment: string): ZodSegmentVerdict {
     const seg = segment
-        .replace(/^(?:workspace:|npm:)/, '')
+        .trim()
+        .replace(/^(?:workspace:|npm:(?:(?:@[^/@\s]+\/)?[^/@\s]+@)?)/, '')
         .replace(/^[=\s]+/, '')
         .trim();
     if (seg === '' || seg === '*' || seg === 'x' || seg === 'latest') return 'ok';
