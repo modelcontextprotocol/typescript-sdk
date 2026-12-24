@@ -127,6 +127,29 @@ describe('withDpop', () => {
         expect(response.status).toBe(401);
         expect(mockFetch).toHaveBeenCalledTimes(1);
     });
+
+    it('does not retry a use_dpop_nonce challenge with an empty or whitespace-only DPoP-Nonce header', async () => {
+        for (const headerValue of ['', '   ']) {
+            const perCaseSession = await DpopSession.create();
+            perCaseSession.rememberNonce('https://mcp.example.com/mcp', 'stale-nonce');
+            const perCaseFetch = vi.fn<FetchLike>().mockResolvedValue(
+                new Response(null, {
+                    status: 401,
+                    headers: {
+                        'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
+                        'DPoP-Nonce': headerValue
+                    }
+                })
+            );
+            const enhancedFetch = withDpop(perCaseSession, getToken)(perCaseFetch);
+
+            const response = await enhancedFetch('https://mcp.example.com/mcp');
+
+            expect(response.status).toBe(401);
+            expect(perCaseFetch).toHaveBeenCalledTimes(1);
+            expect(perCaseSession.nonceFor('https://mcp.example.com/mcp')).toBe('stale-nonce');
+        }
+    });
 });
 
 describe('withDpop — session/token sources', () => {
