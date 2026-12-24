@@ -50,10 +50,41 @@ describe('request() abort-reason passthrough', () => {
         await expect(protocol.request({ method: 'ping' }, { signal: controller.signal })).rejects.toBe(reason);
     });
 
-    it('wraps a non-SdkError abort reason in SdkError(RequestTimeout)', async () => {
+    it('wraps a non-SdkError abort reason in SdkError(RequestAborted)', async () => {
         const protocol = await connectedProtocol();
         const controller = new AbortController();
         controller.abort(new Error('plain'));
+
+        const rejection = await protocol.request({ method: 'ping' }, { signal: controller.signal }).then(
+            () => {
+                throw new Error('request unexpectedly resolved');
+            },
+            (e: unknown) => e
+        );
+        expect(rejection).toBeInstanceOf(SdkError);
+        expect((rejection as SdkError).code).toBe(SdkErrorCode.RequestAborted);
+    });
+
+    it('rejects an in-flight abort with RequestAborted, not RequestTimeout', async () => {
+        const protocol = await connectedProtocol();
+        const controller = new AbortController();
+        const pending = protocol.request({ method: 'ping' }, { signal: controller.signal, timeout: 60_000 });
+        setTimeout(() => controller.abort(new DOMException('User cancelled', 'AbortError')), 10);
+        const rejection = await pending.then(
+            () => {
+                throw new Error('request unexpectedly resolved');
+            },
+            (e: unknown) => e
+        );
+        expect(rejection).toBeInstanceOf(SdkError);
+        expect((rejection as SdkError).code).toBe(SdkErrorCode.RequestAborted);
+        expect((rejection as SdkError).message).toContain('User cancelled');
+    });
+
+    it('keeps RequestTimeout for an AbortSignal.timeout() reason', async () => {
+        const protocol = await connectedProtocol();
+        const controller = new AbortController();
+        controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
 
         const rejection = await protocol.request({ method: 'ping' }, { signal: controller.signal }).then(
             () => {

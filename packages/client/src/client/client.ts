@@ -87,6 +87,7 @@ import {
     scanXMcpHeaderDeclarations,
     SdkError,
     SdkErrorCode,
+    sdkErrorForAbortReason,
     SERVER_INFO_META_KEY,
     setInstanceLogger,
     setProtocolInstrumentation,
@@ -1993,12 +1994,11 @@ export class Client extends Protocol<ClientContext> {
         if (hit !== undefined) {
             // A pre-aborted caller signal must reject the same way it would on
             // the wire path (`Protocol.request()` wraps an already-aborted
-            // signal as `SdkError(RequestTimeout, reason)`); without this guard
+            // signal as `SdkError(RequestAborted, reason)`); without this guard
             // a cache hit would resolve successfully and silently swallow the
             // abort.
             if (options?.signal?.aborted) {
-                const reason = options.signal.reason;
-                throw reason instanceof SdkError ? reason : new SdkError(SdkErrorCode.RequestTimeout, String(reason));
+                throw sdkErrorForAbortReason(options.signal.reason);
             }
             return hit.value as R;
         }
@@ -2170,12 +2170,11 @@ export class Client extends Protocol<ClientContext> {
 
         // Honor RequestOptions.signal exactly as request() does: an
         // already-aborted signal rejects synchronously before any setup, and
-        // the rejection is the same `SdkError(RequestTimeout, reason)` wrap
+        // the rejection is the same `SdkError(RequestAborted, reason)` wrap
         // request() / `_serveFromCache` apply (unless `reason` is already an
         // SdkError — preserved verbatim).
         if (options?.signal?.aborted) {
-            const reason = options.signal.reason;
-            throw reason instanceof SdkError ? reason : new SdkError(SdkErrorCode.RequestTimeout, String(reason));
+            throw sdkErrorForAbortReason(options.signal.reason);
         }
 
         const requestAbort = new AbortController();
