@@ -37,11 +37,41 @@ function readManifest(relativeDir: string): PackageManifest {
 const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?: Record<string, string> }> = {
     client: {
         name: '@modelcontextprotocol/client',
-        exportKeys: ['.', './stdio', './validators/ajv', './validators/cf-worker', './_shims']
+        // './ext/skills' is the client side of the Skills extension (SEP-2640) — public API,
+        // kept off the root barrel so the extension surface stays opt-in and separately versioned;
+        // './ext/events' is the client side of the Events extension (SEP-3415), './ext/tasks' of the
+        // Tasks extension (SEP-2663); both are kept off it likewise.
+        exportKeys: [
+            '.',
+            './stdio',
+            './ext/skills',
+            './ext/events',
+            './ext/tasks',
+            './validators/ajv',
+            './validators/cf-worker',
+            './_shims'
+        ]
     },
     server: {
         name: '@modelcontextprotocol/server',
-        exportKeys: ['.', './stdio', './validators/ajv', './validators/cf-worker', './_shims']
+        // './ext/skills' — the server side of the same extension; './ext/skills/node'
+        // — its Node-only folder adapter (kept off './ext/skills' so that stays runtime-neutral);
+        // './ext/events' — the server side of the Events extension (SEP-3415); './ext/events/node'
+        // — its Node-only webhook sender (kept off './ext/events' so that stays runtime-neutral);
+        // './ext/tasks' — the server side of the Tasks extension (SEP-2663).
+        exportKeys: [
+            '.',
+            './stdio',
+            './ext/skills',
+            './ext/skills/node',
+            './ext/events',
+            './ext/events/node',
+            './ext/tasks',
+            './ext/server-card',
+            './validators/ajv',
+            './validators/cf-worker',
+            './_shims'
+        ]
     },
     'server-legacy': {
         name: '@modelcontextprotocol/server-legacy',
@@ -56,7 +86,11 @@ const PUBLIC_PACKAGES: Record<string, { name: string; exportKeys: string[]; bin?
         // './internal' is the wholesale internal seam the sibling SDK packages resolve at
         // runtime (their bundles keep `@modelcontextprotocol/core/internal` imports external);
         // it is not public API — the curated public surface stays the root entry.
-        exportKeys: ['.', './internal']
+        // './ext/skills', './ext/events' and './ext/tasks' are the shared (schemas + types + constants)
+        // halves of the Skills (SEP-2640), Events (SEP-3415) and Tasks (SEP-2663) extensions: public API,
+        // runtime-neutral, and deliberately NOT on the root entry, which stays the curated spec + OAuth
+        // `*Schema` surface.
+        exportKeys: ['.', './internal', './ext/skills', './ext/events', './ext/tasks']
     },
     codemod: {
         name: '@modelcontextprotocol/codemod',

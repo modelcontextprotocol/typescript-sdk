@@ -215,7 +215,7 @@ verifies('hosting:auth:aud-validation', async (_args: TestArgs) => {
 
     const app = express();
     app.use(express.json());
-    app.use(requireBearerAuth({ verifier, resourceMetadataUrl: SERVER_RESOURCE_ID }));
+    app.use(requireBearerAuth({ verifier, resourceMetadataUrl: SERVER_RESOURCE_ID, expectedResource: new URL(SERVER_RESOURCE_ID) }));
     app.post('/mcp', (_req, res) => {
         res.json({ jsonrpc: '2.0', id: 1, result: { ok: true } });
     });
@@ -504,6 +504,28 @@ verifies('hosting:express:adapter-basic-flow', async (_args: TestArgs) => {
     } finally {
         await client.close();
         await mcpServer.close();
+        await close();
+    }
+});
+
+verifies('hosting:express:allowlist-ignores-case', async (_args: TestArgs) => {
+    const app = createMcpExpressApp({ allowedHosts: ['DESKTOP-7QK2', '127.0.0.1'], allowedOrigins: ['Dev-MacBook.local'] });
+    app.post('/mcp', (_req, res) => {
+        res.end();
+    });
+
+    const { baseUrl, close } = await listenExpressApp(app);
+    try {
+        const url = new URL('/mcp', baseUrl);
+        const postWithOrigin = (origin: string) => fetch(url, { method: 'POST', headers: { origin } });
+
+        expect(await postWithHost(url, 'desktop-7qk2:3000', '{}')).toMatchObject({ status: 200 });
+        expect(await postWithHost(url, 'DESKTOP-7QK2:3000', '{}')).toMatchObject({ status: 200 });
+        expect(await postWithHost(url, 'desktop-7qk2.evil.example', '{}')).toMatchObject({ status: 403 });
+
+        expect(await postWithOrigin('http://dev-macbook.local:5173')).toMatchObject({ status: 200 });
+        expect(await postWithOrigin('http://dev-macbook.local.evil.example')).toMatchObject({ status: 403 });
+    } finally {
         await close();
     }
 });
