@@ -4074,6 +4074,12 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         source: 'sdk',
         behavior: 'Two servers sharing a WebhookSubscriptionStore serve one subscription.'
     },
+    'typescript:events:check:webhook-emit': {
+        ...EVENTS_CELLS,
+        source: 'sdk',
+        behavior:
+            "A check type registered with webhookDelivery: 'emit' delivers an emit to a webhook subscription from a server that did not serve its subscribe, sharing the WebhookSubscriptionStore, and calls check for no webhook subscription; events/poll returns the same event from check under the same eventId."
+    },
     'typescript:events:store:restart': {
         ...EVENTS_CELLS,
         source: 'sdk',

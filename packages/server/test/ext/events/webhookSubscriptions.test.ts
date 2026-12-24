@@ -2577,6 +2577,159 @@ describe('check-kind webhook subscriptions', () => {
     });
 });
 
+describe("check types with webhookDelivery: 'emit'", () => {
+    type Row = { eventId: string; data: { n: number } };
+
+    // An upstream log read by `check`, where a cursor is a position in the log, as a table read on a per-request host.
+    function logged() {
+        const rows: Row[] = [];
+        const check = vi.fn<Check>((_ctx, _args, cursor) => ({
+            events: cursor === null ? [] : rows.slice(Number(cursor)),
+            cursor: String(rows.length)
+        }));
+        return { rows, check, definition: { payloadSchema: P, check, webhookDelivery: 'emit' } as const };
+    }
+
+    const poll = async (events: EventsExtension, cursor: string | null | undefined) =>
+        resultOf(await client(events).rpc('events/poll', { name: 't', cursor })) as PollEventsResult;
+
+    it('delivers an emit from a process that did not serve the subscribe, with no timer run, and poll on a third reads the event from check under the same eventId', async () => {
+        const { rows, check, definition } = logged();
+        const store = new InMemoryWebhookSubscriptionStore();
+        const a = replica({ webhookStore: store });
+        a.events.registerEvent('t', definition);
+        const created = subscribed(await client(a.events).subscribe({ name: 't' }));
+        const c = replica({ webhookStore: store });
+        c.events.registerEvent('t', definition);
+        const earlier = (await poll(c.events, null)).cursor;
+
+        // A later invocation writes the row and emits it; the timers of the process that served the subscribe are gone.
+        dropTimers();
+        await vi.advanceTimersByTimeAsync(1000);
+        const b = replica({ webhookStore: store });
+        const handle = b.events.registerEvent('t', definition);
+        rows.push({ eventId: 'row_1', data: { n: 1 } });
+        await handle.emit(rows[0]!);
+        await b.events.settled();
+
+        expect(b.post.requests).toHaveLength(1);
+        const delivery = b.post.requests[0]!;
+        expect(delivery.headers['X-MCP-Subscription-Id']).toBe(created.id);
+        expect(bodyOf(delivery)).toMatchObject({ eventId: 'row_1', name: 't', data: { n: 1 } });
+        expect(await verifies(delivery, SECRET)).toBe(true);
+        expect(a.post.deliveries()).toEqual([]);
+        expect(await poll(c.events, earlier)).toMatchObject({ events: [{ eventId: 'row_1', data: { n: 1 } }], cursor: '1' });
+        // check served the two polls only: no webhook subscription called it.
+        expect(check.mock.calls.map(([ctx]) => ctx.mode)).toEqual(['poll', 'poll']);
+    });
+
+    it('runs no check loop for the webhook subscription, so the emit is the only delivery of an event check also returns', async () => {
+        const { rows, check, definition } = logged();
+        const { events, post } = replica();
+        const handle = events.registerEvent('t', definition);
+        subscribed(await client(events).subscribe({ name: 't' }));
+        rows.push({ eventId: 'row_1', data: { n: 1 } });
+        await handle.emit(rows[0]!);
+        await events.settled();
+        await vi.advanceTimersByTimeAsync(60_000);
+        // A refresh arms no loop either.
+        subscribed(await client(events).subscribe({ name: 't' }));
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(check).not.toHaveBeenCalled();
+        expect(post.deliveries().map(request => bodyOf(request).eventId ?? bodyOf(request).type)).toEqual(['row_1']);
+    });
+
+    it('gives the webhook subscription no position: subscribe, refresh and each POST carry cursor: null, whatever cursor the client sends', async () => {
+        const { definition } = logged();
+        const store = new InMemoryWebhookSubscriptionStore();
+        const a = replica({ webhookStore: store });
+        const handle = a.events.registerEvent('t', definition);
+        expect(subscribed(await client(a.events).subscribe({ name: 't', cursor: '0' }))).toMatchObject({ cursor: null, truncated: false });
+        await handle.emit({ eventId: 'row_1', data: { n: 1 } });
+        await a.events.settled();
+        expect(bodyOf(a.post.deliveries()[0]!).cursor).toBeNull();
+        expect(subscribed(await client(a.events).subscribe({ name: 't', cursor: '0' }))).toMatchObject({ cursor: null, truncated: false });
+
+        // A process started after the subscription answers its refresh the same way, and sends no gap envelope after its delivery.
+        await vi.advanceTimersByTimeAsync(1000);
+        const b = replica({ webhookStore: store });
+        const later = b.events.registerEvent('t', definition);
+        await later.emit({ eventId: 'row_2', data: { n: 2 } });
+        await b.events.settled();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(b.post.requests.map(request => bodyOf(request))).toEqual([expect.objectContaining({ eventId: 'row_2', cursor: null })]);
+        expect(subscribed(await client(b.events).subscribe({ name: 't', cursor: '0' }))).toMatchObject({ cursor: null, truncated: false });
+    });
+
+    it('routes an emit by match and shapes it by transform, per subscription', async () => {
+        const { events, post } = replica();
+        const handle = events.registerEvent('t', {
+            inputSchema: z.object({ parity: z.enum(['odd', 'even']) }),
+            payloadSchema: P,
+            check: () => ({ events: [], cursor: '0' }),
+            webhookDelivery: 'emit',
+            match: (_ctx, event, { parity }) => (event.data.n % 2 === 0) === (parity === 'even'),
+            transform: (_ctx, event) => ({ data: { n: event.data.n * 10 } })
+        });
+        const odd = subscribed(await client(events).subscribe({ name: 't', arguments: { parity: 'odd' } }));
+        subscribed(await client(events).subscribe({ name: 't', arguments: { parity: 'even' }, url: OTHER_HOOK }));
+        await handle.emit({ eventId: 'row_1', data: { n: 1 } });
+        await events.settled();
+
+        const deliveries = post.deliveries();
+        expect(deliveries.map(request => [request.headers['X-MCP-Subscription-Id'], bodyOf(request).data])).toEqual([[odd.id, { n: 10 }]]);
+    });
+
+    it('does not feed poll or push from emit(): they read check', async () => {
+        const { check, definition } = logged();
+        const { events } = replica();
+        const handle = events.registerEvent('t', definition);
+        const { cursor } = await poll(events, null);
+        await handle.emit({ eventId: 'not_in_check', data: { n: 1 } });
+        await events.settled();
+        expect(await poll(events, cursor)).toMatchObject({ events: [], cursor: '0' });
+        expect(check).toHaveBeenCalledTimes(2);
+        expect(testHook(events).state().emitBuffer.t ?? 0).toBe(0);
+    });
+
+    it('drops and reports an emit without an eventId, which check could not return the event under', async () => {
+        const onerror = vi.fn();
+        const { definition } = logged();
+        const { events, post } = replica({ onerror });
+        const handle = events.registerEvent('t', definition);
+        subscribed(await client(events).subscribe({ name: 't' }));
+        await handle.emit({ data: { n: 1 } });
+        await events.settled();
+        expect(post.deliveries()).toEqual([]);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                message: "event 't': dropped an emitted event without an eventId, which its check must return it under"
+            })
+        );
+    });
+
+    it('hands a failed POST to webhookRetryQueue, as for any event without a position', async () => {
+        const queued: WebhookRedelivery[] = [];
+        const { definition } = logged();
+        const { events, post } = replica({
+            respond: echo(() => ({ status: 503, body: '' })),
+            webhookRetryDelaysMs: [100],
+            webhookRetryQueue: redelivery => {
+                queued.push(redelivery);
+                return Promise.resolve();
+            }
+        });
+        const handle = events.registerEvent('t', definition);
+        const created = subscribed(await client(events).subscribe({ name: 't' }));
+        await handle.emit({ eventId: 'row_1', data: { n: 1 } });
+        await post.until(2);
+        await settle();
+        expect(queued).toEqual([expect.objectContaining({ subscriptionId: created.id, attempts: 1 })]);
+        expect(JSON.parse(queued[0]!.body)).toMatchObject({ eventId: 'row_1', cursor: null });
+    });
+});
+
 describe('termination', () => {
     it('terminates with a signed envelope and forgets the subscription', async () => {
         const onSubscribe = vi.fn();

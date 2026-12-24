@@ -147,6 +147,39 @@ export interface CheckEventDefinition<I extends StandardSchemaWithJSON, P extend
     transform?: never;
     /** A `check` type has replay when `check` returns cursors; return `cursor: null` for none. */
     replay?: never;
+    /**
+     * What feeds the type's webhook subscriptions: the SDK's `check` loop, or `emit()` (see
+     * {@linkcode CheckEmitEventDefinition}).
+     *
+     * @default 'check'
+     */
+    webhookDelivery?: 'check';
+}
+
+/**
+ * A `check` event type whose webhook subscriptions are fed by `emit()` on its handle, for hosts that keep no process
+ * alive between requests (serverless functions), where the `check` loop of a webhook subscription dies with the
+ * request that served the subscribe. Poll and push read `check`, as for any `check` type. The SDK calls `check` for no
+ * webhook subscription of the type, at subscribe or after it, so a type that refuses subscribers does so in
+ * `onSubscribe`.
+ *
+ * `emit()` sends the event to the type's webhook subscriptions only, found through `webhookStore`, so any process that
+ * registered the type can deliver. Pass the `eventId` `check` returns for the same event, so a client that also polls
+ * drops the copy; an emit without one is dropped and reported. Emitted events are not buffered. A webhook subscription
+ * of the type has no position: every cursor sent to it is `null` and `truncated` is always `false`, so the cursor and
+ * `maxAgeMs` of a webhook subscribe are ignored, and a subscriber that missed deliveries catches up by poll.
+ *
+ * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
+ *
+ * @experimental
+ */
+export interface CheckEmitEventDefinition<I extends StandardSchemaWithJSON, P extends StandardSchemaWithJSON>
+    extends Omit<CheckEventDefinition<I, P>, 'webhookDelivery' | 'match' | 'transform'> {
+    webhookDelivery: 'emit';
+    /** Whether an emitted event goes to a webhook subscription with these arguments; absent means every one. `check` filters for poll and push. */
+    match?(ctx: EventContext, event: EventInput<InferOutput<P>>, args: InferOutput<I>): boolean;
+    /** The emitted event as this webhook subscription receives it; its result is parsed with `payloadSchema`. */
+    transform?(ctx: EventContext, event: EventInput<InferOutput<P>>, args: InferOutput<I>): EventInput<InferInput<P>>;
 }
 
 /**
@@ -181,10 +214,12 @@ export interface EmitOnlyEventDefinition<I extends StandardSchemaWithJSON, P ext
      * @experimental
      */
     replay?: boolean;
+    webhookDelivery?: never;
 }
 
 /**
- * An event type definition: `check` for the default kind, or `emitOnly: true`.
+ * An event type definition: `check` for the default kind (with `webhookDelivery: 'emit'` to feed its webhook
+ * subscriptions by `emit()`), or `emitOnly: true`.
  *
  * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
  *
@@ -192,6 +227,7 @@ export interface EmitOnlyEventDefinition<I extends StandardSchemaWithJSON, P ext
  */
 export type EventDefinition<I extends StandardSchemaWithJSON, P extends StandardSchemaWithJSON> =
     | CheckEventDefinition<I, P>
+    | CheckEmitEventDefinition<I, P>
     | EmitOnlyEventDefinition<I, P>;
 
 /**
@@ -231,7 +267,7 @@ export interface EventHandle {
 }
 
 /**
- * The handle of an emit-only event type.
+ * The handle of an event type with `emit()`: an emit-only type, or a `check` type with `webhookDelivery: 'emit'`.
  *
  * Experimental: Events (SEP-3415) is new; this API may change in a minor release.
  *
@@ -241,7 +277,8 @@ export interface EmitOnlyEventHandle<P> extends EventHandle {
     /**
      * Publishes one event to every subscription whose `match` accepts it (every subscription without `match`),
      * shaped per subscription by `transform`. Route an event meant for one subscriber with `match`, on the
-     * subscription's arguments or `ctx.principal`.
+     * subscription's arguments or `ctx.principal`. On a `check` type the event goes to webhook subscriptions only
+     * and needs an `eventId`.
      */
     emit(input: EventInput<P>): Promise<void>;
 }
@@ -385,13 +422,13 @@ export interface EventsOptions {
     webhookRetryDelaysMs?: readonly number[];
     /**
      * Takes over the waits between the attempts of webhook event POSTs that have no position: those of an emit-only
-     * type with `replay: false`, or of a `check` type that returns `cursor: null`. When such a POST fails (no answer, a
-     * sender that rejects, or a status other than 2xx, 410 and 413), and a wait is left in `webhookRetryDelaysMs`, the
-     * SDK calls this instead of waiting in this process, so a host whose processes do not live through the wait
-     * (serverless functions) keeps long retry windows: send the redelivery to an SQS queue with a delay, or to a
-     * scheduler, and pass it to `redeliver()`, on any server that shares the webhook store, once `delayMs` has passed.
-     * While the subscription's delivery is suspended the POST stays in this process and waits for a refresh; the
-     * redeliveries already queued are not paused, as suspension is per process.
+     * type with `replay: false`, or of a `check` type that returns `cursor: null` or has `webhookDelivery: 'emit'`.
+     * When such a POST fails (no answer, a sender that rejects, or a status other than 2xx, 410 and 413), and a wait is
+     * left in `webhookRetryDelaysMs`, the SDK calls this instead of waiting in this process, so a host whose processes
+     * do not live through the wait (serverless functions) keeps long retry windows: send the redelivery to an SQS queue
+     * with a delay, or to a scheduler, and pass it to `redeliver()`, on any server that shares the webhook store, once
+     * `delayMs` has passed. While the subscription's delivery is suspended the POST stays in this process and waits for
+     * a refresh; the redeliveries already queued are not paused, as suspension is per process.
      *
      * The redelivery carries the event body but no secret: whoever can write to the queue can have the server sign and
      * send a body to the subscriber, so protect the queue as you protect the webhook store.

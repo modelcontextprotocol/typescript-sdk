@@ -194,7 +194,7 @@ A replica runs `onUnsubscribe` after its `delete()` resolved `true`. Replicas ra
 With a shared store, webhook subscribe, refresh, secret rotation and unsubscribe work on any replica, and `emit()` on any replica reaches every matching webhook subscription. Some state stays on one process:
 
 - `emit()` reaches push streams and the poll buffer on the emitting process only. A poll, or a webhook subscribe that resumes from a cursor, that lands on another replica gets `truncated: true` and a fresh cursor, and so does the first refresh of an emit-only type's webhook subscription that a replica other than the one that created it answers, when its buffer cannot serve that refresh's cursor. A replica that started after the subscription was created (a restart or a new replica) reports that gap by a `gap` POST after its first delivery the receiver acknowledges instead, when that comes first. Either way each replica reports the gap for a subscription once, plus a repeat when an answer is lost (the next refresh it answers carries the same cursor) or a `gap` POST crosses a refresh.
-- A webhook subscription to a `check` type runs its `check` loop on every replica that handled its subscribe or a refresh, so its receiver may get an event more than once (same `eventId`, different `webhook-id`); the SDK's client drops the repeats by `eventId`. Prefer emit-only types for webhook subscribers, or run one replica.
+- A webhook subscription to a `check` type runs its `check` loop on every replica that handled its subscribe or a refresh, so its receiver may get an event more than once (same `eventId`, different `webhook-id`); the SDK's client drops the repeats by `eventId`. Prefer emit-only types for webhook subscribers, set `webhookDelivery: 'emit'` on the type (see [Serve poll and webhook from one `check` type](#serve-poll-and-webhook-from-one-check-type)), or run one replica.
 - `onSubscribe` runs only on the replica that creates a webhook subscription, while any replica delivers to it, refreshes it and may end it (running `onUnsubscribe`), so keep what its delivery needs, such as an upstream watcher that calls `emit()`, outside any one replica.
 - A replica counts toward `maxSubscriptions` only the webhook subscriptions it created, while a principal's share for new webhook subscriptions also counts the ones the replica serves for it, those refreshed here since it started, so after a restart the share holds once the principal's subscriptions have been refreshed; until then the principal may create more. A replica keeps serving a subscription once it has refreshed it, so across a fleet a principal's webhook share tends toward one share in all, and a subscription ended on another replica counts here until its grant ends. The SDK keeps no store-wide total, so after a restart the process-wide limit covers only what the new process created.
 - Like `maxSubscriptions`, the verification limits and the suspension of a failing subscription's delivery are counted by each process, so the effective limits grow with the number of processes. A process suspends delivery to a subscription, until its next refresh, once more than 95 % of at least 100 of its attempts in the last 60 minutes failed. On serverless hosts, where instances come and go with traffic, an instance may not live long enough to fill those 60 minutes, or the 60 seconds the verification limits count.
@@ -257,9 +257,44 @@ Fit `webhookRetryDelaysMs` to the time the handler has left after `emit()`: the 
 
 A redelivery carries the event body but no secret, and `redeliver()` signs and sends any JSON event body of at most 256 KiB it is given, so anyone who can write to the queue can have your server send a body to the subscriber: protect the queue as you protect the store.
 
-A subscription has no position when its event type has no replay: emit-only types with `replay: false`, and `check` types that return `cursor: null`, whose event bodies carry `cursor: null`. Types with replay keep their retries in the process, as `gap` and `terminated` bodies do: the cursor in an event body never passes an earlier event still being delivered, and an event waiting in a queue would let later cursors pass it. So set `replay: false` on the emit-only types you deliver this way; as [Emit events as they happen](#emit-events-as-they-happen) explains, it also keeps each new instance from reporting a gap.
+A subscription has no position when its event type has no replay: emit-only types with `replay: false`, and `check` types that return `cursor: null`, whose event bodies carry `cursor: null`. So has a webhook subscription of a `check` type with `webhookDelivery: 'emit'`, described below. Types with replay keep their retries in the process, as `gap` and `terminated` bodies do: the cursor in an event body never passes an earlier event still being delivered, and an event waiting in a queue would let later cursors pass it. So set `replay: false` on the emit-only types you deliver this way; as [Emit events as they happen](#emit-events-as-they-happen) explains, it also keeps each new instance from reporting a gap.
 
-`check` loops and expiry timers need a long-lived process too: serve `check` types to webhook subscribers from one, or set `delivery: { webhook: false }` on them. A lapsed subscription's `onUnsubscribe` may wait until a process next reads its record.
+`check` loops and expiry timers need a long-lived process too. A webhook subscription's `check` loop runs in the process that served its subscribe or its last refresh, so on these hosts it stops when that request ends. Serve `check` types to webhook subscribers from a long-lived process, set `delivery: { webhook: false }` on them, or set `webhookDelivery: 'emit'` on them and emit each event as you write it, as below. A lapsed subscription's `onUnsubscribe` may wait until a process next reads its record.
+
+### Serve poll and webhook from one `check` type
+
+With `webhookDelivery: 'emit'`, a `check` type's handle has `emit()`, and the SDK runs no `check` loop for the type's webhook subscriptions. `emit()` sends the event to those subscriptions only, found through the store, so any instance can deliver it. Poll and push read `check`, as for every `check` type, and emitted events are not buffered.
+
+```ts source="../../examples/guides/servers/events.examples.ts#serverless_check"
+// Your upstream: a table of orders, where a cursor is a position in the table.
+const orders: Array<{ orderId: string; customer: string; total: number }> = [];
+
+const placed = serverless.registerEvent('order.placed', {
+    description: 'A customer placed an order',
+    inputSchema: z.object({ customer: z.string() }),
+    payloadSchema: z.object({ orderId: z.string(), customer: z.string(), total: z.number() }),
+    // Poll and push read the table.
+    check: (_ctx, { customer }, cursor) => {
+        const rows = cursor === null ? [] : orders.slice(Number(cursor)).filter(order => order.customer === customer);
+        return { events: rows.map(order => ({ eventId: order.orderId, data: order })), cursor: String(orders.length) };
+    },
+    // Webhook subscriptions get each order from emit() below: no check loop runs for them.
+    webhookDelivery: 'emit',
+    match: (_ctx, event, { customer }) => event.data.customer === customer
+});
+
+// The function that takes an order: it writes the row, emits it under the eventId check returns it with, and waits for the webhook POSTs.
+async function placeOrder(order: { orderId: string; customer: string; total: number }, context: InvocationContext): Promise<void> {
+    orders.push(order);
+    await placed.emit({ eventId: order.orderId, data: order });
+    const signal = AbortSignal.timeout(Math.max(0, context.getRemainingTimeInMillis() - 5000));
+    await serverless.settled({ signal }).catch(() => {});
+}
+```
+
+Emit each event under the `eventId` that `check` returns it with, so a client that reads the type both ways drops the copy: an emit without an `eventId` is dropped and reported to `onerror`. `check` filters by a subscription's arguments for poll and push only, so give the type a `match` (and a `transform`, if subscribers get different shapes) for its emitted events, as on an emit-only type.
+
+A webhook subscription of such a type has no position. Its subscribe and refresh results and its event bodies carry `cursor: null` with `truncated: false`, and the cursor and `maxAgeMs` of a webhook subscribe are ignored. So a new instance reports no gap and a failed POST can go to `webhookRetryQueue`, as for a type without replay; a subscriber that missed deliveries catches up by poll, which has cursors. The SDK calls `check` for no webhook subscription of the type, at subscribe or later, so refuse a webhook subscriber in `onSubscribe`, not by throwing from `check`.
 
 On Cloudflare Workers, pass `settled()` to `waitUntil` after `emit()`, with a signal that aborts within the runtime's `waitUntil` budget of about 30 seconds and retry waits that fit in it: `ctx.waitUntil(events.settled({ signal: AbortSignal.timeout(25_000) }).catch(() => {}))`. Write the `WebhookSender` on `fetch` (`nodeWebhookSender()` uses Node.js's `dns` and `https` modules), following no redirects (`redirect: 'manual'`) and giving up after a timeout of its own, as `WebhookSender` asks. The SDK gives each attempt an `AbortSignal` made when that attempt starts, which the sender may pass to `fetch`. Work that a finished request left behind, such as a POST whose answer never came, a retry timer the runtime dropped, a fan-out pass or a new subscription's replay stuck on a store call, a `webhookRetryQueue` call that never settled, or a subscribe or refresh cut off mid-request, is taken up the next time webhook delivery is used, in any request: a POST or queue call about 60 seconds after it started, a pass or replay once it has made no progress for about 60 seconds, a retry once it is overdue, a subscribe or refresh about 60 seconds after it started. Such a POST counts as a failed attempt and is retried on the schedule, and such a queue call as one that rejected. Such a pass counts as one whose store read failed, so the type's next pass gives the subscriptions it reaches a gap; such a replay gives its own subscription one. A subscribe or refresh unanswered that long is treated as cut off on any host, even one that is only slow: a termination that waited for it is then applied, by an end `settled()` waits for until its store delete is answered; an end not that far about 60 seconds later starts once more, and is given up on and reported to `onerror` if that attempt is not that far 60 seconds later either; any later one for its subscription is applied without waiting for it or the requests behind it; and a subscribe of a new subscription stops counting toward `maxSubscriptions`, so one that still completes can take a place past that limit.
 
@@ -306,6 +341,7 @@ An `EventsError` thrown from `onUnsubscribe`, `match` or `transform` only reache
 
 - `registerEvent(name, { check })` reads events from an upstream that can answer what happened since a cursor, and clients resume from their cursor.
 - `emitOnly: true` and the handle's `emit()` publish events as they happen; poll reads them from a bounded in-memory buffer.
+- `webhookDelivery: 'emit'` on a `check` type feeds its webhook subscriptions from `emit()` on any instance, for hosts that keep no process alive; poll and push keep reading `check`.
 - One `EventsExtension` serves every server constructed with it in `extensions` by poll and push, and by webhook once configured, on 2026-07-28 only; push streams under every `responseMode`.
 - Webhook delivery needs `webhookTtlMs`, `webhookSender` and `getPrincipal`; `trustedOrigins` is for development only.
 - A shared `WebhookSubscriptionStore` holds webhook secrets and lets replicas share webhook subscriptions, while push streams and the poll buffer stay on one process.

@@ -32,6 +32,7 @@ import { changedSchema, deliveryModes, EventRegistry } from './registry';
 import { InMemoryWebhookSubscriptionStore } from './store';
 import { installTestHook } from './testHook';
 import type {
+    CheckEmitEventDefinition,
     CheckEventDefinition,
     EmitOnlyEventDefinition,
     EmitOnlyEventHandle,
@@ -173,9 +174,16 @@ function assertWebhookOptions(options: EventsOptions): void {
 // The two kinds, checked at runtime for plain JavaScript as the types check them for TypeScript.
 function assertKind(name: string, definition: AnyEventDefinition): void {
     const hasCheck = definition.check !== undefined;
-    const emitOnlyFields = definition.match !== undefined || definition.transform !== undefined || definition.replay !== undefined;
-    if (definition.emitOnly === true ? hasCheck : !hasCheck || emitOnlyFields) {
+    const { webhookDelivery } = definition as { webhookDelivery?: unknown };
+    const selects = definition.match !== undefined || definition.transform !== undefined;
+    const emitFields = (selects && webhookDelivery !== 'emit') || definition.replay !== undefined;
+    if (definition.emitOnly === true ? hasCheck : !hasCheck || emitFields) {
         throw new TypeError(`event '${name}': pass check(), or emitOnly: true and call emit() on the returned handle`);
+    }
+    if (webhookDelivery === undefined) return;
+    if (definition.emitOnly === true) throw new TypeError(`event '${name}': webhookDelivery belongs to a type with check()`);
+    if (webhookDelivery !== 'check' && webhookDelivery !== 'emit') {
+        throw new TypeError(`event '${name}': webhookDelivery must be 'check' or 'emit'`);
     }
 }
 
@@ -357,7 +365,9 @@ export class EventsExtension implements ServerExtension {
 
     /**
      * Registers an event type: pass `check` for the default kind, or
-     * `emitOnly: true` and call `emit()` on the returned handle. A mistake in
+     * `emitOnly: true` and call `emit()` on the returned handle. A `check`
+     * type with `webhookDelivery: 'emit'` also returns a handle with `emit()`,
+     * which feeds its webhook subscriptions. A mistake in
      * the definition throws `TypeError`, as does registering a name again with
      * the same schemas; a schema that cannot be converted to JSON Schema
      * throws an `Error`. Registering it with a different `inputSchema` or
@@ -367,6 +377,10 @@ export class EventsExtension implements ServerExtension {
     registerEvent<I extends StandardSchemaWithJSON = DefaultSchema, P extends StandardSchemaWithJSON = DefaultSchema>(
         name: string,
         definition: EmitOnlyEventDefinition<I, P>
+    ): EmitOnlyEventHandle<StandardSchemaWithJSON.InferInput<P>>;
+    registerEvent<I extends StandardSchemaWithJSON = DefaultSchema, P extends StandardSchemaWithJSON = DefaultSchema>(
+        name: string,
+        definition: CheckEmitEventDefinition<I, P>
     ): EmitOnlyEventHandle<StandardSchemaWithJSON.InferInput<P>>;
     registerEvent<I extends StandardSchemaWithJSON = DefaultSchema, P extends StandardSchemaWithJSON = DefaultSchema>(
         name: string,
@@ -412,7 +426,7 @@ export class EventsExtension implements ServerExtension {
             },
             terminate: (error, options) => this.#terminate(name, error, options?.subscriptionId)
         };
-        if (definition.emitOnly !== true) return handle;
+        if (definition.emitOnly !== true && definition.webhookDelivery !== 'emit') return handle;
         const emitOnly: EmitOnlyEventHandle<unknown> = {
             ...handle,
             emit: async input => {
@@ -526,9 +540,25 @@ export class EventsExtension implements ServerExtension {
 
     // Validates and buffers the event, then hands it to every fan-out; nobody listening is not an error.
     async #emit(entry: RegisteredEvent, input: EventInput<unknown>): Promise<void> {
+        if (entry.webhookEmit && (typeof input.eventId !== 'string' || input.eventId === '')) {
+            // A generated id would differ from the one `check` returns the event under, so a client reading both would not drop the copy.
+            this.#report(
+                new Error(`event '${entry.name}': dropped an emitted event without an eventId, which its check must return it under`)
+            );
+            return;
+        }
         const occurrence = await toOccurrence(entry, input, error => this.#report(error));
         if (occurrence === undefined) return;
         const buffered: BufferedEvent = { occurrence };
+        if (entry.webhookEmit) {
+            // Poll and push read `check`, so the event is not buffered and goes to webhook subscriptions only, at no position.
+            try {
+                this.#webhooks?.fanOut(entry.name, buffered, { cursor: null, previous: null });
+            } catch (error) {
+                this.#report(error);
+            }
+            return;
+        }
         const previous = this.#buffer.append(entry.name, buffered);
         // A type without replay hands out no buffer position (SEP-3415: `cursor: null`).
         const positions = entry.replay ? { cursor: this.#buffer.head(entry.name), previous } : { cursor: null, previous: null };

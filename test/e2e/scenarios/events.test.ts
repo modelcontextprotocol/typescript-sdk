@@ -1323,6 +1323,56 @@ verifies('typescript:events:store:replicas', async ({ transport }: TestArgs) => 
     expect(posts.filter(post => post.json.type === 'verification')).toHaveLength(1);
 });
 
+verifies('typescript:events:check:webhook-emit', async ({ transport }: TestArgs) => {
+    const posts: Post[] = [];
+    const { client, clientEvents } = eventsClient({ ...FAST, webhook: { url: HOOK_URL, secretProvider: () => SECRET } });
+    const options = webhookOptions(senderTo(clientEvents.createWebhookHandler(), posts), {
+        webhookStore: new InMemoryWebhookSubscriptionStore()
+    });
+    // The upstream outlives each server; a cursor counts its rows.
+    const upstream: Array<{ eventId: string; data: Note }> = [];
+    const modes: string[] = [];
+    const rowEvents = () => {
+        const events = new EventsExtension(options);
+        const row = events.registerEvent('row', {
+            payloadSchema: NotePayload,
+            webhookDelivery: 'emit',
+            check: (ctx, _args, cursor) => {
+                modes.push(ctx.mode);
+                return { events: cursor === null ? [] : upstream.slice(Number(cursor)), cursor: String(upstream.length) };
+            }
+        });
+        return { events, row };
+    };
+    const a = rowEvents();
+    const b = rowEvents();
+    let replica = a;
+    const makeServer = () => serving(replica.events)();
+    await using _ = await wire(transport, makeServer, client, EVENTS_WIRE);
+    const subscription = await clientEvents.subscribe<Note>({ name: 'row' });
+    expect(subscription.deliveryMode).toBe('webhook');
+    const id = defined(posts[0], 'the verification POST').headers.get('x-mcp-subscription-id');
+    const { cursor } = await raw(client, 'events/poll', { name: 'row', cursor: null });
+
+    // A server that did not serve the subscribe writes the row and emits it.
+    replica = b;
+    upstream.push({ eventId: 'row_1', data: { text: 'first' } });
+    await b.row.emit(upstream[0]!);
+    await b.events.settled();
+
+    expect(await take(subscription)).toEqual([{ text: 'first' }]);
+    const delivered = eventPosts(posts);
+    expect(delivered.map(post => [post.headers.get('x-mcp-subscription-id'), post.json.eventId, post.json.cursor])).toEqual([
+        [id, 'row_1', null]
+    ]);
+    await expect(raw(client, 'events/poll', { name: 'row', cursor })).resolves.toMatchObject({
+        events: [{ eventId: 'row_1', data: { text: 'first' } }],
+        cursor: '1'
+    });
+    expect(modes).toEqual(['poll', 'poll']);
+    await subscription.cancel();
+});
+
 verifies('typescript:events:store:restart', async ({ transport }: TestArgs) => {
     {
         const posts: Post[] = [];
