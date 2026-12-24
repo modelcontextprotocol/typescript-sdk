@@ -1163,11 +1163,15 @@ export class StreamableHTTPClientTransport implements Transport {
                 }
 
                 const reason = this._unfollowedRedirect(this._url, response) ?? text;
-                throw new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, `Error POSTing to endpoint: ${reason}`, {
-                    status: response.status,
-                    statusText: response.statusText,
-                    text
-                });
+                throw new SdkHttpError(
+                    SdkErrorCode.ClientHttpNotImplemented,
+                    `Error POSTing to endpoint (HTTP ${response.status}): ${reason}`,
+                    {
+                        status: response.status,
+                        statusText: response.statusText,
+                        text
+                    }
+                );
             }
 
             // If the response is 202 Accepted, there's no body to process
