@@ -9,7 +9,7 @@ const CALLABLE =
 
 const NEW_IN_DRAFT_07 = new Set(['$comment', 'readOnly', 'writeOnly', 'contentMediaType', 'contentEncoding', 'if', 'then', 'else']);
 
-/** The meta-schemas that Ajv's users import from dist/refs. */
+// The meta-schemas that Ajv's users import from dist/refs.
 const REFS = {
     'json-schema-draft-07.json': JSON.stringify(metaSchemas[0]),
     'json-schema-draft-06.json': JSON.stringify(metaSchemas[0], (key, value) => (NEW_IN_DRAFT_07.has(key) ? undefined : value)).replaceAll(
@@ -18,7 +18,7 @@ const REFS = {
     )
 };
 
-/** Lets packages that require these files of Ajv's load when this one is installed under its name. */
+// Lets packages that require these files of Ajv's load when this one is installed under its name.
 const STUBS = {
     'codegen.cjs': 'exports.operators = {}; exports.Name = class {}; exports._ = exports.str = () => new exports.Name();',
     'equal.cjs': `const differ = new (require('./index.cjs'))().compile({ type: 'array', uniqueItems: true });
@@ -27,7 +27,7 @@ exports.default = (a, b) => !differ([a, b]);`,
 module.exports = unsupported.default = unsupported;`
 };
 
-/** Puts a bundle that has one export inside a function, where V8 treats its functions and constants as fixed even after rebundling. */
+// Puts a bundle that has one export inside a function, where V8 treats its functions and constants as fixed even after rebundling.
 const enclose = {
     name: 'enclose',
     renderChunk(code: string, { fileName }: { fileName: string }) {

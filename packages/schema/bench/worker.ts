@@ -1,7 +1,7 @@
 import type { Adapter, Job } from './types';
 import { compileAll, compilers, measure, sink, variant } from './workloads';
 
-/** Called in the Worker's global scope. */
+// Called in the Worker's global scope.
 export function createWorker(adapter: Adapter, job: Job) {
     function prepare(): () => unknown {
         if (job.workloads.length) {

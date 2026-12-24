@@ -2,8 +2,8 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
-import type { Options, SchemaObject } from '../src/index';
-import { Ajv2020 } from '../src/index';
+import type { FormatsPluginOptions, Options, SchemaObject } from '../src/index';
+import { addFormats, Ajv2020 } from '../src/index';
 import { SchemaValidator } from '../src/provider';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -119,6 +119,17 @@ describe('a target that is used again', () => {
         ajv.addKeyword({ keyword: 'never', validate: () => false });
         expect(accepts()).toBe(false);
     });
+
+    test.each<FormatsPluginOptions | undefined>([undefined, {}, { mode: 'fast' }, { formats: ['date'] }])(
+        'is built again after addFormats with %j',
+        options => {
+            const ajv = instance({ logger: false }).addSchema({ $defs: { day: { format: 'date' } } }, 'calendar');
+            const accepts = () => ajv.validate({ $ref: 'calendar#/$defs/day' }, 'x');
+            expect(accepts()).toBe(true);
+            addFormats(ajv, options);
+            expect(accepts()).toBe(false);
+        }
+    );
 
     test('keeps its custom keywords and defaults, which are compiled once', () => {
         const compile = vi.fn(() => (n: number) => n % 2 === 0);

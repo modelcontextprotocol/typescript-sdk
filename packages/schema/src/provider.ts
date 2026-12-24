@@ -19,12 +19,13 @@ import {
     mayKeep,
     SPARE_UNITS,
     stored,
-    tooComplex
+    tooComplex,
+    withText
 } from './provider/budget';
 import { build } from './provider/builder';
 import { measure, textIn, twinOf } from './provider/measure';
 import { clip, MAX_TEXT, messageOf } from './provider/message';
-import { Registry } from './provider/registry';
+import { detached, Registry } from './provider/registry';
 
 /** The SDK's `JsonSchemaValidatorResult`. */
 export type ValidationResult<T> =
@@ -48,10 +49,11 @@ function reasonOf(error: unknown, length = MAX_TEXT): string {
 
 type Check = (input: unknown) => ValidationResult<unknown>;
 
-function check(this: Compiled, input: unknown): ValidationResult<unknown> {
+// `rebuild` holds the schema's text and the documents that it refers to, so it stays out of Compiled, which a cache can keep alive.
+function check(this: Compiled, rebuild: (() => Validator) | null, input: unknown): ValidationResult<unknown> {
     let errorMessage: string;
     try {
-        const validate = this.validate ?? this.revive();
+        const validate = this.validate ?? this.revive(rebuild!);
         const errors = metered(validate, input, this.scale) as Fault | true;
         if (errors === true) return { valid: true, data: input, errorMessage: undefined };
         errorMessage = messageOf(errors);
@@ -120,7 +122,7 @@ export class SchemaValidator {
     #compile(schema: object): Check {
         if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) throw new Error('schema must be an object');
         const scale = this.#scale;
-        const { size, hash } = measure(schema, { size: 0, prose: 0, hash: scale, target: null }, 1, scale);
+        const { size, prose, hash } = measure(schema, { size: 0, prose: 0, hash: scale, target: null }, 1, scale);
         const twin = twinOf([schema, scale, this.#options.eval], size, hash);
         if (twin?.validate && (schema as SchemaObject).$id === undefined) return twin.validate;
         const allowed = scale * Math.min(allowanceFor(size) + this.#spare, MAX_UNITS);
@@ -144,22 +146,21 @@ export class SchemaValidator {
                 const document = new SchemaDocument(schema);
                 const rule = twin?.validate ? null : build(document, find, onTarget);
                 if (meter.kept > MAX_KEPT * scale) throw tooComplex();
-                if (document.uri !== '') this.#registry.add(document, document.ids(), size);
-                return rule && validator(rule, this.#options);
+                return { document, ids: document.uri !== '' && document.ids(), validate: rule && validator(rule, this.#options) };
             };
-            const validate = allowing(account, task, scale);
+            const { document, ids, validate } = allowing(account, task, scale);
+            if (ids) this.#registry.add(referenced?.size ? detached(document) : document, ids, size);
             if (!validate) return twin!.validate;
             // Work counts for a little, in case it leaves more behind than it declares.
             const weight = Math.max(meter.kept, (allowed - account.units) >> 2);
             // A heavy schema in the table would stay alive until the caller yields, and another instance has other documents.
             const shared = isHeavy(weight, size) || referenced ? undefined : twin;
-            const compiled = new Compiled(validate, scale, weight, size, shared);
-            const bound = check.bind(compiled);
+            const rebuild = mayKeep(weight, size) ? null : rebuilder(schema, referenced, this.#options, scale);
+            const held = withText(weight, size - prose + borrowed, scale) + (shared?.tokens.length ?? 0);
+            const compiled = new Compiled(validate, scale, held, size, shared, rebuild !== null);
+            const bound = check.bind(compiled, rebuild);
             if (shared) shared.validate = bound;
-            if (!mayKeep(weight, size)) {
-                compiled.rebuild = rebuilder(schema, referenced, this.#options, scale);
-                compiled.claim();
-            }
+            if (rebuild) compiled.claim();
             return bound;
         } catch (error) {
             throw account.units < 0 ? tooComplex() : error;

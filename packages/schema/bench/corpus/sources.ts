@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { Case, StoredSuite } from './index';
 
-/** Downloads one suite's schemas, using the empty directory `dir` as scratch space. */
+// Downloads one suite's schemas, using the empty directory `dir` as scratch space.
 type Source = (id: string, dir: string) => StoredSuite | Promise<StoredSuite>;
 
 interface Tool {
@@ -41,7 +41,7 @@ function toCases(tools: Tool[]): Case[] {
     );
 }
 
-/** Speaks JSON-RPC directly, because an SDK client would reorder the schemas' keys. */
+// Speaks JSON-RPC directly, because an SDK client would reorder the schemas' keys.
 async function listTools(dir: string, args: string[], env?: Record<string, string>): Promise<Tool[]> {
     const server = spawn(process.execPath, args, {
         cwd: dir,

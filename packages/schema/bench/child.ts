@@ -29,7 +29,7 @@ function heap(): number {
     return heapUsed + external;
 }
 
-/** Compiles each schema once and calls it once, so lazy work is counted too. */
+// Compiles each schema once and calls it once, so lazy work is counted too.
 function firstUse() {
     const start = performance.now();
     const library = compilers(adapter);
@@ -60,7 +60,7 @@ function setup(): Metrics {
     return { compile: (ms * 1e6) / count, memory, errorMemory, hotMemory };
 }
 
-/** Holds many schemas at once, and sends mixed traffic to all of them. */
+// Holds many schemas at once, and sends mixed traffic to all of them.
 function gateway(): Metrics {
     const empty = heap();
     const { validators, ms } = firstUse();

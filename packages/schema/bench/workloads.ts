@@ -5,10 +5,10 @@ export interface Compiled extends Case {
     validate: Check | Explain;
 }
 
-/** Runs a workload once and returns how many operations that was. */
+// Runs a workload once and returns how many operations that was.
 export type Pass = () => number;
 
-/** Results land here so that the JIT cannot skip building them. */
+// Results land here so that the JIT cannot skip building them.
 export const sink: { last: unknown } = { last: undefined };
 
 export function compilers(adapter: Adapter): Compilers {
@@ -26,7 +26,7 @@ export function compilers(adapter: Adapter): Compilers {
     };
 }
 
-/** Compiles in one mode only, as an application would. */
+// Compiles in one mode only, as an application would.
 export function compileAll(adapter: Adapter, { cases, workloads }: Job): Compiled[] {
     const compile = compilers(adapter)[workloads.some(w => w === 'mixed' || w === 'errors') ? 'explain' : 'check'];
     return cases.map(c => ({ ...c, validate: compile(clone(c.schema)) }));
@@ -42,7 +42,7 @@ export function isCorrect(adapter: Adapter, { schema, valid, invalid }: Case): b
     );
 }
 
-/** New objects with shared strings, like evaluating an object literal again. */
+// New objects with shared strings, like evaluating an object literal again.
 function clone<T>(value: T): T {
     if (typeof value !== 'object' || value === null) return value;
     if (Array.isArray(value)) return value.map(clone) as T;
@@ -51,13 +51,13 @@ function clone<T>(value: T): T {
     return copy as T;
 }
 
-/** A copy that no other copy equals, because it has an optional property of its own. */
+// A copy that no other copy equals, because it has an optional property of its own.
 export function variant(schema: Schema, n: number): Schema {
     const copy = clone(schema);
     return { ...copy, properties: { ...(copy.properties as Schema), [`tenant${n}`]: { type: 'string' } } };
 }
 
-/** Hands out 30,000 calls in a fixed random order, or fewer of large payloads. A short order would be learnt by the CPU's branch predictor. */
+// Hands out 30,000 calls in a fixed random order, or fewer of large payloads. A short order would be learnt by the CPU's branch predictor.
 function traffic(cases: Compiled[], invalidShare: number) {
     const [valid, invalid] = (['valid', 'invalid'] as const).map(kind =>
         cases.flatMap(({ validate, [kind]: payloads }) =>
@@ -154,7 +154,7 @@ export function createPass(workload: Workload, adapter: Adapter, cases: Compiled
     }
 }
 
-/** Nanoseconds per operation over `ms`. Starts on a tick, as workerd's clock counts whole ms. */
+// Nanoseconds per operation over `ms`. Starts on a tick, as workerd's clock counts whole ms.
 export function slice(pass: Pass, ms: number): number {
     const before = performance.now();
     let start = before;
@@ -174,7 +174,7 @@ export function median(values: number[]): number {
     return (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
 }
 
-/** Runs until the last third of the run, at least 250 ms, brings no 2% gain, and takes its median. */
+// Runs until the last third of the run, at least 250 ms, brings no 2% gain, and takes its median.
 export function steadyState(pass: Pass): number {
     const start = performance.now();
     let best = Infinity;

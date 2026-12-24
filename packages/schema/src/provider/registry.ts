@@ -1,10 +1,24 @@
 // The schemas that later ones can refer to. An $id belongs to the first schema that claims it, for as long as that is kept.
-import type { SchemaDocument } from '../engine/document';
+import { SchemaDocument } from '../engine/document';
 import { Names } from '../engine/names';
+import { FAR } from '../engine/values';
 
 // The first schemas are kept for good, and the latest for a while. Each group has these limits.
 const MAX_COUNT = 256;
 const MAX_WEIGHT = 500_000;
+
+// The same document with a root of its own. The original keeps its validator alive, and so the documents that it refers to.
+export function detached({ schema }: SchemaDocument): SchemaDocument {
+    // Built as a hash table, so that its keys leave no shapes or empty slots behind.
+    const root = Object.create(null);
+    const keys = Object.getOwnPropertyNames(schema);
+    if (!Number.isNaN(Number(keys[0]))) root[FAR] = 0;
+    delete root[FAR];
+    for (const key of keys) Object.defineProperty(root, key, Object.getOwnPropertyDescriptor(schema, key)!);
+    const document = new SchemaDocument(Object.setPrototypeOf(root, Object.getPrototypeOf(schema)));
+    document.index(true);
+    return document;
+}
 
 export class Registry {
     private readonly byId = new Names<string, SchemaDocument>();

@@ -82,7 +82,7 @@ Compiling fresh schema objects for every request does not make memory grow. A va
 - `SchemaValidator` keeps the first 256 and the latest 256 of those, up to about 500 kB of JSON for each group.
 - This package's `Ajv` classes keep all of them, at a few kB each, until you call `removeSchema`. Set `addUsedSchema: false` to keep none.
 
-Equal schemas can share their compiled form through a table of bounded size. If a schema's compiled form is very large, or large for its text, `SchemaValidator` may keep only the text and compile it again when it is used.
+Equal schemas can share their compiled form through a table of bounded size. If a schema's compiled form is very large, or large for its text, `SchemaValidator` may keep only the text and compile it again when it is used. Those compiled forms, and the ones that calls have added much to, are in a cache that can outlast their validators. It takes up to about 35 MB in Node 24, multiplied by `allowance`, and instances with the same `allowance` share one.
 
 ## Performance
 
@@ -181,7 +181,7 @@ Data:
 - A `regex`, or a `uri-template` that is not a simple one, is invalid if it has more than 16,384 characters.
 - After about 1,000 errors in one call, or fewer with very deep data, further errors are left out, and a union may list only those of the one branch that the value's type or tag selects. The verdict is not affected.
 
-Time and memory still grow with what a peer sends, so limit the size and number of its messages. The following are the worst cases found so far in Node 24, not bounds. A list of tools of under 1 MB can take about 7 seconds to compile, and one of 4 MB can keep about 60 MB. Calling every tool in such a list adds up to about 25 MB, apart from generated code that V8 caches until it needs the room. A call with 4 MB of data can take about 5 seconds, or exhaust a 192 MB heap though not a 256 MB one, and even a small call can take about a tenth of a second. These figures do not hold with `eval: 'always'`, which generates code for every schema.
+Time and memory still grow with what a peer sends, so limit the size and number of its messages. The following are the worst cases found so far in Node 24, not bounds. A list of tools of under 1 MB can take about 7 seconds to compile, and one of 4 MB can keep about 80 MB. Calling every tool in such a list adds up to about 25 MB, apart from generated code that V8 caches until it needs the room. A call with 4 MB of data can take about 5 seconds, or exhaust a 192 MB heap though not a 256 MB one, and even a small call can take about a tenth of a second. These figures do not hold with `eval: 'always'`, which generates code for every schema.
 
 ### With the classes
 

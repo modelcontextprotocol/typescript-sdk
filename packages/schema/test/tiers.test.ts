@@ -76,7 +76,7 @@ function schema(depth: number): unknown {
     return pick<() => unknown>(depth > 0 && below(depth + 2) > 0 ? containers : leaves)();
 }
 
-/** Mostly JSON, with some of what JSON cannot hold: undefined, infinities, and properties that are inherited or not enumerable. */
+// Mostly JSON, with some of what JSON cannot hold: undefined, infinities, and properties that are inherited or not enumerable.
 function value(depth: number): unknown {
     const choice = below(depth > 0 ? 6 : 1);
     if (choice === 0) return pick<unknown>(below(6) === 0 ? [undefined, Number.NaN, Infinity, value] : SCALARS);

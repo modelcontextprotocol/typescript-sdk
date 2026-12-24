@@ -44,11 +44,15 @@ The client compiles every tool in a list at once, and keeps the validators and t
 - The targets of a long chain of references are built afterwards, so that the chain does not use up the stack.
 - The meter also counts what a compile keeps. A schema that keeps a lot for its text is stored as text, and its compiled form lives in a small cache. For that count to be right, compiles do not reuse each other's rules.
 - Calls add to a compiled schema: error text, the walker's steps, tables of branches and code. A metered call lists these (`growth.ts`), and once they are much for the schema's text, they are undone when other schemas have grown enough.
+- That cache outlasts validators, so it counts what it can reach: the rules, their strings, and what a shared schema is compared by. The stored text and the documents that a schema refers to belong to the validator alone. There is one cache for each `allowance` in use.
+- A schema never evicts its own compiled form. Heavy schemas that do not fit in the cache together can evict each other, and a call then starts with a compile, which has a limit of its own.
+- A schema object keeps its validator alive, and so the documents that it refers to. If such a schema is kept for its `$id`, its root is copied, or a chain of them would never be freed.
 - The error that `getValidator` throws is a short copy, because the original's stack trace holds on to what was being built.
 
 ## Around the engine
 
 - `src/ajv` has Ajv's classes: the schema registry, strict mode, meta-schemas and keyword definitions. A quick structural check accepts ordinary schemas, so a meta-schema is compiled only when that check is unsure.
+- Strict mode sees each object subschema through the host's `visit`, with the keyword and key that lead from the parent: `('properties', 'a')`, `('anyOf', '0')`, `('not', undefined)`, `'$ref'` and the reference, or `('', undefined)` for the root. A reference's target is read again under a state that is null or has `optional`.
 - Features that change data or need to know where a value is, such as `coerceTypes`, `useDefaults`, `$data` and custom keywords, run in a subclass of the walker (`place.ts`, `extensions.ts`). Other schemas do not pay for them. The shared loops go first where they can show that a value is valid and needs no change, and ordinary objects and arrays are changed in one pass.
 - In the classes, what a `$ref` leads to is built once for an instance and reused by later compiles, until a format or keyword is added or schemas are removed. A schema with a `$dynamicAnchor` gets its own copy of what it reaches.
 - `src/formats.ts` has the formats.

@@ -39,8 +39,11 @@ export function stored(schema: object): () => object {
 }
 
 const MAX_GROWTH = 1_000_000;
-const grown = new Set<Compiled>();
-let grownUnits = 0;
+// One for each scale rather than each instance, since a server can make an instance for every request.
+const caches: Record<number, { grown: Set<Compiled>; units: number }> = {};
+
+// Rules hold strings that the meter does not count. The limit keeps any one schema from filling its cache.
+export const withText = (weight: number, text: number, scale: number): number => Math.max(weight, Math.min(text >>> 3, MAX_KEPT * scale));
 
 export function dropGrowth(): void {
     growth.entries = [];
@@ -52,7 +55,7 @@ export class Compiled {
     declare validate: Validator | null;
     declare readonly scale: number;
     // Set for a heavy schema, which is dropped whole and compiled again when it is needed.
-    declare rebuild: (() => Validator) | null;
+    declare private readonly droppable: boolean;
     // Keeps its place in the table of shared validators.
     declare readonly twin: unknown;
     declare private readonly weight: number;
@@ -61,18 +64,19 @@ export class Compiled {
     declare private units: number;
     declare private cost: number;
 
-    constructor(validate: Validator, scale: number, weight: number, size: number, twin: unknown) {
+    constructor(validate: Validator, scale: number, weight: number, size: number, twin: unknown, droppable: boolean) {
         this.validate = validate;
         this.scale = scale;
-        this.rebuild = this.entries = null;
+        this.droppable = droppable;
+        this.entries = null;
         this.twin = twin;
         this.weight = weight;
         this.free = 32 + (size >> 2);
         this.units = this.cost = 0;
     }
 
-    revive(): Validator {
-        const validate = (this.validate = this.rebuild!());
+    revive(rebuild: () => Validator): Validator {
+        const validate = (this.validate = rebuild());
         this.claim();
         return validate;
     }
@@ -82,20 +86,24 @@ export class Compiled {
         this.units += growth.units;
         dropGrowth();
         // What fits in the free units is never undone, so it need not be listed.
-        if (this.units <= this.free && !this.rebuild) return;
+        if (this.units <= this.free && !this.droppable) return;
         for (const item of entries) (this.entries ??= []).push(item);
+        const cache = (caches[this.scale] ??= { grown: new Set(), units: 0 });
         // The entries keep the compiled schema alive, so that counts too.
-        grownUnits -= this.cost;
-        grownUnits += this.cost = this.units + this.weight;
-        for (const oldest of grown.add(this)) {
-            if (grownUnits <= MAX_GROWTH * this.scale) break;
-            grown.delete(oldest);
-            grownUnits -= oldest.cost;
+        cache.units -= this.cost;
+        cache.units += this.cost = this.units + this.weight;
+        for (const oldest of cache.grown.add(this)) {
+            if (cache.units <= MAX_GROWTH * this.scale) break;
+            cache.grown.delete(oldest);
+            cache.units -= oldest.cost;
             oldest.cost = 0;
-            oldest.units = oldest.rebuild ? 0 : oldest.free;
-            if (oldest.rebuild) oldest.validate = null;
+            oldest.units = oldest.droppable ? 0 : oldest.free;
             undo(oldest.entries ?? []);
             oldest.entries = null;
+            if (!oldest.droppable) continue;
+            // The schema in use only loses its growth, or every call to it could compile it again.
+            if (oldest === this) this.claim();
+            else oldest.validate = null;
         }
     }
 }

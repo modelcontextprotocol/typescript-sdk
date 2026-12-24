@@ -39,8 +39,11 @@ export function measure(container: Loose, into: Measure, depth: number, scale: n
             limitName(key);
             into.size += key.length + (typeof v === 'string' ? v.length + 6 : 5);
             if (key === 'description' && typeof v === 'string') into.prose += v.length;
-            if (typeof v === 'object' && v !== null && Object.prototype.hasOwnProperty.call(container, key))
-                measure(v, into, depth + 1, scale);
+            if (typeof v !== 'object' || v === null || !Object.prototype.hasOwnProperty.call(container, key)) continue;
+            const { prose } = into;
+            measure(v, into, depth + 1, scale);
+            // A literal is kept whole, whatever its keys are called.
+            if (key === 'const' || key === 'enum') into.prose = prose;
         }
     }
     if (into.size > MAX_SIZE * scale) throw new Error('schema is too large');

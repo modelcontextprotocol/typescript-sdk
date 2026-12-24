@@ -32,7 +32,7 @@ const competitors: Plugin = {
     }
 };
 
-/** Bundles `bench/<entry>.ts` into one file, as a Worker is deployed. */
+// Bundles `bench/<entry>.ts` into one file, as a Worker is deployed.
 export async function bundle(entry: string, minify: boolean): Promise<string> {
     const outfile = join(work, entry + '.js');
     await build({
@@ -61,7 +61,7 @@ export function writeJob(job: Job): string {
     return file;
 }
 
-/** Undefined when Bun is not installed. */
+// Undefined when Bun is not installed.
 export const bunVersion = spawnSync('bun', ['--version']).stdout?.toString().trim() || undefined;
 
 type Runtime = 'node' | 'bun';
@@ -110,7 +110,7 @@ async function connect(inspector: string) {
     };
 }
 
-/** Starts workerd with a fresh isolate. `run` sends it a request, which runs the job. `send` and `heap` need `inspect`. */
+// Starts workerd with a fresh isolate. `run` sends it a request, which runs the job. `send` and `heap` need `inspect`.
 export async function startWorker(adapter: string, job: Job, inspect = false) {
     writeJob(job);
     copyFileSync(adapter, join(work, 'adapter.js'));
@@ -145,7 +145,7 @@ export async function startWorker(adapter: string, job: Job, inspect = false) {
                 if (!response.ok) throw new Error(await response.text());
                 return (await response.json()) as Metrics;
             },
-            /** The isolate's heap after a garbage collection. */
+            // The isolate's heap after a garbage collection.
             async heap(): Promise<number> {
                 await (await fetch(`${url}/gc`)).text();
                 return (await send('Runtime.getHeapUsage'))!.usedSize as number;

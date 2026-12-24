@@ -1,7 +1,7 @@
 import type { Fault, Result } from './errors';
 import type { Check, Finding } from './scan';
 
-/** Checks an object. `members` alternates keys and their checks, and `seen` has a bit for each pair. */
+// Checks an object. `members` alternates keys and their checks, and `seen` has a bit for each pair.
 export type ObjectBlank = (
     isObject: (v: unknown) => boolean,
     read: (object: Record<string, unknown>, key: string) => unknown,
@@ -12,7 +12,7 @@ export type ObjectBlank = (
     ...members: (string | Check | null)[]
 ) => Check;
 
-/** Loops over an array's items. */
+// Loops over an array's items.
 export type ArrayBlank = (
     minItems: number,
     maxItems: number,
@@ -21,5 +21,5 @@ export type ArrayBlank = (
     item: Check
 ) => Check;
 
-/** Loops for arrays, then for objects of 2 members that are read by name, and of 5 and 12 that are found by key. */
+// Loops for arrays, then for objects of 2 members that are read by name, and of 5 and 12 that are found by key.
 export function blanks(): [ArrayBlank[], ...ObjectBlank[][]];

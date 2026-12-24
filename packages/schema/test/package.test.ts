@@ -155,7 +155,7 @@ test.each([
     { name: 'the draft-07 class', limit: 44_600, source: `import A from 'ajv'; import f from 'ajv-formats'; ${FORMATS}` },
     {
         name: 'the MCP entry',
-        limit: 37_000,
+        limit: 37_100,
         source: `import { SchemaValidator } from '${NAME}/mcp'; console.log(new SchemaValidator().getValidator({ format: 'date' })('x').valid);`
     }
 ])('a minified bundle of $name works and gzips to under $limit bytes', async ({ source, limit }) => {

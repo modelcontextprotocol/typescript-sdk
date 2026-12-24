@@ -15,14 +15,14 @@ export interface Suite {
     cases: Case[];
 }
 
-/** On disk, the protocol schema's definitions are stored once instead of in every case. */
+// On disk, the protocol schema's definitions are stored once instead of in every case.
 export interface StoredSuite extends Suite {
     $defs?: Record<string, unknown>;
 }
 
 export const dataDir = new URL('./data/', import.meta.url);
 
-/** Makes a schema self-contained by copying in the definitions it can reach. */
+// Makes a schema self-contained by copying in the definitions it can reach.
 export function withDefs(schema: Case['schema'], all: StoredSuite['$defs']): Case['schema'] {
     if (!all) return schema;
     const $defs: Record<string, unknown> = {};
@@ -35,7 +35,7 @@ export function withDefs(schema: Case['schema'], all: StoredSuite['$defs']): Cas
     return JSON.parse(JSON.stringify({ ...schema, $defs }));
 }
 
-/** Every suite, largest first. */
+// Every suite, largest first.
 export function loadCorpus(dir: URL = dataDir): Suite[] {
     return readdirSync(dir)
         .filter(file => file.endsWith('.json'))

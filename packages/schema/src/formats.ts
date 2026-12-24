@@ -4,7 +4,7 @@ import { charge, meter } from './engine/meter';
 type Test = (text: string) => boolean;
 type Compare = (a: string, b: string) => number | undefined;
 
-/** A format, in the shapes that `addFormat` takes. */
+// A format, in the shapes that `addFormat` takes.
 export type BuiltInFormat = true | Test | { validate: Test; compare: Compare } | { type: 'number'; validate: (value: number) => boolean };
 export type FormatMode = 'fast' | 'full';
 export type FormatName = keyof typeof fullFormats;
@@ -187,7 +187,7 @@ function byte(text: string): boolean {
 const fragmentShape = whole(`#(?:/${uriChar(':@/%')}*)?`);
 const numeric = (validate: (value: number) => boolean) => ({ type: 'number' as const, validate });
 
-/** The default mode of ajv-formats. */
+// The default mode of ajv-formats.
 export const fullFormats = {
     date: ordered(text => usualDate(text) || date(text), compareText),
     time: ordered(text => time(text, true), compareTimes),

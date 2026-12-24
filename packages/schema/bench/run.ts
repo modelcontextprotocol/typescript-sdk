@@ -178,7 +178,7 @@ for (let round = 1; round <= rounds; round++) {
 // The rest is slow or does not vary, so it runs once.
 console.error('memory in workerd, and other use cases');
 
-/** Sends a Worker some requests, and measures its heap before the first and after each. */
+// Sends a Worker some requests, and measures its heap before the first and after each.
 async function heaps(file: string, job: Job, requests: number) {
     const worker = await startWorker(file, job, true);
     try {

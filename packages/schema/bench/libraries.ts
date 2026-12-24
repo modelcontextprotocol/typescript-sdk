@@ -1,13 +1,13 @@
 import type { Job } from './types';
 
 export interface Library {
-    /** The file name in `adapters/`. */
+    // The file name in `adapters/`.
     id: string;
     label: string;
     kind: 'library' | 'provider' | 'baseline';
-    /** When it compiles in the workerd scenarios. */
+    // When it compiles in the workerd scenarios.
     phases: Job['phase'][];
-    /** The library is left out, and reported as missing, unless this is installed or fetched. */
+    // The library is left out, and reported as missing, unless this is installed or fetched.
     package?: string;
 }
 

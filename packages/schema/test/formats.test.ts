@@ -49,7 +49,7 @@ const seeds: Partial<Record<FormatName, string[]>> = {
     byte: ['YQ==', 'YWI=', 'YWJj\nY']
 };
 
-/** The text, and every text one edit away from it. */
+// The text, and every text one edit away from it.
 function* neighbours(text: string): Generator<string> {
     for (let at = 0; at <= text.length; at++) {
         for (const character of ['', ...'012369afTZ.,-+*:/\\@#?%~[]{}()=_ \n"\'é🎉']) {

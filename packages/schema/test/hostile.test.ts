@@ -5,7 +5,7 @@ import { deepFreeze } from './helpers';
 const range = (length: number) => Array.from({ length }, (_, i) => i);
 const nest = <T>(depth: number, wrap: (inner: T) => T, core: T): T => range(depth).reduce(inner => wrap(inner), core);
 
-/** Each definition refers to the next one twice, so a naive evaluation takes 2^100 steps. */
+// Each definition refers to the next one twice, so a naive evaluation takes 2^100 steps.
 const doubling = (keyword: string, last: object) => ({
     $ref: '#/$defs/0',
     $defs: { ...range(100).map(i => ({ [keyword]: [{ $ref: `#/$defs/${i + 1}` }, { $ref: `#/$defs/${i + 1}` }] })), 100: last }

@@ -11,14 +11,14 @@ export type Format =
     | ((data: string) => unknown)
     | { type?: 'string' | 'number'; validate?: string | RegExp | ((data: Loose) => unknown); async?: boolean; compare?: Loose };
 
-/** One keyword's definition, as given to addKeyword. */
+// One keyword's definition, as given to addKeyword.
 export interface Keyword {
     type?: string | readonly string[];
     schemaType?: string | readonly string[];
     validate?: (this: Loose, ...args: Loose[]) => unknown;
     compile?: (this: Loose, value: Loose, parentSchema: SchemaObject, it: Loose) => (this: Loose, ...args: Loose[]) => unknown;
     macro?: (this: Loose, value: Loose, parentSchema: SchemaObject, it: Loose) => AnySchema;
-    /** Checks the keyword's value. The host compiles it from metaSchema. */
+    // Checks the keyword's value. The host compiles it from metaSchema.
     validateSchema?: { (value: Loose): unknown; errors?: ErrorObject[] | null };
     error?: { message: Loose; params?: Loose };
     errors?: boolean | 'full';
@@ -32,32 +32,25 @@ export interface Keyword {
     post?: boolean;
 }
 
-/** Everything is read during compile(), so later changes affect only later schemas. */
+// Everything is read during compile(), so later changes affect only later schemas.
 export interface Host<State = Loose> {
     draft: Draft;
     opts: Options;
-    /** `this` and `it.self` for custom keywords. */
+    // `this` and `it.self` for custom keywords.
     self: { logger: Logger };
-    /** Has no prototype. */
+    // Has no prototype.
     formats: Record<string, Format | undefined>;
-    /** Custom keywords in the order they were added, or null. `false` marks a built-in keyword that was removed. */
+    // Custom keywords in the order they were added, or null. `false` marks a built-in keyword that was removed.
     keywords: Map<string, Keyword | false> | null;
-    /** The document whose root has this URI or key, or which embeds a resource with it. There is never a fragment. */
+    // The document whose root has this URI or key, or which embeds a resource with it. There is never a fragment.
     lookup(uri: string): SchemaDocument | undefined;
-    /**
-     * What earlier compiles built for the targets of references, so that later ones need not build it again. It belongs to one draft
-     * and set of options, and the host replaces it when a format, a keyword or a document that `lookup` returned changes.
-     */
+    // What earlier compiles built for the targets of references, until a format, a keyword or a document from `lookup` changes.
     built(): WeakMap<Loose, Loose>;
-    /** Throws or warns. */
+    // Throws or warns.
     unknownFormat(name: string, schemaPath: string): void;
-    /** Throws or logs. Called when a keyword's validateSchema rejects its value. */
+    // Throws or logs. Called when a keyword's validateSchema rejects its value.
     invalidKeyword(keyword: string, schemaPath: string, errors: ErrorObject[]): void;
-    /**
-     * For strict mode. Called once for each object subschema that the root reaches, parents first, with what it returned for the
-     * parent. `keyword` and `key` lead from the parent: ('properties', 'a'), ('anyOf', '0'), ('not', undefined), ('$ref', the
-     * reference), or ('', undefined) for the root. A reference's target is read again under a state that is null or has `optional`.
-     */
+    // For strict mode. Called for each object subschema that the root reaches, parents first, with what it returned for the parent.
     visit: ((schema: SchemaObject, parent: State | undefined, keyword: string, key: string | undefined) => State) | null;
 }
 

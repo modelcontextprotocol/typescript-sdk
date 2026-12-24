@@ -16,7 +16,7 @@ export interface CorpusCase {
     invalid: unknown[];
 }
 
-/** Schemas from real MCP servers, with payloads. */
+// Schemas from real MCP servers, with payloads.
 export function loadCorpus(): { id: string; cases: CorpusCase[] }[] {
     const folder = new URL('../bench/corpus/data/', import.meta.url);
     return readdirSync(folder)
@@ -29,7 +29,7 @@ export function loadCorpus(): { id: string; cases: CorpusCase[] }[] {
 
 const DETAIL = /(?<=allowed values|constant|(?:additional|unevaluated) properties|name must be valid) \(.*?\)(?=, data|$)/g;
 
-/** A message from SchemaValidator, without what it adds to Ajv's text. */
+// A message from SchemaValidator, without what it adds to Ajv's text.
 export const withoutDetails = (message: string | undefined) => message?.replaceAll(DETAIL, '');
 
 export const times = <T>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i));

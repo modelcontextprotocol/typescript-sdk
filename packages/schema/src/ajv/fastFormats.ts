@@ -9,7 +9,7 @@ const TIME = raw`(?:[0-2]\d:[0-5]\d:[0-5]\d|23:59:60)(?:\.\d+)?(?:z|[+-]\d\d(?::
 const label = whole(LABEL);
 const emailShape = whole(raw`${LOCAL_PART}@[a-z\d.-]+`);
 
-/** The "fast" mode of ajv-formats, which checks the shape of a few formats and not their ranges. */
+// The "fast" mode of ajv-formats, which checks the shape of a few formats and not their ranges.
 export const fastFormats: Record<FormatName, BuiltInFormat> = {
     ...fullFormats,
     date: { ...fullFormats.date, validate: whole(DATE) },

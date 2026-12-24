@@ -7,7 +7,7 @@ import { median } from './workloads';
 
 const root = join(import.meta.dirname, '..');
 
-/** Samples, or the reason there are none. */
+// Samples, or the reason there are none.
 type Cell = number[] | string | undefined;
 type Column = [title: string, metric: string];
 
@@ -27,7 +27,7 @@ function markdown([head = [], ...rows]: string[][]): string {
     return [head, rule, ...rows].map(row => `| ${row.join(' | ')} |`).join('\n');
 }
 
-/** Formats cells that compete with each other, with the lowest in bold. */
+// Formats cells that compete with each other, with the lowest in bold.
 function compare(metric: string, cells: Cell[], spread: boolean): string[] {
     const medians = cells.filter(c => Array.isArray(c)).map(median);
     return cells.map(cell => {
@@ -52,7 +52,7 @@ function tables(results: Results) {
         return each[0]?.map((_, i) => Math.exp(each.reduce((sum, s) => sum + Math.log(s[i]!), 0) / each.length));
     }
 
-    /** One row for each library in each scenario. A metric can name its own, as in "node-setup/cold". */
+    // One row for each library in each scenario. A metric can name its own, as in "node-setup/cold".
     function table(scenarios: Record<string, string>, columns: Column[], spread = true): string {
         const read = (scenario: string, id: string, path: string) => {
             const [metric = '', own] = path.split('/').toReversed();

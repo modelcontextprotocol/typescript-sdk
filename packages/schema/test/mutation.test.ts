@@ -15,7 +15,7 @@ const MUTATING = [
 const first = Number(process.env.FUZZ_SEED ?? 1);
 const runs = Number(process.env.FUZZ_RUNS ?? 3000);
 
-/** A reported $comment has the walker go through every keyword, without a survey of the keys. */
+// A reported $comment has the walker go through every keyword, without a survey of the keys.
 function outcomes(seed: number, options: object): string[] {
     const { dialect, schema, data } = generate(seed);
     const all = { strict: false, validateSchema: false, logger: false, allErrors: seed % 2 === 0, ...MUTATING[seed % 7], ...options };

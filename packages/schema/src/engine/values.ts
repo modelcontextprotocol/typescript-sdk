@@ -36,7 +36,7 @@ export const isContainer = (v: unknown): v is Record<string, Loose> => typeof v 
 const isPlain = (v: object) => Array.isArray(v) || (Object.getPrototypeOf(Object.getPrototypeOf(v) ?? v) ?? null) === null;
 
 // V8 sets aside a slot for every integer below a key such as "1023", unless the object has had a key as large as this.
-const FAR = 2 ** 30;
+export const FAR = 2 ** 30;
 
 export function copy(v: Loose): Loose {
     if (!isContainer(v)) return v;

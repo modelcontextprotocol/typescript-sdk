@@ -12,13 +12,13 @@ vi.setConfig({ testTimeout: 120_000 });
 setFlagsFromString('--expose-gc');
 const gc = runInNewContext('gc');
 
-/** Enough for the bounded tables in the engine and in V8 to fill and be cleared. */
+// Enough for the bounded tables in the engine and in V8 to fill and be cleared.
 const REQUESTS = 25_000;
-/** Enough to fill the window of schemas that SchemaValidator keeps. */
+// Enough to fill the window of schemas that SchemaValidator keeps.
 const WARM_UP = 15_000;
-/** The tables fill and are cleared in turn, so the heap is taken at its lowest over this many requests. */
+// The tables fill and are cleared in turn, so the heap is taken at its lowest over this many requests.
 const CYCLE = 10_000;
-/** In bytes. A retained schema costs over twenty times this. */
+// In bytes. A retained schema costs over twenty times this.
 const NOISE = 100;
 
 let serial = 0;
@@ -36,7 +36,7 @@ const SHAPES = {
     'embedded $id': (n: number) => ({ allOf: [{ ...tool(n), $id: `urn:example:${n}` }] })
 };
 
-/** The shapes take turns. */
+// The shapes take turns.
 function growthPerRequest(
     shapes: (keyof typeof SHAPES)[],
     compile: (schema: SchemaObject) => (data: unknown) => unknown,

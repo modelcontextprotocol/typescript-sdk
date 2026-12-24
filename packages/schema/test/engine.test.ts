@@ -6,7 +6,7 @@ const TIERS = [false, 'hot', 'eager', 'always'] as const;
 const OPTIONS = { strict: false, validateSchema: false, allErrors: true } as const;
 const CALLS = 3000;
 
-/** The distinct results of enough calls to reach every optimisation. */
+// The distinct results of enough calls to reach every optimisation.
 function results(validate: { (data: unknown): unknown; errors?: unknown }, data: unknown): string[] {
     return [...new Set(Array.from({ length: CALLS }, () => JSON.stringify([validate(data), validate.errors])))];
 }

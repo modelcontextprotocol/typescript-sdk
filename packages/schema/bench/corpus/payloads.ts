@@ -6,7 +6,7 @@ import type { Case } from './index';
 
 type Schema = Case['schema'];
 
-/** Payloads of each verdict per schema. Schemas that allow fewer distinct values get fewer. */
+// Payloads of each verdict per schema. Schemas that allow fewer distinct values get fewer.
 const COUNT = { input: 8, output: 4, protocol: 4 };
 
 // prettier-ignore
@@ -19,7 +19,7 @@ class Random {
         for (const c of seed) this.state = Math.imul(this.state ^ c.charCodeAt(0), 0x01000193);
     }
 
-    /** mulberry32 */
+    // mulberry32
     next(): number {
         let t = (this.state = (this.state + 0x6d2b79f5) | 0);
         t = Math.imul(t ^ (t >>> 15), t | 1);
@@ -46,7 +46,7 @@ class Random {
     }
 }
 
-/** A string of roughly the length and content that the property's name suggests. */
+// A string of roughly the length and content that the property's name suggests.
 function string(random: Random, schema: Schema, key: string): string {
     const name = key.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
     const hex = (length: number) => Array.from({ length }, () => random.int(0, 15).toString(16)).join('');
@@ -81,7 +81,7 @@ function forbids(schema: any): boolean {
     return Boolean(schema.not) && Object.keys(schema.not).every(key => key === 'description');
 }
 
-/** One candidate value. It follows the common keywords; the caller discards wrong guesses. */
+// One candidate value. It follows the common keywords; the caller discards wrong guesses.
 function sample(random: Random, root: Schema, kind: Case['kind'], branch: number): unknown {
     // Items of one list mostly share a shape, as they do when a server serialises a struct.
     const presence = new Map<string, number>();
@@ -176,7 +176,7 @@ function sample(random: Random, root: Schema, kind: Case['kind'], branch: number
     return value(root, '', 0);
 }
 
-/** Mistakes that callers make. Each edits one place, and may turn out to be harmless there. */
+// Mistakes that callers make. Each edits one place, and may turn out to be harmless there.
 const MISTAKES: ((parent: any, key: string) => unknown)[] = [
     (parent, key) => (parent[key] = typeof parent[key] === 'string' ? 42 : JSON.stringify(parent[key]).slice(0, 80)),
     (parent, key) => (Array.isArray(parent) ? parent.splice(0) : delete parent[key]),
@@ -193,7 +193,7 @@ function places(value: unknown): [parent: unknown, key: string][] {
     return Object.entries(value).flatMap(([key, child]): [unknown, string][] => [[value, key], ...places(child)]);
 }
 
-/** The verdict that Ajv and @cfworker/json-schema agree on, or undefined if it depends on `format`. */
+// The verdict that Ajv and @cfworker/json-schema agree on, or undefined if it depends on `format`.
 function referee(schema: Schema): (value: unknown) => boolean | undefined {
     const draft7 = /draft-0[67]/.test(schema.$schema ?? '');
     const [withFormats, withoutFormats] = [true, false].map(validateFormats => {
@@ -213,7 +213,7 @@ function referee(schema: Schema): (value: unknown) => boolean | undefined {
     };
 }
 
-/** Deterministic payloads for a schema. Valid ones are generated unless real `examples` are given. */
+// Deterministic payloads for a schema. Valid ones are generated unless real `examples` are given.
 export function payloads(
     { name, kind, schema }: Pick<Case, 'name' | 'kind' | 'schema'>,
     examples?: unknown[]
