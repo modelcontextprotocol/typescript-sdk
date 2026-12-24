@@ -45,6 +45,21 @@ export { isJsonContentType } from '../../shared/mediaType';
 // Metadata utilities
 export { getDisplayName } from '../../shared/metadataUtils';
 
+// Per-request natural-language negotiation (SEP-2792)
+export {
+    ACCEPT_LANGUAGE_META,
+    CONTENT_LANGUAGE_META,
+    getAcceptLanguage,
+    getMessageContentLanguage,
+    getRawAcceptLanguage,
+    isValidAcceptLanguage,
+    languageHeaderValueConflicts,
+    negotiateLanguage,
+    setAcceptLanguage,
+    setContentLanguage,
+    setErrorContentLanguage
+} from '../../shared/i18n';
+
 // Logging
 export type { SdkLogger } from '../../shared/logger';
 

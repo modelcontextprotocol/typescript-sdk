@@ -115,6 +115,23 @@ describe('toWebRequest', () => {
         expect(request.headers.get('content-length')).toBe(String(text.length + 1));
     });
 
+    it('preserves every repeated Accept-Language value through the Fetch combined-value accessor', async () => {
+        const request = await toWebRequest(
+            nodeRequest({
+                method: 'POST',
+                url: '/mcp',
+                headers: {
+                    host: 'localhost',
+                    'content-type': 'application/json',
+                    'accept-language': ['en-US', 'en;q=0.9']
+                },
+                body: '{}'
+            })
+        );
+
+        expect(request.headers.get('accept-language')).toBe('en-US, en;q=0.9');
+    });
+
     it('hands an events/stream request body on so that it reads back identically as text and as JSON, from the Node stream and from a parsedBody', async () => {
         const parsed = { jsonrpc: '2.0', id: 3, method: 'events/stream', params: { name: 'écho', arguments: { text: 'naïve ☃' } } };
         // Whitespace padding, and a multi-byte character split across two chunks.

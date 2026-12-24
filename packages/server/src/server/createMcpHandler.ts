@@ -468,7 +468,8 @@ function standardHeadersOf(request: Request): Omit<InboundHttpRequest, 'httpMeth
     return {
         protocolVersionHeader: request.headers.get('mcp-protocol-version') ?? undefined,
         mcpMethodHeader: request.headers.get('mcp-method') ?? undefined,
-        mcpNameHeader: request.headers.get('mcp-name') ?? undefined
+        mcpNameHeader: request.headers.get('mcp-name') ?? undefined,
+        acceptLanguageHeader: request.headers.get('accept-language') ?? undefined
     };
 }
 
