@@ -166,7 +166,11 @@ The Resource Server helpers did not move there: `requireBearerAuth`, `mcpAuthMet
 
 ## `SSE stream disconnected: TypeError: terminated`
 
-HTTP SSE streams emit a `: keepalive` comment every 15 seconds by default so client body-idle timeouts and intermediaries do not terminate an otherwise idle connection. Configure the interval with `keepAliveMs` on the transport or `createMcpHandler`; set it to `0` to disable heartbeats.
+HTTP SSE streams emit a `: keepalive` comment every 15 seconds by default so client body-idle timeouts and intermediaries do not terminate an otherwise idle connection. Configure the interval with `keepAliveMs` on the transport or `createMcpHandler`; set it to `0` to disable heartbeats. The Events extension's `events/stream` streams are the exception under `createMcpHandler`: their `notifications/events/heartbeat` messages keep them alive instead. A custom HTTP entry built directly on `PerRequestHTTPServerTransport` applies the transport's `keepAliveMs` to them too, and must stream `events/stream` itself (`responseMode` `'auto'` or `'sse'`, never `'json'`).
+
+## `Task timed out after 300 seconds`
+
+When a serverless host logs this on a `createMcpHandler` route while tool calls succeed, a client's `subscriptions/listen` stream is holding the invocation open. [Turn off listen streams](./serving/sessions-state-scaling.md#turn-off-listen-streams-on-a-serverless-host) by advertising `listChanged: false`. An Events push stream holds it open too: set `delivery: { push: false }` on each event type. With a hand-wired Streamable HTTP transport the open request is the client's `GET` stream: answer a `GET` that has no `Last-Event-ID` header with `405`.
 
 ## Recap
 

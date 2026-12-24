@@ -146,6 +146,31 @@ verifies('errors:wire:protocolerror-invalid-params', async ({ transport }: TestA
     expect(wireError.error.message).toBe(rejection.message);
 });
 
+verifies('typescript:errors:notification-handler:cause', async ({ transport }: TestArgs) => {
+    const makeServer = () => {
+        const s = new McpServer({ name: 's', version: '0' });
+        s.registerTool('generate_report', {}, async ctx => {
+            await ctx.mcpReq.notify({ method: 'reports/started', params: {} });
+            return { content: [] };
+        });
+        return s;
+    };
+    const thrown = new TypeError('status bar is not mounted');
+    const client = newClient();
+    client.setNotificationHandler('reports/started', { params: z.object({}) }, () => {
+        throw thrown;
+    });
+    await using _ = await wire(transport, makeServer, client, { allowCustomMethods: true });
+    const reported = new Promise<Error>(resolve => {
+        client.onerror = resolve;
+    });
+
+    await client.callTool({ name: 'generate_report' });
+
+    const error = await reported;
+    expect(error.cause).toBe(thrown);
+});
+
 verifies('errors:http:sdkhttperror-status', async (_: TestArgs) => {
     // HTTP-hosting specific: builds its own StreamableHTTPClientTransport, so the matrix transport arg is unused.
 

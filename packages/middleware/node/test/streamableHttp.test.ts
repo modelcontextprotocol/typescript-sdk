@@ -1472,7 +1472,7 @@ describe('Zod v4', () => {
             const eventId = idMatch![1]!;
             expect(storedEvents.has(eventId)).toBe(true);
             const storedEvent = storedEvents.get(eventId);
-            expect(eventId.startsWith('_GET_stream')).toBe(true);
+            expect(eventId).toMatch(/^[0-9a-f-]{24}0{12}_/);
             expect(storedEvent?.message).toMatchObject(notification);
         });
 

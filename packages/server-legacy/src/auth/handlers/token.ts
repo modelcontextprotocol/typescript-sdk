@@ -52,7 +52,7 @@ export function tokenHandler({ provider, rateLimit: rateLimitConfig }: TokenHand
     router.use(cors());
 
     router.use(allowedMethods(['POST']));
-    router.use(express.urlencoded({ extended: false }));
+    router.use(express.urlencoded({ extended: false, inflate: false }));
 
     // Apply rate limiting unless explicitly disabled
     if (rateLimitConfig !== false) {
