@@ -53,6 +53,16 @@ describe('discoverManifests', () => {
         const manifests = discoverManifests(dir);
         expect(manifests.map(m => m.path).toSorted()).toEqual([root, a, web].toSorted());
     });
+
+    it('includes pnpm-workspace.yaml members listed without indentation', () => {
+        const root = writeJson('package.json', { name: 'mono' });
+        writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), "packages:\n- 'packages/*'\n- apps/web\nonlyBuiltDependencies:\n- tools\n");
+        const a = writeJson('packages/a/package.json', { name: 'a' });
+        const web = writeJson('apps/web/package.json', { name: 'web' });
+        writeJson('tools/package.json', { name: 'tools' });
+        const manifests = discoverManifests(dir);
+        expect(manifests.map(m => m.path).toSorted()).toEqual([root, a, web].toSorted());
+    });
 });
 
 describe('ownerManifest', () => {
