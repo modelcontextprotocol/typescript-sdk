@@ -80,6 +80,23 @@ await transport.terminateSession();
 await client.close();
 //#endregion connect_close
 
+// ## Custom headers on a remote Streamable HTTP connection
+
+async function connect_requestInit() {
+    //#region connect_requestInit
+    const transport = new StreamableHTTPClientTransport(new URL('https://healthvietnam.com/mcp'), {
+        requestInit: {
+            headers: {
+                'User-Agent': 'my-mcp-client/1.0'
+            }
+        }
+    });
+    return transport;
+    //#endregion connect_requestInit
+}
+
+void connect_requestInit;
+
 await handler.close();
 globalThis.fetch = realFetch;
 
