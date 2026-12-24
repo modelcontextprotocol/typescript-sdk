@@ -29,12 +29,7 @@ class TestProtocol extends Protocol<BaseContext> {
 
 const INPUT_REQUIRED_BODY = {
     resultType: 'input_required',
-    inputRequests: {
-        'elicit-1': {
-            method: 'elicitation/create',
-            params: { mode: 'form', message: 'Name?', requestedSchema: { type: 'object', properties: {} } }
-        }
-    },
+    inputRequests: { 'elicit-1': { method: 'elicitation/create', params: { mode: 'form', message: 'Name?' } } },
     requestState: 'opaque-state'
 };
 
@@ -67,6 +62,29 @@ describe('manual mode (allowInputRequired)', () => {
             resultType: 'input_required',
             inputRequests: INPUT_REQUIRED_BODY.inputRequests,
             requestState: 'opaque-state'
+        });
+
+        await protocol.close();
+    });
+
+    test('preserves the result-level _meta on the handed-back value', async () => {
+        const protocol = await wireWithRawResult({
+            ...INPUT_REQUIRED_BODY,
+            _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'peer', version: '1.0.0' }, 'example.com/displayHint': 'inline' }
+        });
+
+        const result = await protocol.request(
+            { method: 'tools/call', params: { name: 'echo', arguments: {} } },
+            {
+                allowInputRequired: true
+            }
+        );
+
+        // `Result._meta` is a result-level field, so an `input_required` result
+        // carries it like any other complete result would.
+        expect((result as Record<string, unknown>)['_meta']).toEqual({
+            'io.modelcontextprotocol/serverInfo': { name: 'peer', version: '1.0.0' },
+            'example.com/displayHint': 'inline'
         });
 
         await protocol.close();

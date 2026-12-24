@@ -62,6 +62,9 @@ export {
     setErrorContentLanguage
 } from '../../shared/i18n';
 
+// Logging
+export type { SdkLogger } from '../../shared/logger';
+
 // Protocol types and the Protocol base class
 export type {
     BaseContext,

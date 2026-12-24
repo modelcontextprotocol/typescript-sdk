@@ -1,5 +1,310 @@
 # @modelcontextprotocol/server
 
+## 2.6.0
+
+### Minor Changes
+
+- [#3209](https://github.com/modelcontextprotocol/typescript-sdk/pull/3209) [`abf757e`](https://github.com/modelcontextprotocol/typescript-sdk/commit/abf757e9914778291a167837c919cee97a7db75b) Thanks [@KKonstantinov](https://github.com/KKonstantinov)! - Add the Events extension (SEP-3415), reachable through new `ext/events` subpaths; package root exports are unchanged. The whole Events API is experimental and may change in a minor release.
+    - `@modelcontextprotocol/server/ext/events`: `EventsExtension`, whose `registerEvent(name, definition)` takes a `check` function or `emitOnly: true` (with `replay: false` for a type that hands out no cursors) and returns a handle with `update()`, `remove()` and `terminate()` (and `emit()` for emit-only types), which serves `events/list`, `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe` on every `McpServer` constructed with it in the `extensions` option, and whose `settled()` waits for the webhook delivery started so far and `redeliver()` makes the next attempt of a webhook POST handed to `webhookRetryQueue`; `InMemoryWebhookSubscriptionStore`; `EventsError`; the types `EventContext`, `CheckContext`, `EventInput`, `EventResult`, `EventDefinition`, `CheckEventDefinition`, `EmitOnlyEventDefinition`, `EventHandle`, `EmitOnlyEventHandle`, `EventsOptions`, `EventsErrorKind`, `WebhookSender`, `WebhookSendRequest`, `WebhookSendOutcome`, `WebhookSubscriptionStore`, `WebhookSubscriptionRecord` and `WebhookRedelivery`; and the wire types and constants. Push streams under every `createMcpHandler` `responseMode`, `'json'` included. Webhook delivery is on when `webhookTtlMs`, `webhookSender` and `getPrincipal` are all set; `webhookRetryDelaysMs` sets the waits between the attempts of a webhook POST (by default 5 seconds, 30 seconds, 2 minutes and 5 minutes), `webhookRetryQueue` hands the retries of event POSTs without a cursor to a queue of the host's, for hosts that freeze or end the process once a request is answered, and `trustedOrigins` exempts exact origins from the `https` and private-address rules, for development.
+    - `@modelcontextprotocol/server/ext/events/node`: `nodeWebhookSender()`, a `WebhookSender` for Node.js that requires `https`, resolves the host at every send, refuses IANA special-purpose addresses, follows no redirects and gives up after 5 seconds.
+    - `@modelcontextprotocol/client/ext/events`: `EventsClientExtension`, passed in one `Client`'s `extensions` option, with `list()`, `subscribe({ name, arguments, delivery?, cursor?, maxAgeMs?, onGap? })` and `createWebhookHandler()`; `verifyWebhookRequest()` and `generateWebhookSecret()`, for a webhook receiver apart from the subscribing client; `NoCompatibleDeliveryModeError`; `EventsError`; the types `EventsClientOptions`, `SubscribeOptions`, `EventSubscription` (an async iterable with `cursor`, `deliveryMode`, `deliveryStatus` and `cancel()`), `EventsErrorKind`, `WebhookSecrets` and `VerifiedWebhookRequest`; and the wire types and constants. A subscription prefers webhook (when configured), then push, then poll.
+    - `@modelcontextprotocol/core/ext/events`: the wire constants, a Zod schema and inferred type for every Events wire shape, and `EventsCapabilitySchema`, `EventsCapability` and `eventsCapabilityOf`.
+
+    Clients now send `Mcp-Name` on `events/poll`, `events/stream`, `events/subscribe` and `events/unsubscribe`, and `createMcpHandler` requires it on 2026-07-28 (`400` / `-32020` when it is missing or does not match `params.name`), whether or not the server serves Events. SDK clients up to 2.5.0 do not send it, so if you serve these methods with your own handlers, upgrade your clients before the server.
+
+    Events is served and used on protocol 2026-07-28 only. Not included: `notifications/events/list_changed`, and webhook grants without expiry (`refreshBefore: null`). With several replicas sharing a `WebhookSubscriptionStore`, `emit()` reaches push streams and the poll buffer only on the emitting process, the `check` loop of a webhook subscription may run on more than one replica, and `maxSubscriptions`, the endpoint verification limits and the suspension of a failing subscription's delivery are counted by each process.
+
+- [#3066](https://github.com/modelcontextprotocol/typescript-sdk/pull/3066) [`7bf92d6`](https://github.com/modelcontextprotocol/typescript-sdk/commit/7bf92d6b0510b608571ed47f8a9e390882b36727) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `SkillsExtension` is now a server extension: serve it with `new McpServer(info, { extensions: [skills] })`. This wiring is experimental: it may change in a minor release while the extensions SEPs settle. The rest of the Skills API is unchanged. `SkillsExtension.attach(server)` still works and is deprecated; it will be removed in a later minor release. Passing two skills extensions to one server in `extensions` fails construction (a duplicate extension id).
+
+    When you move from `attach`, check for a `ResourceTemplate` of your own that overlaps the skills' URIs (`skill://`, or your `baseUri`). With `extensions`, the skills template is registered first (unless an async extension delays it), so your template's read callback and `scopeChallenge` do not run for those URIs. To keep yours first, [wrap the extension](https://ts.sdk.modelcontextprotocol.io/v2/advanced/extensions#wrap-an-extension) and register it before `skills.setup(ctx)`. A fixed-URI resource still wins at its URI.
+
+- [#2782](https://github.com/modelcontextprotocol/typescript-sdk/pull/2782) [`6cccfb2`](https://github.com/modelcontextprotocol/typescript-sdk/commit/6cccfb24e484a847002edb7a6d74a9846bda8bb7) Thanks [@mattzcarey](https://github.com/mattzcarey)! - The MCP Tasks extension (`io.modelcontextprotocol/tasks`) as a pair of extensions. The `ext/tasks` subpaths of server, client and core are experimental: they may change in a minor release while the extensions SEPs settle.
+
+    `@modelcontextprotocol/server/ext/tasks`: `new TasksExtension(store)` in `McpServerOptions.extensions` advertises the capability, serves `tasks/get`, `tasks/update` and `tasks/cancel`, gates task handles on the client capability (`-32021`), binds each task to the creating request's principal (`principal` option; by default the OAuth client id plus the token subject), serves its methods on 2026-07-28 only (`-32601` on 2025-11-25), and offers `tasks.create(ctx)` for a tool handler to answer with a task handle. `TaskStore` (create / get / update / cancel over JSON) is the interface a server implements over its own state and execution; `InMemoryTaskStore` is the in-process reference with a writer `handle` for reporting status, requesting input, and settling. It refuses an input request that needs a client capability the creating request did not declare, and answers `-32602` to a `tasks/update` answer that is not a valid result for the request it answers. Task access is by principal only: a tool's `scopeChallenge` is not re-run on `tasks/*`.
+
+    `@modelcontextprotocol/client/ext/tasks`: `new TasksClientExtension()` in `ClientOptions.extensions` declares the capability on every request, accepts task handles on `tools/call`, and wraps the extension's methods: `callTool` (a task handle or the plain result, with `client.callTool`'s `Mcp-Param-*` header mirroring; `outputSchema` is checked on a plain result and on the final result of a task the extension started), `get`, `update`, `cancel`, and `waitFor`, which polls at the server's suggested interval to a terminal snapshot.
+
+    `@modelcontextprotocol/core/ext/tasks`: the extension's wire constants (`TASKS_EXTENSION_ID`, `TASK_STATUSES`), zod schemas and the types inferred from them, runtime-neutral. The server and client subpaths re-export the types and constants, plus the SDK's precise `InputRequest(s)` / `InputResponse(s)` types that `requireInput` and `update` take.
+
+    `McpServer` no longer validates a tool result of another kind, such as a task handle, against the tool's `outputSchema`: like an `input_required` result, it is not the tool's final output.
+
+### Patch Changes
+
+- [#3320](https://github.com/modelcontextprotocol/typescript-sdk/pull/3320) [`90a2f4e`](https://github.com/modelcontextprotocol/typescript-sdk/commit/90a2f4ecbb80cbc122c5e12119442915ff97703a) Thanks [@maxisbey](https://github.com/maxisbey)! - `validateHostHeader` and `validateOriginHeader` now match hostnames regardless of case, and so do the Express, Hono, Fastify and Node helpers built on them. Previously an allowlist entry with a capital letter, such as `DESKTOP-7QK2`, matched no `Host` header or website origin, so those requests got `403`. A string passed in place of the array is now read as one hostname, so `'a.example,b.example'` or `'https://a.example'` gets `403`; pass an array of hostnames.
+
+- [#3367](https://github.com/modelcontextprotocol/typescript-sdk/pull/3367) [`966ff0d`](https://github.com/modelcontextprotocol/typescript-sdk/commit/966ff0da36e859d05f8fc563d899b13760393e18) Thanks [@felixweinberger](https://github.com/felixweinberger)! - `requireBearerAuth` and `bearerAuthChallengeResponse` now return instances of the global `Response` on hosts that replace it.
+
+- [#3351](https://github.com/modelcontextprotocol/typescript-sdk/pull/3351) [`5ec662d`](https://github.com/modelcontextprotocol/typescript-sdk/commit/5ec662d1d8095c2ea712f83ddd3debc6c8d18ed4) Thanks [@felixweinberger](https://github.com/felixweinberger)! - An `inputResponses` entry keyed `__proto__` now reaches the handler as an ordinary entry of `ctx.mcpReq.inputResponses`, instead of becoming that object's prototype.
+
+- [#3360](https://github.com/modelcontextprotocol/typescript-sdk/pull/3360) [`8a92935`](https://github.com/modelcontextprotocol/typescript-sdk/commit/8a929351e88ba4a6ff3d71a43802bf54cb8893d0) Thanks [@felixweinberger](https://github.com/felixweinberger)! - `JSONValueSchema` now accepts `Infinity` and `-Infinity`, which `JSON.parse` returns for out-of-range numbers. As in v1, they can reach your code in capabilities, tool schemas and sampling metadata. A value that is not JSON now gives a `custom` issue instead of `invalid_union`. Most validation errors for spec messages are now cut after 8,192 characters.
+
+- [#3351](https://github.com/modelcontextprotocol/typescript-sdk/pull/3351) [`5ec662d`](https://github.com/modelcontextprotocol/typescript-sdk/commit/5ec662d1d8095c2ea712f83ddd3debc6c8d18ed4) Thanks [@felixweinberger](https://github.com/felixweinberger)! - On connections that predate 2026-07-28, a non-string `requestState` (such as `null`) on `tools/call`, `prompts/get` or `resources/read` is now ignored instead of answered with `-32602`, and the handler reads no state. A string still goes through `requestState.verify`, and 2026-07-28 requests are unchanged.
+
+- [#3360](https://github.com/modelcontextprotocol/typescript-sdk/pull/3360) [`8a92935`](https://github.com/modelcontextprotocol/typescript-sdk/commit/8a929351e88ba4a6ff3d71a43802bf54cb8893d0) Thanks [@felixweinberger](https://github.com/felixweinberger)! - Validation errors for core protocol messages no longer list every invalid item. Once an array or record has ten issues, its remaining items are not reported. OAuth, extension and your own schemas are unchanged.
+
+- [#3350](https://github.com/modelcontextprotocol/typescript-sdk/pull/3350) [`29c4bf9`](https://github.com/modelcontextprotocol/typescript-sdk/commit/29c4bf9341c268c655137c605e5bada61aafad37) Thanks [@felixweinberger](https://github.com/felixweinberger)! - The Streamable HTTP server transport now answers `404 Session not found` when the session closes while a POST waits on a `scopeChallenge` callback or on storing its priming event. Before, the first could run the handler on the closed session and leave the response open, and the second was answered with `400 Parse error`. A callback or event store that throws is answered as before.
+
+- [#3324](https://github.com/modelcontextprotocol/typescript-sdk/pull/3324) [`369bf2d`](https://github.com/modelcontextprotocol/typescript-sdk/commit/369bf2d496f3eaf67a467b555e168e54e349702a) Thanks [@maxisbey](https://github.com/maxisbey)! - The errors reported to `onerror` for a throwing notification handler, a dropped SSE stream, a failed reconnect, or a response or cancellation that could not be sent now carry the original error as `cause`. Their messages are unchanged.
+
+- [#3365](https://github.com/modelcontextprotocol/typescript-sdk/pull/3365) [`0351aba`](https://github.com/modelcontextprotocol/typescript-sdk/commit/0351aba80ce67837adc6e3b2dac9233699460691) Thanks [@felixweinberger](https://github.com/felixweinberger)! - The stream IDs that the Streamable HTTP server transport passes to an `EventStore` are now unique per session: a session's GET stream is stored under a UUID instead of `_GET_stream`. `replayEventsAfter` must replay only the stream of the given event, and both it and `getStreamIdForEventId` must return that stream's ID exactly as `storeEvent` received it. Resuming can fail with a 400 if a store returns anything else, such as an event ID, or if the stream was stored before this release. Without `crypto.subtle`, a session resumes its streams only on the transport that stored them. Transports without sessions keep their stream IDs. A store copied from the earlier `InMemoryEventStore` example can repeat messages when a GET stream resumes; replay events in the order they were stored instead of sorting their IDs.
+
+- [#2967](https://github.com/modelcontextprotocol/typescript-sdk/pull/2967) [`61dd923`](https://github.com/modelcontextprotocol/typescript-sdk/commit/61dd923b38396ca01bb699dab4cd1434d9e3abb9) Thanks [@feniix](https://github.com/feniix)! - Progress notifications that arrive before their request's response are now delivered to `onprogress` even when both land in the same transport read (for example one stdio chunk). Notification handlers run on a microtask while responses are handled synchronously, so the response used to remove the progress handler before the queued notifications ran, dropping them and reporting "unknown token" errors. Progress that arrives after the response is still discarded and still reported through `onerror`. When an async `onprogress` callback rejects while handling a progress notification, the error is now reported through `onerror` instead of becoming an unhandled rejection.
+
+- [#2492](https://github.com/modelcontextprotocol/typescript-sdk/pull/2492) [`10ed7d2`](https://github.com/modelcontextprotocol/typescript-sdk/commit/10ed7d252fef176fe3531a0d87489ad78f3a9fc8) Thanks [@earfman](https://github.com/earfman)! - Spec-method requests whose params fail the method's wire schema are now answered with `-32602` Invalid params instead of `-32603` Internal error. Per JSON-RPC 2.0, invalid method parameters are the caller's error — the previous surface told callers the server broke rather than that their params were wrong (e.g. `logging/setLevel` with `{ level: 'not-a-level' }`).
+
+    This is a wire-visible behavior change: peers that matched on `-32603` for schema-invalid spec-method params will now observe `-32602`. Custom handlers registered with a params schema already answered `-32602`; spec methods now match that surface. The dispatch-rejection corpus fixture pinning this outcome is updated in the same change.
+
+- [#3321](https://github.com/modelcontextprotocol/typescript-sdk/pull/3321) [`955bdfe`](https://github.com/modelcontextprotocol/typescript-sdk/commit/955bdfeb708ea5084c04f4901c1f9cccf38c24ee) Thanks [@maxisbey](https://github.com/maxisbey)! - `McpServer` can now read a static resource whose URI changes under URL normalization, such as `https://example.com` or `file:///Q3 report.md`. These resources were listed, but `resources/read` answered "Resource not found" or fell through to a matching template. As for any other static resource, its own callback and `scopeChallenge` now apply instead of that template's.
+
+- [#3323](https://github.com/modelcontextprotocol/typescript-sdk/pull/3323) [`e565311`](https://github.com/modelcontextprotocol/typescript-sdk/commit/e5653118db4b03120af8920b710bdcbbbd203570) Thanks [@maxisbey](https://github.com/maxisbey)! - `ReadBuffer` and the stdio transports now read a large message in linear time. Previously every chunk recopied and rescanned all of the message received so far.
+
+- [#3330](https://github.com/modelcontextprotocol/typescript-sdk/pull/3330) [`b4e1d4f`](https://github.com/modelcontextprotocol/typescript-sdk/commit/b4e1d4f3336a3d88e25c3f7c34c14d85d928db90) Thanks [@felixweinberger](https://github.com/felixweinberger)! - Fix two endless error loops when reading stdio. `ReadBuffer` now accepts string chunks, so `StdioServerTransport` works after `stdin.setEncoding('utf8')`. With `maxBufferSize` raised above `buffer.constants.MAX_STRING_LENGTH`, a line too long for a string is now reported to `onerror` once and skipped.
+
+- [#3202](https://github.com/modelcontextprotocol/typescript-sdk/pull/3202) [`59ebfb3`](https://github.com/modelcontextprotocol/typescript-sdk/commit/59ebfb3c015e09e3d58472dc2be4e1193a5c0259) Thanks [@mattzcarey](https://github.com/mattzcarey)! - On a 2026-07-28 request, a tool that throws `MissingRequiredClientCapabilityError` now answers `tools/call` with JSON-RPC error `-32021` and its `requiredCapabilities`, as that revision requires, instead of an `isError` tool result. This changes what such a tool returns for every `McpServer` on 2026-07-28: a client that read the message from the tool result now gets a `ProtocolError` with code `-32021`. On 2025-11-25, which does not define that code, the tool error is unchanged. Over HTTP the response status is 400, unless the response stream is already open. The same applies to a `-32021` a tool relays from a downstream server: catch and translate it instead of rethrowing, because its `requiredCapabilities` describe the downstream hop.
+
+- [#3322](https://github.com/modelcontextprotocol/typescript-sdk/pull/3322) [`463ddf1`](https://github.com/modelcontextprotocol/typescript-sdk/commit/463ddf1a079a0c6cbb290e67086226f150689a2a) Thanks [@maxisbey](https://github.com/maxisbey)! - `UriTemplate.match()` now also accepts the percent-encoded form of spaces and non-ASCII characters in a template's literal text, except between two variables in the same path segment. A resource template such as `file:///docs/café/{name}` was listed, but `resources/read` answered "Resource not found" or fell through to a later template. The first template's callback and `scopeChallenge` now apply instead of the later one's.
+
+- Updated dependencies [[`abf757e`](https://github.com/modelcontextprotocol/typescript-sdk/commit/abf757e9914778291a167837c919cee97a7db75b), [`8a92935`](https://github.com/modelcontextprotocol/typescript-sdk/commit/8a929351e88ba4a6ff3d71a43802bf54cb8893d0), [`8a92935`](https://github.com/modelcontextprotocol/typescript-sdk/commit/8a929351e88ba4a6ff3d71a43802bf54cb8893d0), [`10ed7d2`](https://github.com/modelcontextprotocol/typescript-sdk/commit/10ed7d252fef176fe3531a0d87489ad78f3a9fc8), [`6cccfb2`](https://github.com/modelcontextprotocol/typescript-sdk/commit/6cccfb24e484a847002edb7a6d74a9846bda8bb7)]:
+    - @modelcontextprotocol/core@2.6.0
+
+## 2.5.0
+
+### Minor Changes
+
+- [#2370](https://github.com/modelcontextprotocol/typescript-sdk/pull/2370) [`2ada652`](https://github.com/modelcontextprotocol/typescript-sdk/commit/2ada652d0faf540f312faf8d85060c52ff76651d) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Add a `logger` option to `Client`, `McpServer`, `createMcpHandler` and the built-in OAuth providers such as `ClientCredentialsProvider`, and an optional `sdkLogger` property to `OAuthClientProvider`, so SDK diagnostics can be routed through user-provided logging. Omitting them keeps the current `console` output.
+
+- [#3115](https://github.com/modelcontextprotocol/typescript-sdk/pull/3115) [`1e608ca`](https://github.com/modelcontextprotocol/typescript-sdk/commit/1e608caeb5130b2ad0fa067c84b26a038c1c6e36) Thanks [@mattzcarey](https://github.com/mattzcarey)! - With the new `openTelemetry: true` option, `Client`, `Server` and `McpServer` emit OpenTelemetry spans and `mcp.client.operation.duration` / `mcp.server.operation.duration` histograms for every MCP request and notification except `notifications/message`, following the OpenTelemetry semantic conventions for MCP, and propagate W3C trace context through `params._meta` (SEP-414). It is off by default, so upgrading changes no traces and no messages. To turn it on, register an OpenTelemetry SDK and pass the option to each `Client`, `Server` or `McpServer`. Without an OpenTelemetry SDK, the option records nothing and leaves messages unchanged.
+
+    `@opentelemetry/api` (`~1.9.0`) is a new dependency of `@modelcontextprotocol/client` and `@modelcontextprotocol/server`; every package manager installs it. If the application registers its OpenTelemetry SDK through `@opentelemetry/api` 1.9 or later, MCP spans and metrics reach it once the option is on, even when a second copy is installed. An application on an older version keeps working, but gets no MCP telemetry.
+
+    What to know before you turn it on:
+    - MCP spans and metrics appear under the `@modelcontextprotocol/client` and `@modelcontextprotocol/server` instrumentation scopes. If you already trace MCP, leave the option off, or with Sentry remove its `McpServer` integration, to avoid duplicate spans. Filtering the MCP scopes instead leaves handler spans parented on spans that are never exported.
+    - Outgoing requests and notifications carry whatever your global propagator writes, in `params._meta`, as HTTP requests carry it in headers: `traceparent` and `tracestate`, plus `baggage` if the propagator includes W3C Baggage (the `NodeSDK` default), so baggage entries reach MCP peers, including third-party servers. Register `W3CTraceContextPropagator` alone to send trace context only.
+    - Servers that validate a custom method's params with a strict schema need an optional `_meta` member, as they already do for callers that pass `onprogress`.
+
+    Spans do not record tool arguments, tool results or prompt arguments. They do record JSON-RPC error messages, handler exception messages and resource URIs. The span and attribute names are experimental while the MCP semantic conventions are in development.
+
+- [#2449](https://github.com/modelcontextprotocol/typescript-sdk/pull/2449) [`350f916`](https://github.com/modelcontextprotocol/typescript-sdk/commit/350f91691d9e28cdc2ee136289ea3a82659c73ab) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Tool results can now be type-checked against a tool's `outputSchema`. `ToolCallback` takes an optional second type parameter: a callback typed `ToolCallback<typeof inputSchema, typeof outputSchema>` must return `structuredContent` that matches the schema in every successful result. `isError: true` results, input-required results and schemas with an `unknown` output type are not checked. `registerTool` still accepts every callback it accepted before, and runtime output validation is unchanged.
+
+    New exported types: `ToolResultFor`, `ToolStructuredContent`, `ToolResultWithStructuredContent`, `ToolErrorResult`.
+
+- [#2820](https://github.com/modelcontextprotocol/typescript-sdk/pull/2820) [`600f69d`](https://github.com/modelcontextprotocol/typescript-sdk/commit/600f69da6fcf2003e7c8da6fbac32f19c1888e0c) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Server and client extensions (experimental: the `extensions` option, the extension shapes and their contexts, `use` and `acceptResultType` may change in a minor release while the extensions SEPs settle). An extension is `{ id, setup(ctx) }`, passed in `McpServerOptions.extensions` or `ClientOptions.extensions`. `setup` runs at construction, in array order, and adds everything through its context. It may be async: the setups after it wait for it, and `connect` waits for all of them and rejects if one fails. Its context provides: `ctx.capability(settings)` sets what is advertised under `capabilities.extensions[id]` (`{}` by default), `ctx.setRequestHandler(name, schemas, handler)` registers the handler for a custom request method and refuses core request and notification names and methods that already have a handler, `ctx.use(method, middleware)` wraps a method's handler, and `ctx.require(extensionId)` declares that the extension needs another extension, failing construction when it isn't installed (or `connect`, from or after an async `setup`). The server context also carries `ctx.mcp`, the `McpServer`; the client context carries `ctx.client` and `ctx.acceptResultType`. A duplicate id, or an entry for an installed id in `capabilities.extensions`, fails construction before any extension is set up; `registerCapabilities` also refuses an installed id's entry.
+
+    `Protocol.use(method, (request, ctx, next) => …)` is middleware around the registered handler, composed at dispatch time in registration order, inside middleware extensions add with `ctx.use`, so middleware on `tools/call` applies even though `McpServer` registers that handler lazily; it returns a remover. Middleware sees the request before params validation and the `requestState.verify` hook. On a method with no handler, `next` throws `MethodNotFound`, which a per-request HTTP exchange answers with 404 when the middleware passes it through. `Protocol.acceptResultType(method, resultType)` declares an extension result kind for a method: a raw response carrying that `resultType` bypasses the era codec's closed vocabulary and is validated against the caller's explicit result schema as-is, while typed calls such as `callTool` reject it with `UnsupportedResultType` on either protocol version; that is how a client extension receives shapes such as the Tasks extension's `resultType: "task"` on `tools/call`. `use` and `ctx.use` wrap requests this side receives: a core notification, `subscriptions/listen` on a server, or a core request this side is never sent throws a `TypeError`.
+
+- [#3153](https://github.com/modelcontextprotocol/typescript-sdk/pull/3153) [`5ee54ee`](https://github.com/modelcontextprotocol/typescript-sdk/commit/5ee54ee30ddc00a914a3d981880f87fdce0e6246) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A `McpServer` tool result with `structuredContent` and no `content` now gets a text block holding the serialized JSON of `structuredContent`, as the tools spec recommends, instead of `content: []`. This applies to every tool result, with or without an `outputSchema` or `isError`. A result that supplies `content`, even an empty array, is handled as before. To match, successful results of a tool with a typed `outputSchema` may omit `content` in TypeScript, both in `registerTool` and in `RegisteredTool.update({ callback })`.
+
+### Patch Changes
+
+- [#3108](https://github.com/modelcontextprotocol/typescript-sdk/pull/3108) [`39ae8e6`](https://github.com/modelcontextprotocol/typescript-sdk/commit/39ae8e6192cf43273aaaf2de4169dfa9f7216e28) Thanks [@claude](https://github.com/apps/claude)! - The bundled Ajv validator is now built with fast-uri 3.1.9 (was 3.1.8). A schema no longer compiles when a `$id` or `$ref` has a percent-encoded character before its first colon (`%61:b`), or `{` or `}` in the host of an `http`, `https`, `ws` or `wss` URL (`http://{host}/a`). Relative values keep their leading `..` segments: a `$ref` to a `$id` such as `../a` now resolves, and a `$ref` of only dot segments (`.`, `../`) no longer resolves to the root schema. Plain names, `#/$defs/...` references, other URLs and URNs are not affected.
+
+- [#3167](https://github.com/modelcontextprotocol/typescript-sdk/pull/3167) [`919bb8e`](https://github.com/modelcontextprotocol/typescript-sdk/commit/919bb8ea88b6e10e72c2f8b6218fad4cfdc40b2c) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Reject a `tools/call` with `400` / `-32020` (`HeaderMismatch`) when a body argument declared with `x-mcp-header` is an object or array, with or without its `Mcp-Param-*` header, and when the argument is an integer outside the safe range but the header is present. Previously the header check was skipped for these values, so the call reached the tool.
+
+- [#3257](https://github.com/modelcontextprotocol/typescript-sdk/pull/3257) [`623033d`](https://github.com/modelcontextprotocol/typescript-sdk/commit/623033d834876c72484bc2c53af91634c413dd90) Thanks [@ochafik](https://github.com/ochafik)! - Bundlers can now drop `specTypeSchemas`, `isSpecType`, `inputRequired` and some internal lookup tables from bundles that do not use them. No runtime change.
+
+- [#3254](https://github.com/modelcontextprotocol/typescript-sdk/pull/3254) [`bb3111f`](https://github.com/modelcontextprotocol/typescript-sdk/commit/bb3111ff469c167e4ca1c770e9699714ce2dd6c1) Thanks [@ochafik](https://github.com/ochafik)! - The package manifests now declare `sideEffects`, so bundlers can leave out the modules an app does not use. The Cloudflare Workers shim is listed as having side effects, so its schema warm-up is kept. No runtime change.
+
+- Updated dependencies [[`bb3111f`](https://github.com/modelcontextprotocol/typescript-sdk/commit/bb3111ff469c167e4ca1c770e9699714ce2dd6c1)]:
+    - @modelcontextprotocol/core@2.5.0
+
+## 2.4.0
+
+### Minor Changes
+
+- [#3057](https://github.com/modelcontextprotocol/typescript-sdk/pull/3057) [`c05225a`](https://github.com/modelcontextprotocol/typescript-sdk/commit/c05225a636c679870b65f8ca4fe83a76ea1cf113) Thanks [@steipete](https://github.com/steipete)! - `ServerEvent` takes optional `params`, which the `subscriptions/listen` router delivers with its own subscription ID, so a gateway can forward change notifications with their `_meta` and extension params.
+
+- [#3047](https://github.com/modelcontextprotocol/typescript-sdk/pull/3047) [`46d9c99`](https://github.com/modelcontextprotocol/typescript-sdk/commit/46d9c9921b6542e813c1ecc5f9fc964085e8e3bb) Thanks [@KKonstantinov](https://github.com/KKonstantinov), [@tobi-oye](https://github.com/tobi-oye), [@mattzcarey](https://github.com/mattzcarey)! - Add the Skills extension (SEP-2640), reachable through new `ext/skills` subpaths; package root exports are unchanged.
+    - `@modelcontextprotocol/server/ext/skills`: `SkillsExtension` (`attach(server)` serves `skills/list`, `skills/get`, `resources/directory/read` and a `skill://{+path}` resource template), `SkillsExtension.load(files)` returning a `SkillCatalog` with `entries` and `reload()`, the `SkillFiles` storage adapter with `memorySkillFiles`, `SkillSource` for generated catalogs, `skillEntry`, and `SkillCatalogError`. Invalid skills are skipped with a warning (`onWarning`), or fail under `strict`. A file whose bytes are valid UTF-8 is served as `text`, whatever its MIME type; any other file as a base64 `blob`.
+    - `@modelcontextprotocol/server/ext/skills/node`: `loadSkills(folder)` and `nodeSkillFiles(folder)`.
+    - `@modelcontextprotocol/client/ext/skills`: `SkillsClient` with `list()` (throws on an invalid entry; `skipInvalid: true` keeps the valid ones and returns the rest in `invalid`), `get()`, `read(skill, path?)` (size, digest and `SKILL.md` frontmatter verified, `SkillVerificationError` on a mismatch; a copy from the response cache that fails a check is fetched once more with `cacheMode: 'refresh'` first) and `readDirectory()`.
+    - `@modelcontextprotocol/core/ext/skills`: schemas, types and constants, including `SKILL_LIMITS`. The result schemas follow the stable spec, so `ttlMs` and `cacheScope` are required.
+
+    `SkillsExtension.attach` is `@experimental`: how an extension is wired to a server may change in a minor release. The rest of the Skills API is stable.
+
+    Works on 2025-11-25 and 2026-07-28. On 2026-07-28 only, the server sends the caching fields (`ttlMs`, `cacheScope`), and `SkillsClient` requires them and returns them from `list()`, `get()` and `readDirectory()`.
+
+### Patch Changes
+
+- [#3083](https://github.com/modelcontextprotocol/typescript-sdk/pull/3083) [`ef38c67`](https://github.com/modelcontextprotocol/typescript-sdk/commit/ef38c6765a15ee29030340dfea28b013893fa0a2) Thanks [@claude](https://github.com/apps/claude)! - The bundled Ajv validator is now built with fast-uri 3.1.8 (was 3.1.0). fast-uri 3.1.6 and later reject a `$id` or `$ref` whose text before the first colon is not a valid URI scheme (`my_tool:output`), or whose URN namespace is not valid (`urn:my_tool:output`): a schema that uses one no longer compiles, and a tool that carries it fails with an invalid-schema error. An underscore without a colon (`my_tool_output`) and a `$ref` into `#/$defs/...` or `#/definitions/...` are not affected.
+
+- [#2960](https://github.com/modelcontextprotocol/typescript-sdk/pull/2960) [`43c45f4`](https://github.com/modelcontextprotocol/typescript-sdk/commit/43c45f4941d824e7251a7d1266823a84af90fab3) Thanks [@claude](https://github.com/apps/claude)! - A server whose tool puts `x-mcp-header` on a `number`-typed parameter keeps checking that tool's `Mcp-Param-*` headers on `tools/call`, as 2.3.0 does: a header that is missing for a value in the body, or that disagrees with the body, is answered `400` with JSON-RPC error `-32020`. Clients on a 2026-07-28 connection other than stdio no longer list such a tool and send no `Mcp-Param-*` headers for it, so a call that carries a value for a declared parameter is rejected the same way; the server logs a warning each time tools are listed. Use an integer (`z.int()`) or remove the annotation.
+
+- [#3081](https://github.com/modelcontextprotocol/typescript-sdk/pull/3081) [`5820f79`](https://github.com/modelcontextprotocol/typescript-sdk/commit/5820f796a48ae6b8e756a7fbfd627e7e2e1ac891) Thanks [@claude](https://github.com/apps/claude)! - A tool `outputSchema` whose root is a `$ref` to a `type: "object"` entry of its own `$defs` or `definitions` (what zod writes for `z.object({...}).meta({ id })`), or a union of such refs, is now treated as an object schema. On 2025-era connections the tool's schema and `structuredContent` are no longer wrapped in `{ result: ... }`, so a 2025-era client that read `structuredContent.result` for such a tool now reads `structuredContent`. On every era the advertised schema gains `type: "object"` at its root.
+
+- [#3057](https://github.com/modelcontextprotocol/typescript-sdk/pull/3057) [`c05225a`](https://github.com/modelcontextprotocol/typescript-sdk/commit/c05225a636c679870b65f8ca4fe83a76ea1cf113) Thanks [@steipete](https://github.com/steipete)! - Connecting a `Server` or `McpServer` to a `PerRequestHTTPServerTransport` classified at a modern revision that `supportedProtocolVersions` lists and the SDK implements now binds that revision, instead of answering `-32022`.
+
+- [#3005](https://github.com/modelcontextprotocol/typescript-sdk/pull/3005) [`b381559`](https://github.com/modelcontextprotocol/typescript-sdk/commit/b381559edc0dbe25ab8324cada345b49bd1d2fc4) Thanks [@chaeyn](https://github.com/chaeyn)! - Reflect resource and resource template `update({ title })` changes in list responses. Preserve other metadata and individual resource titles when a template supplies list entries.
+
+- [#3002](https://github.com/modelcontextprotocol/typescript-sdk/pull/3002) [`895007f`](https://github.com/modelcontextprotocol/typescript-sdk/commit/895007fe728b9c57fbe3ed45fe279ddc51f731f7) Thanks [@Hugo-DDT](https://github.com/Hugo-DDT)! - `createMcpHandler` now sends `Allow: POST` on every `405` it answers to a non-POST request, with `legacy: 'stateless'` (the default) and with `legacy: 'reject'`.
+
+- [#2762](https://github.com/modelcontextprotocol/typescript-sdk/pull/2762) [`b022522`](https://github.com/modelcontextprotocol/typescript-sdk/commit/b022522089a0c8b632595c6e7b536453945ed5a9) Thanks [@pcarleton](https://github.com/pcarleton)! - `x-mcp-header` on a `number`-typed tool parameter is now rejected, matching the 2026-07-28 spec ("Parameters with type `number` are not permitted"; clients MUST exclude such tools from `tools/list`). Previously `number` was accepted only to satisfy an older conformance fixture that has since been corrected. `integer`, `string` and `boolean` are unaffected.
+
+- Updated dependencies [[`46d9c99`](https://github.com/modelcontextprotocol/typescript-sdk/commit/46d9c9921b6542e813c1ecc5f9fc964085e8e3bb)]:
+    - @modelcontextprotocol/core@2.4.0
+
+## 2.3.1
+
+### Patch Changes
+
+- Updated dependencies []:
+    - @modelcontextprotocol/core@2.3.1
+
+## 2.3.0
+
+### Minor Changes
+
+- [#2929](https://github.com/modelcontextprotocol/typescript-sdk/pull/2929) [`40f8f4e`](https://github.com/modelcontextprotocol/typescript-sdk/commit/40f8f4e229d963cd7fd2890bda2aeebe7005299a) Thanks [@claude](https://github.com/apps/claude)! - `requireBearerAuth` and `verifyBearerToken` take a new optional `expectedResource`, which makes them accept only tokens issued for this resource (the token's audience). Set it to the value your authorization server puts into tokens meant for this server, usually the server's URL. When it is set, a token is accepted only if the verifier reports that value in `AuthInfo.resource`; the two are compared as strings, ignoring a fragment and one trailing slash. A token reported for another value, or for none, is answered `401 invalid_token` with the usual `WWW-Authenticate` challenge. When it is not set, nothing changes. To use it, pass `expectedResource` and have `verifyAccessToken` fill `AuthInfo.resource`, for example from the `aud` claim. The option is declared on a new exported type, `VerifyBearerTokenOptions`, which extends `BearerAuthOptions`; `BearerAuthOptions` itself is unchanged. The Express `requireBearerAuth` passes the option through. With Express, `@modelcontextprotocol/express` has to be upgraded to this release as well: 2.0.1 does not pass the option on, so nothing is compared. Its options type does not have the option, so TypeScript reports an `expectedResource` written in a call to the 2.0.1 `requireBearerAuth` as an error.
+
+- [#2926](https://github.com/modelcontextprotocol/typescript-sdk/pull/2926) [`6d8dbc6`](https://github.com/modelcontextprotocol/typescript-sdk/commit/6d8dbc6cb590edf766fcb66b636ca6b654e99c37) Thanks [@claude](https://github.com/apps/claude)! - `McpServer` now accepts a `maxToolInputElements` option that limits the number of elements in tool-call arguments: the largest combined number of array elements and object members a single `tools/call` `arguments` payload may contain. It is off by default, so behavior is unchanged unless you set it. When it is set and a call exceeds it, that call is answered with an `isError: true` tool result that names the limit, before the input schema runs, and the server keeps serving. Set it above the largest arguments your tools legitimately accept; `maxRequestBodySize` remains the primary limit on request size. The value must be a number of at least 1, or `Infinity` for no limit; any other value is rejected at construction. The options type is exported as `McpServerOptions`.
+
+- [#2918](https://github.com/modelcontextprotocol/typescript-sdk/pull/2918) [`84804c2`](https://github.com/modelcontextprotocol/typescript-sdk/commit/84804c22e45a662675a198f853b7f00063838a8d) Thanks [@claude](https://github.com/apps/claude)! - A `Server` or `McpServer` now serves one connection at a time, and a Streamable HTTP server transport without sessions (`sessionIdGenerator: undefined`) serves one request. An app that uses one server object, or one stateless transport, for every HTTP request fails on the second request after this upgrade. Build the server and the transport per request instead.
+
+    What keeps working without a change:
+    - `createMcpHandler(buildServer)` and `serveStdio(buildServer)`, where `buildServer` returns a new server on every call.
+    - A handler that builds a new server and a new stateless transport for each request.
+    - One server and one transport per session (a transport with a `sessionIdGenerator`).
+    - Connecting a server again after `close()`.
+    - `Client`.
+
+    What fails now, how it shows, and what to change:
+    - One server object with a new stateless transport per request (`const server = new McpServer(...)` outside the handler, `await server.connect(transport)` inside it): the second HTTP request the process receives fails, and so does every later one. `connect()` rejects with an `SdkError` of code `ALREADY_CONNECTED`. If the handler closes the transport when the response ends, requests that arrive one after the other still work and a request that overlaps another one fails. Change: move `new McpServer(...)` and its registrations into the handler.
+    - One stateless transport for every request (a transport built once with `sessionIdGenerator: undefined`): the second HTTP request fails. `WebStandardStreamableHTTPServerTransport.handleRequest()` rejects with `Stateless transport cannot be reused across requests. Create a new transport per request.`, and `NodeStreamableHTTPServerTransport.handleRequest()` answers `500`. Change: build the server and the transport inside the handler and connect them there.
+    - `createMcpHandler(() => server)` with a server built once: a request that arrives after the previous response has been read to its end still works. A request that arrives while another one is being served is answered `500` with the JSON-RPC error `-32603` (`Internal server error`); the reason is reported only through the `onerror` option. Change: pass a function that builds the server, as in `createMcpHandler(buildServer)`.
+    - One server object for every session: the `initialize` request of the second session fails with `ALREADY_CONNECTED`. Change: build a server per session.
+
+    What the caller sees when `connect()` or `handleRequest()` rejects depends on the host. Express 5, Fastify and Hono answer `500`. A plain `node:http` listener without its own error handling gets an unhandled rejection, which ends the process.
+
+    The README examples of `@modelcontextprotocol/express`, `@modelcontextprotocol/fastify`, `@modelcontextprotocol/hono` and `@modelcontextprotocol/node`, and the handler examples in the JSDoc of `WebStandardStreamableHTTPServerTransport` and `NodeStreamableHTTPServerTransport`, now build a server and a transport per request.
+
+- [#2907](https://github.com/modelcontextprotocol/typescript-sdk/pull/2907) [`e55f9ac`](https://github.com/modelcontextprotocol/typescript-sdk/commit/e55f9ac1b1cae413599b499cbaa45c0378edba78) Thanks [@claude](https://github.com/apps/claude)! - `allowedOrigins` and `validateOriginHeader` accept lowercase entries of the form `<scheme>://*`, such as `moz-extension://*` or `chrome-extension://*`, which admit every origin of that scheme. This lets a server admit MCP clients that run as a browser extension when the extension ID cannot be listed, as on Firefox, where it differs on every install. `http://*` and `https://*` are not honoured, and the defaults are unchanged.
+
+### Patch Changes
+
+- [#2599](https://github.com/modelcontextprotocol/typescript-sdk/pull/2599) [`5238fba`](https://github.com/modelcontextprotocol/typescript-sdk/commit/5238fba4424f82ec1ae9f6f458dd655ab322062d) Thanks [@freya0926](https://github.com/freya0926)! - A server can now serve, and a client can now call, `tasks/get` and `tasks/cancel` of the Tasks extension (SEP-2663) on a 2026-07-28 connection, when the handler is registered and the request is sent with an explicit schema. Every other method that a protocol revision removed is still refused. If one server factory serves both eras and such a handler is meant for 2025-era clients only, register it only when `ctx.era === 'legacy'`.
+
+- [#2107](https://github.com/modelcontextprotocol/typescript-sdk/pull/2107) [`2fc49ea`](https://github.com/modelcontextprotocol/typescript-sdk/commit/2fc49eaf17a6b9ac0810c875cc96d3b949f9522c) Thanks [@pragnyanramtha](https://github.com/pragnyanramtha)! - `prompts/get` without `arguments` no longer fails with "Invalid arguments" when every argument of the prompt is optional. A missing `arguments` is now validated as `{}`, as it already is for `tools/call`, so a top-level `.optional()` or `.default(...)` on `argsSchema` no longer sees `undefined`.
+
+- [#2889](https://github.com/modelcontextprotocol/typescript-sdk/pull/2889) [`4d94e7b`](https://github.com/modelcontextprotocol/typescript-sdk/commit/4d94e7b1ccf769d94a7bbba7789f1ee6c7dfdd8c) Thanks [@claude](https://github.com/apps/claude)! - `registerTool` no longer converts tool schemas up front, so a server built per request stops converting every tool on every request. The warning about an invalid `x-mcp-header` declaration now appears each time tools are listed, not when the tool is registered.
+
+- [#2908](https://github.com/modelcontextprotocol/typescript-sdk/pull/2908) [`633dd3e`](https://github.com/modelcontextprotocol/typescript-sdk/commit/633dd3e12bff6869c932c4a526341622320912b1) Thanks [@claude](https://github.com/apps/claude)! - The `license` field of the package manifests is now `Apache-2.0`; the `LICENSE` file shipped in each package carries the full terms, including the MIT text for earlier contributions. No code change.
+
+- [#2841](https://github.com/modelcontextprotocol/typescript-sdk/pull/2841) [`2237555`](https://github.com/modelcontextprotocol/typescript-sdk/commit/2237555ed036c3e80341c0f3c28684e9c3ff0728) Thanks [@sharziki](https://github.com/sharziki)! - `McpServer.registerPrompt()` now types the callback correctly when no `argsSchema` is given: its one parameter is the server context. Before, reading `ctx.mcpReq` there was a type error although it worked at runtime. Prompts registered with an `argsSchema` are unchanged.
+
+- Updated dependencies [[`633dd3e`](https://github.com/modelcontextprotocol/typescript-sdk/commit/633dd3e12bff6869c932c4a526341622320912b1)]:
+    - @modelcontextprotocol/core@2.3.0
+
+## 2.2.0
+
+### Patch Changes
+
+- [#2885](https://github.com/modelcontextprotocol/typescript-sdk/pull/2885) [`9dd722f`](https://github.com/modelcontextprotocol/typescript-sdk/commit/9dd722fd0b533b3cb44cd2834409f7ea4dd32b00) Thanks [@claude](https://github.com/apps/claude)! - Sending a notification on a closed connection no longer produces a briefly unhandled promise rejection (seen as `unhandledrejection` on Cloudflare Workers) in addition to the returned rejection.
+
+- [#2778](https://github.com/modelcontextprotocol/typescript-sdk/pull/2778) [`e3fb9ed`](https://github.com/modelcontextprotocol/typescript-sdk/commit/e3fb9edcdec70ed7c8463548ea9b90bbcb74c4ab) Thanks [@vjymisal0](https://github.com/vjymisal0)! - Fix a stack overflow in `createMcpHandler` when the factory returns the same server instance for more than one request. Returning a fresh instance per request is still required.
+
+- [#2651](https://github.com/modelcontextprotocol/typescript-sdk/pull/2651) [`c55efa6`](https://github.com/modelcontextprotocol/typescript-sdk/commit/c55efa62fc4218592418ffbd313d1a906286f1d3) Thanks [@sushantkumar23](https://github.com/sushantkumar23)! - `createMcpHandler` now ends a `subscriptions/listen` stream right after the acknowledgement when it honored none of the requested notification types, instead of holding the stream open with nothing to deliver. The client receives the acknowledgement and then the `resultType: "complete"` result. Streams that honor at least one type are unchanged.
+
+- Updated dependencies [[`edd12e2`](https://github.com/modelcontextprotocol/typescript-sdk/commit/edd12e282620ebf770d67316f19cf91d4112a1bd)]:
+    - @modelcontextprotocol/core@2.2.0
+
+## 2.1.0
+
+### Minor Changes
+
+- [#1624](https://github.com/modelcontextprotocol/typescript-sdk/pull/1624) [`6032170`](https://github.com/modelcontextprotocol/typescript-sdk/commit/60321700871029401a2e3bed8fdf4f02c9ec3331) Thanks [@SamMorrowDrums](https://github.com/SamMorrowDrums)! - Add request-time OAuth scope challenges for tools, resources, resource templates,
+  and prompts. Each primitive's `scopeChallenge` callback receives the parsed
+  request and verified authentication info, then either continues or returns the
+  exact scope set for an `insufficient_scope` response. `requireScopes` provides a
+  small helper for static all-of checks.
+
+    `createMcpHandler` and Streamable HTTP transports return HTTP 403 with an
+    `insufficient_scope` challenge before handler execution or SSE setup. The
+    preflight is active whenever a registered primitive carries a `scopeChallenge`
+    callback — there is no handler- or transport-level configuration. The
+    challenge's `WWW-Authenticate` header is built by the same formatter as the
+    bearer-auth 401/403 answers, and its `resource_metadata` parameter is derived
+    from the verified `AuthInfo`: `requireBearerAuth` / `verifyBearerToken` now
+    stamp their configured `resourceMetadataUrl` onto the `AuthInfo` they return
+    (new optional `AuthInfo.resourceMetadataUrl` field), with a fallback to the
+    well-known location for an HTTP(S) RFC 8707 `resource` identifier; the
+    parameter is omitted when neither is available.
+
+### Patch Changes
+
+- [#2726](https://github.com/modelcontextprotocol/typescript-sdk/pull/2726) [`6fa4227`](https://github.com/modelcontextprotocol/typescript-sdk/commit/6fa42279fecaba423635072f716bbb2f6f7c77f3) Thanks [@LuckTerence](https://github.com/LuckTerence)! - `SdkError` and `SdkHttpError` accept standard `ErrorOptions` as an optional fourth constructor argument and forward it to `Error`, so a wrapped error is reachable through the standard `Error.cause` chain. Version-negotiation probe failures (`SdkErrorCode.EraNegotiationFailed`) now use it: the underlying `TypeError: fetch failed` and the DNS or socket error beneath it surface via `error.cause`, so pino, Sentry, and `util.inspect` render `ENOTFOUND` / `ECONNREFUSED` / `ETIMEDOUT` instead of stopping at the `SdkError` (#2657). The previous `error.data.cause` slot is still populated for compatibility but is deprecated and slated for removal; read `error.cause` instead.
+
+- [#2654](https://github.com/modelcontextprotocol/typescript-sdk/pull/2654) [`03842cd`](https://github.com/modelcontextprotocol/typescript-sdk/commit/03842cd9cae9a9b142c77d2fb65e829fc4e03eab) Thanks [@pshah19](https://github.com/pshah19)! - Treat request id `0` as a real id. Two guards tested a `RequestId` for truthiness, so the legal JSON-RPC ids `0` and `''` were read as absent. Id `0` is not a corner case: the outbound request counter is zero-based, so it is the first id every peer assigns, which on the server→client leg is the first `sampling/createMessage`, `elicitation/create`, or `roots/list` a server sends.
+    - `notifications/cancelled` carrying id `0` was ignored, and the in-flight handler ran to completion with its `AbortSignal` never fired.
+    - A notification sent with `relatedRequestId: 0` wrongly passed the debounce gate (for methods opted into `debouncedNotificationMethods`). Because the pending set is keyed by method alone, a second such notification in the same tick was silently dropped rather than sent.
+
+    Absent is now the only value that means "no id".
+
+- [#2668](https://github.com/modelcontextprotocol/typescript-sdk/pull/2668) [`3e90449`](https://github.com/modelcontextprotocol/typescript-sdk/commit/3e90449fd52997da43b79a536d2c19c446603cc7) Thanks [@KKonstantinov](https://github.com/KKonstantinov)! - Stop sending `notifications/cancelled` for the `initialize` handshake. The spec is explicit that a client MUST NOT attempt to cancel its `initialize` request, but the outbound cancel path fired for any in-flight request: aborting the `AbortSignal` passed to `connect()`, or letting the handshake hit its timeout, put a forbidden cancellation on the wire naming the initialize request id.
+
+    The local behaviour is unchanged — the caller's promise still rejects with the same abort/timeout error, and `connect()` still tears the connection down. Only the wire notification is suppressed. Every other method keeps the existing cancellation path.
+
+- [#2698](https://github.com/modelcontextprotocol/typescript-sdk/pull/2698) [`7b781ed`](https://github.com/modelcontextprotocol/typescript-sdk/commit/7b781ed4e25355a25d15974f3c76de81299694ed) Thanks [@maxisbey](https://github.com/maxisbey)! - Read Streamable HTTP request bodies with a size limit. Every SDK-owned body read —
+  `WebStandardStreamableHTTPServerTransport` (and the Node transport built on it),
+  `createMcpHandler`, `toNodeHandler`, and `createMcpHonoApp`'s JSON pre-parse — now stops at
+  4 MiB by default (the limit the legacy SSE transport already uses; the Express adapter and stdio
+  bound their reads too) and answers `413 Payload Too Large` before anything is parsed.
+  `toWebRequest` (when it reads the Node stream itself) now rejects once the body exceeds the
+  limit with an error whose `name` is `'RequestBodyTooLargeError'` and `status` is `413`, and
+  `toNodeHandler` answers that with `413`; hand-wired callers of `toWebRequest` should handle the
+  rejection or pass a pre-parsed body, and `isLegacyRequest` reports such a request as non-legacy
+  so the modern handler answers it. JSON-RPC batch arrays are limited to 100 messages; a longer
+  batch is answered `400` / `-32600` and none of it is dispatched.
+
+    The limit is configurable with a new `maxRequestBodySize` option (bytes, default
+    `DEFAULT_MAX_REQUEST_BODY_SIZE` = 4 MiB, exported from `@modelcontextprotocol/server`) on
+    `WebStandardStreamableHTTPServerTransportOptions`, `CreateMcpHandlerOptions` (forwarded to its
+    stateless legacy leg; `isLegacyRequest` and `legacyStatelessFallback` take the same option),
+    `CreateMcpHonoAppOptions`, and `ToNodeHandlerOptions` / `ToWebRequestOptions` (the adapter's
+    bound applies before the handler's, so raise both). The bounded reader is exported as
+    `readRequestBody` for adapter authors. Hosts that pre-parse the body and pass it as
+    `parsedBody` skip the SDK's read and its size limit entirely; the batch bound applies either way.
+
+    `createMcpHonoApp` and `createMcpExpressApp` now run their Host/Origin validation before the
+    JSON body parser, so a request from a disallowed Host or Origin with an invalid JSON body is
+    answered `403` rather than `400`, and its body is not read.
+
+- [#2590](https://github.com/modelcontextprotocol/typescript-sdk/pull/2590) [`75dc7ea`](https://github.com/modelcontextprotocol/typescript-sdk/commit/75dc7ea6e2913e1ac37d4f06eec62cd5cfac9e7a) Thanks [@davidpavlovschi](https://github.com/davidpavlovschi)! - Reject a modern (2026-07-28) POST that omits the required `MCP-Protocol-Version` header.
+
+    `createMcpHandler` accepted a request whose body carried a valid per-request `_meta`
+    envelope but whose `MCP-Protocol-Version` header was absent: the request was classified
+    modern, dispatched, and answered `200` — tool handlers ran. Only the _mismatch_ case
+    (header present, disagreeing with the body) was rejected, so of the standard headers
+    SEP-2243 requires on a modern POST, presence was enforced for `Mcp-Method` (and for
+    `Mcp-Name` on the methods that mirror `params.name` / `params.uri`) but not for
+    `MCP-Protocol-Version`.
+
+    Such a request is now refused with `400 Bad Request` and JSON-RPC `-32020`
+    (`HeaderMismatch`), matching the shape the sibling missing-header cells already emit and
+    echoing the request id — per the Streamable HTTP spec, which requires the header on every
+    POST and lists a missing required standard header as a `HeaderMismatch` failure. The
+    spec's allowance to treat a header-less request as `2025-03-26` is available only to a
+    server that also serves pre-2025-06-18 clients, and permits routing it to _legacy_
+    handling — never serving it as 2026-07-28; under `legacy: 'reject'` the requirement is
+    unconditional.
+
+    Era classification is deliberately unchanged and stays body-primary: a proxy that strips
+    the header still must not change the era, so such a request is still _classified_ modern
+    and is refused one rung later, at `standard-header-validation` — the same rung that
+    already answers a missing `Mcp-Method`. Legacy-era traffic is untouched, notifications
+    are unaffected, body-less `GET` / `DELETE` session operations are method-routed before
+    any header validation, and stdio serving (which has no HTTP headers) is not involved.
+
+    Clients built with this SDK always send the header, so no first-party client is affected;
+    hand-rolled clients that omitted it must add it.
+
+- [#2494](https://github.com/modelcontextprotocol/typescript-sdk/pull/2494) [`6a05402`](https://github.com/modelcontextprotocol/typescript-sdk/commit/6a054025e8cebaecead76fb51d92ba3974e8d091) Thanks [@claude](https://github.com/apps/claude)! - `StdioServerTransport` now closes itself and fires `onclose` when its stdin ends or closes. The stdio binding says servers "SHOULD exit promptly when their standard input is closed" — stdin EOF is the primary graceful-shutdown signal, and on some platforms (notably Windows, where no signal is delivered when the parent goes away) the only reliable one. Previously the transport listened only for `data` and `error`, so when an MCP client hung up its end of the pipe (window closed, session restarted, host crashed) the server never noticed: `onclose` never fired, nothing tore down, and server processes accumulated as zombies until killed by hand. The transport now attaches `end`/`close` listeners on stdin that close the transport (idempotently — `onclose` still fires exactly once if `close()` is also called), so `Server`/`McpServer` and `serveStdio` tear down through the existing `onclose` chain and a well-behaved server process exits naturally. Requests still in flight when stdin ends are aborted (their handlers observe `signal.aborted`) and their responses are not written: EOF means the client has hung up and is no longer waiting. A client that wants answers keeps stdin open until it has read them.
+
+- [#2613](https://github.com/modelcontextprotocol/typescript-sdk/pull/2613) [`70de0c8`](https://github.com/modelcontextprotocol/typescript-sdk/commit/70de0c8b569b0d664a56b90be2f141d1d1645880) Thanks [@jwcarman](https://github.com/jwcarman)! - Emit and validate the `Mcp-Name` header for tasks requests per SEP-2663's Streamable HTTP binding: the client transport now mirrors `params.taskId` into `Mcp-Name` on `tasks/get` / `tasks/update` / `tasks/cancel` (previously omitted, causing conforming servers to reject every task poll with `-32020 HeaderMismatch`), and the server-side standard-header validation cross-checks it via the same shared `MCP_NAME_HEADER_SOURCE` table.
+
+    On the server, `createMcpHandler` now answers a modern (2026-07-28) `tasks/get` / `tasks/update` / `tasks/cancel` POST that omits `Mcp-Name`, or whose header disagrees with `params.taskId`, with `400` / `-32020` (`HeaderMismatch`) at the `standard-header-validation` rung, the same treatment `tools/call` / `prompts/get` / `resources/read` already get. Legacy-era (2025-11-25) tasks traffic is unaffected. Clients built with this SDK release send the header; hand-rolled clients that omitted it must add it.
+
+- Updated dependencies [[`dcc0102`](https://github.com/modelcontextprotocol/typescript-sdk/commit/dcc01028ff6a499a5728c2b6181c1727d52e2fab)]:
+    - @modelcontextprotocol/core@2.1.0
+
 ## 2.0.0
 
 ### Minor Changes

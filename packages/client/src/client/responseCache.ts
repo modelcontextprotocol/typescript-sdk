@@ -1,5 +1,7 @@
 import type { ListToolsResult, Tool } from '@modelcontextprotocol/core-internal';
 
+import type { AuthEpoch } from './authEpoch';
+
 /**
  * Client-side response cache for SEP-2549 (`CacheableResult`) freshness hints.
  *
@@ -279,6 +281,10 @@ function genKey(method: string, params?: string): string {
     return params === undefined || params === '' ? method : `${method}\0${params}`;
 }
 
+function fetchedKey(method: string, params: string | undefined, variant: string): string {
+    return `${genKey(method, params)}\0${variant}`;
+}
+
 /**
  * Upper bound on the server-supplied `ttlMs` honoured by
  * {@linkcode ClientResponseCache} (24h). A server cannot pin an entry
@@ -325,7 +331,7 @@ export class ClientResponseCache {
      * against the entry's `stamp` so it re-derives only when the backing entry
      * changes (mcp.d's `cachedTool` pattern).
      */
-    private _toolIndex?: { stamp: number; byName: Map<string, Tool> };
+    private _toolIndex?: { stamp: number; value: string; byName: Map<string, Tool> };
     /**
      * `name → compiled output-schema validator` derived from the cached
      * `tools/list` entry; same stamp-keyed memoization as `_toolIndex`. Typed
@@ -333,7 +339,7 @@ export class ClientResponseCache {
      * — the compile callback supplied to {@linkcode outputValidator} owns the
      * concrete type.
      */
-    private _toolOutputValidatorIndex?: { stamp: number; byName: Map<string, unknown> };
+    private _toolOutputValidatorIndex?: { stamp: number; value: string; byName: Map<string, unknown> };
     /**
      * The connected server's identity (`serverInfo.name@version`, the
      * transport's `sessionId`, or a client-generated per-connection
@@ -344,6 +350,9 @@ export class ClientResponseCache {
      * server cannot read another server's `'public'` entries.
      */
     private _serverIdentity = '';
+    // The token epoch in which this client started fetching each entry it wrote.
+    private readonly _fetchedIn = new Map<string, { stamp: number; epoch: AuthEpoch }>();
+    private readonly _localStores = new Map<string, ResponseCacheStore>();
 
     constructor(
         private readonly _store: ResponseCacheStore,
@@ -379,6 +388,26 @@ export class ClientResponseCache {
     /** The clock used for every freshness computation and check. */
     now(): number {
         return this._now();
+    }
+
+    // Results that pass through middleware belong to this client, so they get a store no other client sees.
+    keepLocal(method: string): void {
+        if (this._localStores.has(method)) return;
+        this._localStores.set(method, new InMemoryResponseCacheStore());
+    }
+
+    // Falls back to the server's own list; stamps are per store, so the indexes compare the value too.
+    private async _probeTools(variant?: string): Promise<CacheEntry | undefined> {
+        const entry = await this._probe('tools/list', undefined, variant);
+        return entry ?? (this._localStores.has('tools/list') ? this._probe('tools/list', undefined, variant, this._store) : undefined);
+    }
+
+    localFollowsToken(method: string): boolean {
+        return this._cachePartition === '' && this._localStores.has(method);
+    }
+
+    private _storeFor(method: string): ResponseCacheStore {
+        return this._localStores.get(method) ?? this._store;
     }
 
     /**
@@ -431,14 +460,19 @@ export class ClientResponseCache {
         return variant;
     }
 
-    private async _probe(method: string, params?: string, variant?: string): Promise<CacheEntry | undefined> {
+    private async _probe(
+        method: string,
+        params?: string,
+        variant?: string,
+        store = this._storeFor(method)
+    ): Promise<CacheEntry | undefined> {
         const key = { method, params: params ?? '', variant: this._rememberVariant(method, params, variant) };
         const ownPartition = this._partitionFor('private');
-        const own = await this._store.get({ ...key, partition: ownPartition });
+        const own = await store.get({ ...key, partition: ownPartition });
         if (own !== undefined) return own;
         const sharedPartition = this._partitionFor('public');
         if (sharedPartition === ownPartition) return undefined;
-        const shared = await this._store.get({ ...key, partition: sharedPartition });
+        const shared = await store.get({ ...key, partition: sharedPartition });
         return shared?.scope === 'public' ? shared : undefined;
     }
 
@@ -471,6 +505,7 @@ export class ClientResponseCache {
     private async _deleteBoth(method: string, params: string, variant = ''): Promise<void> {
         const ownPartition = this._partitionFor('private');
         const sharedPartition = this._partitionFor('public');
+        for (const partition of [ownPartition, sharedPartition]) void this._localStores.get(method)?.delete({ method, params, variant, partition });
         try {
             await this._store.delete({ method, params, variant, partition: ownPartition });
         } catch (error) {
@@ -490,6 +525,10 @@ export class ClientResponseCache {
         const variants = this._variants.get(key) ?? new Set(['']);
         for (const variant of variants) {
             await this._deleteBoth(method, params, variant);
+        }
+        const localStore = this._localStores.get(method);
+        for (const partition of new Set([this._partitionFor('private'), this._partitionFor('public')])) {
+            void localStore?.deleteVariants?.({ method, params, partition });
         }
         if (this._store.deleteVariants !== undefined) {
             const ownPartition = this._partitionFor('private');
@@ -595,7 +634,8 @@ export class ClientResponseCache {
         method: string,
         value: unknown,
         capturedGen: number,
-        freshness?: { expiresAt: number; scope: CacheScope; params?: string; variant?: string }
+        freshness?: { expiresAt: number; scope: CacheScope; params?: string; variant?: string },
+        epoch?: AuthEpoch
     ): Promise<void> {
         if ((this._evictionGeneration.get(genKey(method, freshness?.params)) ?? 0) !== capturedGen) return;
         const params = freshness?.params ?? '';
@@ -604,16 +644,17 @@ export class ClientResponseCache {
         const sharedPartition = this._partitionFor('public');
         const partition = (freshness?.scope ?? 'private') === 'public' ? sharedPartition : ownPartition;
         try {
-            await this._store.set(
+            const stamp = await this._storeFor(method).set(
                 { method, params, variant, partition },
                 { value: encodeCacheValue(value), expiresAt: freshness?.expiresAt, scope: freshness?.scope }
             );
+            if (epoch !== undefined) this._fetchedIn.set(fetchedKey(method, params, variant), { stamp, epoch });
         } catch (error) {
             this._reportError(error);
         }
         if (sharedPartition !== ownPartition) {
             try {
-                await this._store.delete({
+                await this._storeFor(method).delete({
                     method,
                     params,
                     variant,
@@ -638,9 +679,22 @@ export class ClientResponseCache {
      * entry would otherwise re-parse and re-report on every read until its
      * `expiresAt` passes.
      */
-    async read(method: string, params?: string, variant?: string): Promise<{ value: unknown } | undefined> {
+    async read(
+        method: string,
+        params?: string,
+        variant?: string,
+        currentEpoch?: () => Promise<AuthEpoch | undefined>
+    ): Promise<{ value: unknown } | undefined> {
         const entry = await this._probe(method, params, variant);
         if (entry?.expiresAt === undefined || !(entry.expiresAt > this.now())) return undefined;
+        // Without a `cachePartition`, entries follow the access token; middleware may have personalised a public one.
+        if ((entry.scope !== 'public' || this._localStores.has(method)) && this._cachePartition === '' && currentEpoch !== undefined) {
+            const fetched = this._fetchedIn.get(fetchedKey(method, params, variant ?? ''));
+            const current = await currentEpoch();
+            // An entry from another client or connection is served only until the token first changes.
+            const sameToken = fetched?.stamp === entry.stamp ? fetched?.epoch === current : current?.first;
+            if (!sameToken) return undefined;
+        }
         try {
             const parsed: unknown = JSON.parse(entry.value);
             if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -657,8 +711,8 @@ export class ClientResponseCache {
     /**
      * Connection reset. The per-instance default store IS cleared
      * (connection-scoped); a user-supplied store is NOT — that would defeat
-     * the only reason to supply one. The generation map and every derived
-     * index are dropped regardless: they are connection-scoped even when the
+     * the only reason to supply one. Unwrapped methods' generations and every
+     * derived index are dropped regardless: they are connection-scoped even when the
      * backing store survives, so the next read re-derives from whatever the
      * store still holds. The server identity returns to the pre-connect
      * sentinel. The default impl is synchronous, so the `MaybePromise<void>`
@@ -666,7 +720,13 @@ export class ClientResponseCache {
      */
     resetForReconnect(): void {
         if (!this._isUserSupplied) void this._store.clear();
-        this._evictionGeneration.clear();
+        for (const store of this._localStores.values()) void store.clear();
+        for (const [key, generation] of this._evictionGeneration) {
+            // Middleware can hold a result past its connection; the bump drops that late write.
+            if (this._localStores.has(key.split('\0')[0]!)) this._evictionGeneration.set(key, generation + 1);
+            else this._evictionGeneration.delete(key);
+        }
+        this._fetchedIn.clear();
         this._variants.clear();
         this._toolIndex = undefined;
         this._toolOutputValidatorIndex = undefined;
@@ -684,19 +744,19 @@ export class ClientResponseCache {
      * and, via {@linkcode outputValidator}, its output-schema validation.
      */
     async toolDefinition(name: string, variant?: string): Promise<Tool | undefined> {
-        const entry = await this._probe('tools/list', undefined, variant);
+        const entry = await this._probeTools(variant);
         if (entry === undefined) {
             this._toolIndex = undefined;
             return undefined;
         }
-        if (this._toolIndex?.stamp !== entry.stamp) {
+        if (this._toolIndex?.stamp !== entry.stamp || this._toolIndex.value !== entry.value) {
             const list = this._decodeListTools(entry);
             const byName = new Map<string, Tool>();
             if (list !== undefined) for (const tool of list.tools) byName.set(tool.name, tool);
             // A failed decode memoizes an EMPTY index under the same stamp, so
             // the corrupt document is parsed (and reported) once per stamp —
             // not once per callTool — and a later rewrite re-derives.
-            this._toolIndex = { stamp: entry.stamp, byName };
+            this._toolIndex = { stamp: entry.stamp, value: entry.value, byName };
         }
         return this._toolIndex.byName.get(name);
     }
@@ -724,19 +784,19 @@ export class ClientResponseCache {
      * the lot.
      */
     async outputValidator<V>(name: string, compile: (tool: Tool) => V | undefined, variant?: string): Promise<V | undefined> {
-        const entry = await this._probe('tools/list', undefined, variant);
+        const entry = await this._probeTools(variant);
         if (entry === undefined) {
             this._toolOutputValidatorIndex = undefined;
             return undefined;
         }
-        if (this._toolOutputValidatorIndex?.stamp !== entry.stamp) {
+        if (this._toolOutputValidatorIndex?.stamp !== entry.stamp || this._toolOutputValidatorIndex.value !== entry.value) {
             const list = this._decodeListTools(entry) ?? { tools: [] };
             const byName = new Map<string, unknown>();
             for (const tool of list.tools) {
                 const compiled = compile(tool);
                 if (compiled !== undefined) byName.set(tool.name, compiled);
             }
-            this._toolOutputValidatorIndex = { stamp: entry.stamp, byName };
+            this._toolOutputValidatorIndex = { stamp: entry.stamp, value: entry.value, byName };
         }
         return this._toolOutputValidatorIndex.byName.get(name) as V | undefined;
     }

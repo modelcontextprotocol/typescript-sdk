@@ -31,6 +31,7 @@ import type * as z from 'zod/v4';
 import type { CallToolResult, Result } from '../../types/types';
 import type { DecodedResult, EnvelopeIssue, LiftedWireMaterial, OutboundEnvelopeMaterial, ValidateOutcome, WireCodec } from '../codec';
 import { appendTextFallbackForNonObject } from '../textFallback';
+import { validationMessage } from '../validationMessage';
 import { buildSchemas2025 } from './buildSchemas';
 import { isNonObjectJsonSchemaRoot, wrapOutputSchemaForLegacy } from './legacyWrap';
 import { getNotificationSchema, getRequestSchema, getResultSchema, hasNotificationMethod2025, hasRequestMethod2025 } from './registry';
@@ -43,7 +44,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function triState<T>(schema: z.ZodType<T> | undefined, raw: unknown): ValidateOutcome<T> {
     if (schema === undefined) return { ok: false, reason: 'not-in-era' };
     const parsed = schema.safeParse(raw);
-    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid', message: String(parsed.error) };
+    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid', message: validationMessage(parsed.error) };
 }
 
 const NOT_IN_ERA: ValidateOutcome<never> = { ok: false, reason: 'not-in-era' };
@@ -67,7 +68,6 @@ export const rev2025Codec: WireCodec = {
     // ── Function-only validation surface ──
     validateRequest: (method: string, raw: unknown) => triState(getRequestSchema(method), raw),
     validateResult: (method: string, raw: unknown) => triState(getResultSchema(method), raw),
-    validateInputRequiredResult: (): ValidateOutcome<never> => NOT_IN_ERA,
     validateNotification: (method: string, raw: unknown) => triState(getNotificationSchema(method), raw),
     // No in-band input-request vocabulary on this era: elicitation, sampling
     // and roots are real wire request methods here (see the registry).

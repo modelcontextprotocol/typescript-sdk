@@ -55,17 +55,23 @@ export const DEFAULT_INHERITED_ENV_VARS =
     process.platform === 'win32'
         ? [
               'APPDATA',
+              'COMSPEC',
               'HOMEDRIVE',
               'HOMEPATH',
               'LOCALAPPDATA',
               'PATH',
+              'PATHEXT',
               'PROCESSOR_ARCHITECTURE',
+              'PROGRAMDATA',
+              'PROGRAMFILES',
+              'PROGRAMFILES(X86)',
+              'PROGRAMW6432',
               'SYSTEMDRIVE',
               'SYSTEMROOT',
               'TEMP',
               'USERNAME',
               'USERPROFILE',
-              'PROGRAMFILES'
+              'WINDIR'
           ]
         : /* list inspired by the default env inheritance of sudo */
           ['HOME', 'LOGNAME', 'PATH', 'SHELL', 'TERM', 'USER'];
@@ -91,6 +97,21 @@ export function getDefaultEnvironment(): Record<string, string> {
     }
 
     return env;
+}
+
+function withDefaultEnvironment(env: Record<string, string>): Record<string, string> {
+    const defaults = getDefaultEnvironment();
+
+    if (process.platform === 'win32') {
+        // Given both `PATH` and `Path`, Node passes only `PATH` to the child, so that key must hold the caller's value.
+        for (const [name, value] of Object.entries(env)) {
+            if (name.toUpperCase() in defaults) {
+                defaults[name.toUpperCase()] = value;
+            }
+        }
+    }
+
+    return { ...defaults, ...env };
 }
 
 /**
@@ -129,10 +150,7 @@ export class StdioClientTransport implements Transport {
         return new Promise((resolve, reject) => {
             this._process = spawn(this._serverParams.command, this._serverParams.args ?? [], {
                 // merge default env with server env because mcp server needs some env vars
-                env: {
-                    ...getDefaultEnvironment(),
-                    ...this._serverParams.env
-                },
+                env: withDefaultEnvironment(this._serverParams.env ?? {}),
                 stdio: ['pipe', 'pipe', this._serverParams.stderr ?? 'inherit'],
                 shell: false,
                 windowsHide: process.platform === 'win32',

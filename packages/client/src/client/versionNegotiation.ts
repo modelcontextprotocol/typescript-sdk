@@ -380,6 +380,15 @@ export function buildProbeRequest(
     };
 }
 
+/** True for what the transport throws when the probe was answered 2xx without a usable reply. */
+function isUnusableReplyError(error: unknown): boolean {
+    if (error instanceof SdkError && error.code === SdkErrorCode.ClientHttpUnexpectedContent) {
+        return true;
+    }
+    // Matched by name: this is what response.json() throws for a body that is not JSON.
+    return error instanceof Error && error.name === 'SyntaxError';
+}
+
 function normalizeReply(reply: RawProbeReply, timeoutMs: number): ProbeOutcome {
     switch (reply.kind) {
         case 'response': {
@@ -413,6 +422,9 @@ function normalizeReply(reply: RawProbeReply, timeoutMs: number): ProbeOutcome {
                     body: typeof text === 'string' ? text : undefined,
                     statusText: error.data.statusText
                 };
+            }
+            if (isUnusableReplyError(error)) {
+                return { kind: 'unusable-reply', error };
             }
             return { kind: 'network-error', error };
         }
@@ -658,8 +670,8 @@ export async function negotiateStdioViaSibling(
     return result;
 }
 
-/** The typed abort for a caller `close()` landing while the sibling probes. */
-function callerCloseAbortError(): SdkError {
+/** The typed abort for a caller `close()` landing before its transport is started. */
+export function callerCloseAbortError(): SdkError {
     return new SdkError(
         SdkErrorCode.EraNegotiationFailed,
         'Version negotiation failed: the transport was closed during the server/discover probe'

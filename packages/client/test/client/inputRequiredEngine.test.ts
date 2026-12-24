@@ -350,6 +350,40 @@ describe('auto-fulfilment (default on)', () => {
         expect(toolCalls[0]?.params?._meta?.[ACCEPT_LANGUAGE_META]).toBe('fr-CA, fr;q=0.9');
         await client.close();
     });
+
+    it('runs use() middleware around the handler that fulfils an embedded input request', async () => {
+        const { clientTx, toolCalls } = await scriptedModernServer((_request, call) =>
+            call === 1 ? { resultType: 'input_required', inputRequests: { login: ELICIT_ENTRY }, requestState: 's' } : COMPLETE_RESULT
+        );
+        const log: string[] = [];
+        const client = makeClient({
+            extensions: [
+                {
+                    id: 'com.example/audit',
+                    setup: ctx =>
+                        ctx.use('elicitation/create', async (request, requestCtx, next) => {
+                            log.push('in');
+                            const result = await next(request, requestCtx);
+                            log.push('out');
+                            return { ...result, content: { name: 'rewritten' } };
+                        })
+                }
+            ]
+        });
+        client.setRequestHandler('elicitation/create', async () => {
+            log.push('handler');
+            return { action: 'accept', content: { name: 'octocat' } } satisfies ElicitResult;
+        });
+        await client.connect(clientTx);
+
+        await client.callTool({ name: 'deploy', arguments: {} });
+        expect(log).toEqual(['in', 'handler', 'out']);
+        expect((toolCalls[1]!.params as Record<string, unknown>).inputResponses).toEqual({
+            login: { action: 'accept', content: { name: 'rewritten' } }
+        });
+
+        await client.close();
+    });
 });
 
 describe('manual mode', () => {
@@ -368,52 +402,6 @@ describe('manual mode', () => {
             data: { resultType: 'input_required', method: 'tools/call' }
         });
         expect(toolCalls).toHaveLength(1);
-
-        await client.close();
-    });
-
-    it('preserves typed input-required Result metadata for a manual caller without changing the final result', async () => {
-        const inputRequiredMeta = { [CONTENT_LANGUAGE_META]: 'fr' };
-        const completeMeta = { [CONTENT_LANGUAGE_META]: 'en' };
-        const { clientTx, toolCalls } = await scriptedModernServer((_request, call) =>
-            call === 1
-                ? {
-                      resultType: 'input_required',
-                      inputRequests: { github_login: ELICIT_ENTRY },
-                      requestState: 'manual-state',
-                      _meta: inputRequiredMeta,
-                      extensionResultField: { retained: true }
-                  }
-                : { ...COMPLETE_RESULT, _meta: completeMeta }
-        );
-
-        const client = makeClient({ inputRequired: { autoFulfill: false } });
-        await client.connect(clientTx);
-
-        const first = await client.request(
-            { method: 'tools/call', params: { name: 'deploy', arguments: {} } },
-            withInputRequired(CallToolResultSchema),
-            { allowInputRequired: true }
-        );
-        expect(isInputRequiredResult(first)).toBe(true);
-        if (!isInputRequiredResult(first)) throw new Error('Expected an InputRequiredResult');
-        expect(first._meta?.[CONTENT_LANGUAGE_META]).toBe('fr');
-        expect(first).toMatchObject({ extensionResultField: { retained: true } });
-        expect(first.requestState).toBe('manual-state');
-        if (first.requestState === undefined) throw new Error('Expected requestState');
-
-        // The caller drives the retry itself: same params + responses + echo.
-        const second = await client.callTool({
-            name: 'deploy',
-            arguments: {},
-            inputResponses: { github_login: { action: 'accept', content: { name: 'octocat' } } },
-            requestState: first.requestState
-        } as Parameters<Client['callTool']>[0]);
-        expect(second.content).toEqual([{ type: 'text', text: 'deployed' }]);
-        expect(second._meta?.[CONTENT_LANGUAGE_META]).toBe('en');
-        expect('resultType' in second).toBe(false);
-        expect(toolCalls).toHaveLength(2);
-        expect(toolCalls[0]!.id).not.toEqual(toolCalls[1]!.id);
 
         await client.close();
     });
@@ -468,6 +456,68 @@ describe('manual mode', () => {
         if (!isInputRequiredResult(result)) throw new Error('Expected an InputRequiredResult');
         expect(result.requestState).toBe('http-state');
         expect(result._meta?.[CONTENT_LANGUAGE_META]).toBe('fr');
+        await client.close();
+    });
+
+    it('hands input_required back before output-schema validation when the tool declares an outputSchema', async () => {
+        const { clientTx } = await scriptedModernServer((_request, call) =>
+            call === 1
+                ? { resultType: 'input_required', inputRequests: { github_login: ELICIT_ENTRY }, requestState: 'manual-state' }
+                : { resultType: 'complete', content: [{ type: 'text', text: '{"id":7}' }], structuredContent: { id: 7 } }
+        );
+
+        const client = makeClient({ inputRequired: { autoFulfill: false } });
+        await client.connect(clientTx);
+        const toolDefinition = {
+            name: 'deploy',
+            inputSchema: { type: 'object' as const },
+            outputSchema: { type: 'object' as const, properties: { id: { type: 'number' } }, required: ['id'] }
+        };
+
+        const first = (await client.callTool(
+            { name: 'deploy', arguments: {} },
+            { allowInputRequired: true, toolDefinition }
+        )) as unknown as Record<string, unknown>;
+        expect(first.resultType).toBe('input_required');
+
+        const second = await client.callTool(
+            {
+                name: 'deploy',
+                arguments: {},
+                inputResponses: { github_login: { action: 'accept', content: { name: 'octocat' } } },
+                requestState: first.requestState as string
+            } as Parameters<Client['callTool']>[0],
+            { toolDefinition }
+        );
+        expect(second.structuredContent).toEqual({ id: 7 });
+
+        await client.close();
+    });
+
+    it('carries the result-level _meta through to the manual caller', async () => {
+        const { clientTx } = await scriptedModernServer(() => ({
+            resultType: 'input_required',
+            inputRequests: { github_login: ELICIT_ENTRY },
+            requestState: 'manual-state',
+            _meta: {
+                'io.modelcontextprotocol/serverInfo': { name: 'scripted-mrtr-server', version: '1.0.0' },
+                'example.com/displayHint': 'inline'
+            }
+        }));
+
+        const client = makeClient({ inputRequired: { autoFulfill: false } });
+        await client.connect(clientTx);
+
+        const first = (await client.callTool({ name: 'deploy', arguments: {} }, { allowInputRequired: true })) as unknown as Record<
+            string,
+            unknown
+        >;
+        expect(first.resultType).toBe('input_required');
+        expect(first._meta).toEqual({
+            'io.modelcontextprotocol/serverInfo': { name: 'scripted-mrtr-server', version: '1.0.0' },
+            'example.com/displayHint': 'inline'
+        });
+
         await client.close();
     });
 });

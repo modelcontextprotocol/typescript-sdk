@@ -280,38 +280,42 @@ describe('SEP-2792 createMcpHandler integration', () => {
 
 describe('legacy WebStandardStreamableHTTPServerTransport integration', () => {
     it('applies the same exact request validation and JSON response mirroring', async () => {
-        const server = makeServer();
-        const transport = new WebStandardStreamableHTTPServerTransport({
-            sessionIdGenerator: undefined,
-            enableJsonResponse: true
-        });
-        await server.connect(transport);
-
         const body: JSONRPCMessage = {
             jsonrpc: '2.0',
             id: 7,
             method: 'tools/list',
             params: { _meta: { [ACCEPT_LANGUAGE_META]: 'fr' } }
         };
-        const request = (header: string) =>
-            new Request('http://example.test/mcp', {
-                method: 'POST',
-                headers: {
-                    Accept: 'application/json, text/event-stream',
-                    'Content-Type': 'application/json',
-                    'mcp-protocol-version': '2025-11-25',
-                    'Accept-Language': header
-                },
-                body: JSON.stringify(body)
+        const send = async (header: string) => {
+            const server = makeServer();
+            const transport = new WebStandardStreamableHTTPServerTransport({
+                sessionIdGenerator: undefined,
+                enableJsonResponse: true
             });
+            await server.connect(transport);
+            const response = await transport.handleRequest(
+                new Request('http://example.test/mcp', {
+                    method: 'POST',
+                    headers: {
+                        Accept: 'application/json, text/event-stream',
+                        'Content-Type': 'application/json',
+                        'mcp-protocol-version': '2025-11-25',
+                        'Accept-Language': header
+                    },
+                    body: JSON.stringify(body)
+                })
+            );
+            return { response, close: () => transport.close() };
+        };
 
-        const mismatch = await transport.handleRequest(request('FR'));
-        expect(mismatch.status).toBe(400);
-        await expect(mismatch.json()).resolves.toMatchObject({ error: { code: HEADER_MISMATCH_ERROR_CODE } });
+        const mismatch = await send('FR');
+        expect(mismatch.response.status).toBe(400);
+        await expect(mismatch.response.json()).resolves.toMatchObject({ error: { code: HEADER_MISMATCH_ERROR_CODE } });
+        await mismatch.close();
 
-        const response = await transport.handleRequest(request('fr'));
-        expect(response.status).toBe(200);
-        expect(response.headers.get('content-language')).toBe('fr');
-        await transport.close();
+        const matched = await send('fr');
+        expect(matched.response.status).toBe(200);
+        expect(matched.response.headers.get('content-language')).toBe('fr');
+        await matched.close();
     });
 });

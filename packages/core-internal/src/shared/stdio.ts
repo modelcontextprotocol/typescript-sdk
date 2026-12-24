@@ -7,31 +7,53 @@ export const STDIO_DEFAULT_MAX_BUFFER_SIZE = 10 * 1024 * 1024;
  * Buffers a continuous stdio stream into discrete JSON-RPC messages.
  */
 export class ReadBuffer {
+    // Holds `_length` unread bytes, then spare capacity. The first `_scanned` bytes have no newline.
     private _buffer?: Buffer;
+    private _length = 0;
+    private _scanned = 0;
     private _maxBufferSize: number;
 
     constructor(options?: { maxBufferSize?: number }) {
         this._maxBufferSize = options?.maxBufferSize ?? STDIO_DEFAULT_MAX_BUFFER_SIZE;
     }
 
-    append(chunk: Buffer): void {
-        const newSize = (this._buffer?.length ?? 0) + chunk.length;
+    append(chunk: Buffer | string): void {
+        if (typeof chunk === 'string') {
+            chunk = Buffer.from(chunk, 'utf8');
+        } else if (!ArrayBuffer.isView(chunk)) {
+            throw new TypeError('ReadBuffer expects Buffer or string chunks');
+        }
+        const newSize = this._length + chunk.length;
         if (newSize > this._maxBufferSize) {
             this.clear();
             throw new Error(`ReadBuffer exceeded maximum size of ${this._maxBufferSize} bytes`);
         }
-        this._buffer = this._buffer ? Buffer.concat([this._buffer, chunk]) : chunk;
+        if (!this._buffer || newSize > this._buffer.length) {
+            const grown = Buffer.allocUnsafe(Math.max(newSize, 2 * this._length));
+            this._buffer?.copy(grown, 0, 0, this._length);
+            this._buffer = grown;
+        }
+        this._buffer.set(chunk, this._length);
+        this._length = newSize;
     }
 
     readMessage(): JSONRPCMessage | null {
         while (this._buffer) {
-            const index = this._buffer.indexOf('\n');
-            if (index === -1) {
+            // Search a view of the new bytes, because indexOf() overflows past 2 GiB.
+            const offset = this._buffer.subarray(this._scanned, this._length).indexOf('\n');
+            if (offset === -1) {
+                this._scanned = this._length;
                 return null;
             }
 
-            const line = this._buffer.toString('utf8', 0, index).replace(/\r$/, '');
-            this._buffer = this._buffer.subarray(index + 1);
+            const index = this._scanned + offset;
+            const bytes = this._buffer;
+            this._length -= index + 1;
+            this._scanned = 0;
+            this._buffer = this._length > 0 ? this._buffer.subarray(index + 1) : undefined;
+
+            // Decode after advancing, so a line too long for a string throws only once.
+            const line = bytes.toString('utf8', 0, index).replace(/\r$/, '');
 
             try {
                 return deserializeMessage(line);
@@ -50,6 +72,8 @@ export class ReadBuffer {
 
     clear(): void {
         this._buffer = undefined;
+        this._length = 0;
+        this._scanned = 0;
     }
 }
 
