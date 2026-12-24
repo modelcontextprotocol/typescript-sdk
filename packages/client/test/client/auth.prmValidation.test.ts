@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from 'no
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { auth, type OAuthClientProvider, type OAuthDiscoveryState } from '../../src/client/auth';
+import { StreamableHTTPClientTransport } from '../../src/client/streamableHttp';
 
 const servers: Server[] = [];
 
@@ -60,23 +61,28 @@ describe('auth protected resource metadata validation', () => {
         'schema-invalid': JSON.stringify({ authorization_servers: ['http://127.0.0.1:1'] }),
         'invalid JSON': '{"resource":'
     };
-    const discoveryStates: Record<string, OAuthDiscoveryState | undefined> = {
-        'fresh discovery': undefined,
-        'cached authorization server': {
-            authorizationServerUrl: 'http://127.0.0.1:1',
-            authorizationServerMetadata: {
-                issuer: 'http://127.0.0.1:1',
-                authorization_endpoint: 'http://127.0.0.1:1/authorize',
-                token_endpoint: 'http://127.0.0.1:1/token',
-                response_types_supported: ['code']
-            }
+    const cachedAuthorizationServer: OAuthDiscoveryState = {
+        authorizationServerUrl: 'http://127.0.0.1:1',
+        authorizationServerMetadata: {
+            issuer: 'http://127.0.0.1:1',
+            authorization_endpoint: 'http://127.0.0.1:1/authorize',
+            token_endpoint: 'http://127.0.0.1:1/token',
+            response_types_supported: ['code']
         }
     };
+    const entries: Record<string, (serverUrl: string) => Promise<unknown>> = {
+        'fresh discovery': serverUrl => auth(createProvider(), { serverUrl }),
+        'cached authorization server': serverUrl => auth(createProvider(cachedAuthorizationServer), { serverUrl }),
+        'error-shaped callback': serverUrl =>
+            new StreamableHTTPClientTransport(new URL(serverUrl), { authProvider: createProvider() }).finishAuth(
+                new URLSearchParams({ error: 'access_denied' })
+            )
+    };
     const cases = Object.entries(malformedBodies).flatMap(([bodyKind, body]) =>
-        Object.entries(discoveryStates).map(([entry, discoveryState]) => [bodyKind, entry, body, discoveryState] as const)
+        Object.entries(entries).map(([entry, run]) => [bodyKind, entry, body, run] as const)
     );
 
-    it.each(cases)('surfaces %s HTTP 200 protected resource metadata through %s', async (_bodyKind, _entry, body, discoveryState) => {
+    it.each(cases)('surfaces %s HTTP 200 protected resource metadata through %s', async (_bodyKind, _entry, body, run) => {
         const server = http.createServer((request: IncomingMessage, response: ServerResponse) => {
             if (request.url === '/.well-known/oauth-protected-resource') {
                 response.writeHead(200, { 'content-type': 'application/json' });
@@ -90,8 +96,6 @@ describe('auth protected resource metadata validation', () => {
 
         const port = await listen(server);
 
-        await expect(auth(createProvider(discoveryState), { serverUrl: `http://127.0.0.1:${port}` })).rejects.toThrow(
-            /Invalid OAuth protected resource metadata/
-        );
+        await expect(run(`http://127.0.0.1:${port}`)).rejects.toThrow(/Invalid OAuth protected resource metadata/);
     });
 });

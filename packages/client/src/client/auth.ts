@@ -724,7 +724,8 @@ export function isStrictScopeSuperset(union: string | undefined, current: string
  * the code-present path — **before** the callback's error parameters are read; only after that
  * passes are they surfaced as an {@linkcode OAuthError}. When no issuer baseline can be
  * obtained either way, a generic {@linkcode UnauthorizedError} is thrown without surfacing the
- * callback's `error`/`error_description`/`error_uri`.
+ * callback's `error`/`error_description`/`error_uri`; invalid protected resource metadata
+ * surfaces its validation error instead.
  *
  * @internal Exported for the transport `finishAuth` overloads; not part of the public barrel.
  */
@@ -752,7 +753,10 @@ export async function resolveAuthorizationCallbackParams(
         try {
             const serverInfo = await discoverOAuthServerInfo(serverUrl, opts);
             metadata = serverInfo.authorizationServerMetadata;
-        } catch {
+        } catch (error) {
+            if (error instanceof OAuthProtectedResourceMetadataValidationError) {
+                throw error;
+            }
             metadata = undefined;
         }
     }
