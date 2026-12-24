@@ -1867,6 +1867,8 @@ describe('StreamableHTTPClientTransport', () => {
             });
             const fetchMock = globalThis.fetch as Mock;
             let getSignal: AbortSignal | null | undefined;
+            let getSignalAbortedByRequestAbort = false;
+            const requestAbort = new AbortController();
             fetchMock.mockResolvedValueOnce({
                 ok: true,
                 status: 200,
@@ -1875,10 +1877,16 @@ describe('StreamableHTTPClientTransport', () => {
             });
             fetchMock.mockImplementationOnce((_url, init: RequestInit) => {
                 getSignal = init.signal;
+                // Prove requestSignal is threaded into the resume while the
+                // GET is in flight: aborting it aborts the fetch signal.
+                // (After the terminal 405 the bridge is disposed so the
+                // long-lived transport signal does not retain per-request
+                // bookkeeping, so this cannot be checked after the fact.)
+                requestAbort.abort();
+                getSignalAbortedByRequestAbort = init.signal?.aborted === true;
                 return Promise.resolve({ ok: false, status: 405, headers: new Headers() });
             });
 
-            const requestAbort = new AbortController();
             const onStreamEnd = vi.fn();
             await transport.start();
             await transport.send(
@@ -1897,11 +1905,10 @@ describe('StreamableHTTPClientTransport', () => {
             expect(fetchMock).toHaveBeenCalledTimes(2);
             expect(fetchMock.mock.calls[1]![1]?.method).toBe('GET');
             // requestSignal threaded through the GET reconnect: aborting the
-            // per-request signal aborts the resume's fetch signal.
+            // per-request signal during the GET aborted the resume's fetch
+            // signal (checked in the fetch mock above).
             expect(getSignal).toBeDefined();
-            expect(getSignal?.aborted).toBe(false);
-            requestAbort.abort();
-            expect(getSignal?.aborted).toBe(true);
+            expect(getSignalAbortedByRequestAbort).toBe(true);
         });
 
         it('per-request requestSignal abort BEFORE response headers: no misleading onerror; send() still rejects', async () => {
@@ -1973,6 +1980,36 @@ describe('StreamableHTTPClientTransport', () => {
             } finally {
                 (AbortSignal as { any?: unknown }).any = nativeAny;
             }
+        });
+
+        it('completed sends remove their combined-signal listeners without AbortSignal.any (no per-request retention)', async () => {
+            // Regression: AbortSignal.any([transportSignal, requestSignal])
+            // retained two WeakRef bookkeeping objects on the long-lived
+            // transport signal per completed request on Node 22/24. The
+            // transport must use a disposable manual bridge instead, and
+            // dispose it when a send completes even if neither signal
+            // ever aborts.
+            const anySpy = vi.spyOn(AbortSignal, 'any');
+            transport = new StreamableHTTPClientTransport(new URL('http://localhost:1234/mcp'));
+            const fetchMock = globalThis.fetch as Mock;
+            fetchMock.mockResolvedValue({ ok: true, status: 202, headers: new Headers() });
+            await transport.start();
+
+            const transportSignal = (transport as unknown as { _abortController: AbortController })._abortController.signal;
+            const addSpy = vi.spyOn(transportSignal, 'addEventListener');
+            const removeSpy = vi.spyOn(transportSignal, 'removeEventListener');
+
+            for (let i = 0; i < 5; i++) {
+                await transport.send(
+                    { jsonrpc: '2.0', method: 'subscriptions/listen', id: `listen-${i}`, params: {} },
+                    { requestSignal: new AbortController().signal }
+                );
+            }
+
+            expect(anySpy).not.toHaveBeenCalled();
+            expect(addSpy.mock.calls.length).toBeGreaterThan(0);
+            expect(removeSpy.mock.calls.length).toBe(addSpy.mock.calls.length);
+            anySpy.mockRestore();
         });
 
         it('should NOT reconnect a POST stream when error response was received', async () => {
