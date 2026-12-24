@@ -70,6 +70,51 @@ describe('buildOAuthProtectedResourceMetadata', () => {
     });
 });
 
+describe('issuer-only options', () => {
+    const issuerOnly: AuthMetadataOptions = {
+        authorizationServers: ['https://auth.example.com', 'https://login.example.org/tenant/v2.0'],
+        resourceServerUrl: new URL('https://api.example.com/mcp')
+    };
+
+    it('advertises every issuer exactly as given', () => {
+        expect(buildOAuthProtectedResourceMetadata(issuerOnly).authorization_servers).toEqual([
+            'https://auth.example.com',
+            'https://login.example.org/tenant/v2.0'
+        ]);
+    });
+
+    it('prefers authorizationServers over oauthMetadata.issuer', () => {
+        const prm = buildOAuthProtectedResourceMetadata({ ...options, authorizationServers: ['https://other.example.com/'] });
+        expect(prm.authorization_servers).toEqual(['https://other.example.com/']);
+    });
+
+    it('validates each issuer', () => {
+        expect(() =>
+            buildOAuthProtectedResourceMetadata({
+                ...issuerOnly,
+                authorizationServers: ['https://auth.example.com/', 'http://auth.internal/']
+            })
+        ).toThrow('Issuer URL must be HTTPS');
+    });
+
+    it('needs at least one authorization server', () => {
+        const none = { resourceServerUrl: new URL('https://api.example.com/mcp') };
+        expect(() => buildOAuthProtectedResourceMetadata(none)).toThrow('at least one authorization server');
+        expect(() => buildOAuthProtectedResourceMetadata({ ...none, authorizationServers: [] })).toThrow(
+            'at least one authorization server'
+        );
+    });
+
+    it('serves the PRM and lets the AS metadata path fall through', async () => {
+        const prm = oauthMetadataResponse(new Request('https://api.example.com/.well-known/oauth-protected-resource/mcp'), issuerOnly);
+        expect(prm?.status).toBe(200);
+        expect(await prm?.json()).toMatchObject({ authorization_servers: issuerOnly.authorizationServers });
+        expect(
+            oauthMetadataResponse(new Request('https://api.example.com/.well-known/oauth-authorization-server'), issuerOnly)
+        ).toBeUndefined();
+    });
+});
+
 describe('getOAuthProtectedResourceMetadataUrl', () => {
     it('is path-aware', () => {
         expect(getOAuthProtectedResourceMetadataUrl(new URL('https://api.example.com/mcp'))).toBe(

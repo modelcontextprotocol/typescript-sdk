@@ -245,6 +245,23 @@ describe('mcpAuthMetadataRouter', () => {
         expect(res.body.error).toBe('method_not_allowed');
     });
 
+    it('serves only the PRM when given issuers without AS metadata', async () => {
+        const app = express();
+        app.use(
+            mcpAuthMetadataRouter({
+                authorizationServers: ['https://auth.example.com'],
+                resourceServerUrl: new URL('https://api.example.com/mcp')
+            })
+        );
+
+        const prm = await supertest(app).get('/.well-known/oauth-protected-resource/mcp');
+        expect(prm.status).toBe(200);
+        expect(prm.body.authorization_servers).toEqual(['https://auth.example.com']);
+
+        const as = await supertest(app).get('/.well-known/oauth-authorization-server');
+        expect(as.status).toBe(404);
+    });
+
     it('rejects non-HTTPS issuer URLs', () => {
         expect(() =>
             mcpAuthMetadataRouter({
