@@ -90,17 +90,17 @@ Equal schemas can share their compiled form through a table of bounded size. If 
 
 469 tool schemas (368 distinct) from 6 MCP servers, with generated payloads, on Node 24.21.0. Lower is better.
 
-|                     |      Valid | 20% invalid | Invalid, all errors |  Cold start |      Memory | Memory under load |     Gzipped |
-| :------------------ | ---------: | ----------: | ------------------: | ----------: | ----------: | ----------------: | ----------: |
-| schema              | **107 ns** |  **185 ns** |              306 ns |     24.6 ms |     5.82 kB |           28.2 kB |     43.3 kB |
-| Ajv                 |     170 ns |      248 ns |          **297 ns** |      498 ms |     41.8 kB |           82.7 kB |       45 kB |
-| ata                 |     147 ns |      287 ns |              425 ns |     81.9 ms |     17.5 kB |            188 kB |      175 kB |
-| TypeBox             |     231 ns |     2.99 µs |             12.4 µs |     97.4 ms |     26.6 kB |             34 kB |     19.1 kB |
-| schema (no eval)    |     138 ns |      207 ns |              325 ns | **22.8 ms** |     5.75 kB |           12.3 kB |     43.3 kB |
-| pi-schema (no eval) |     142 ns |      605 ns |              2.1 µs |     25.5 ms |     4.64 kB |           11.4 kB |     16.2 kB |
-| ata (no eval)       |     295 ns |      563 ns |             1.25 µs |     51.7 ms |     17.7 kB |           46.5 kB |     68.1 kB |
-| cfworker (no eval)  |    6.67 µs |     6.82 µs |             6.88 µs |     29.9 ms |     5.23 kB |           5.67 kB | **6.58 kB** |
-| TypeBox (no eval)   |    10.4 µs |     11.9 µs |             17.3 µs |     41.5 ms | **2.21 kB** |       **3.16 kB** |     14.2 kB |
+|                     |      Valid | 20% invalid | Invalid, all errors | Cold start |      Memory | Memory under load |     Gzipped |
+| :------------------ | ---------: | ----------: | ------------------: | ---------: | ----------: | ----------------: | ----------: |
+| schema              | **104 ns** |  **183 ns** |          **296 ns** |    26.3 ms |     5.93 kB |           9.42 kB |     45.4 kB |
+| Ajv                 |     170 ns |      248 ns |              299 ns |     505 ms |       41 kB |           82.7 kB |       45 kB |
+| ata                 |     147 ns |      290 ns |              426 ns |    81.3 ms |     17.5 kB |            188 kB |      175 kB |
+| TypeBox             |     229 ns |     2.97 µs |             12.3 µs |    96.9 ms |     27.9 kB |             34 kB |     19.1 kB |
+| schema (no eval)    |     139 ns |      208 ns |              326 ns |  **22 ms** |     5.81 kB |           8.72 kB |     45.4 kB |
+| pi-schema (no eval) |     142 ns |      603 ns |             2.09 µs |    24.5 ms |     4.64 kB |           11.4 kB |     16.2 kB |
+| ata (no eval)       |     297 ns |      564 ns |             1.25 µs |      55 ms |     17.7 kB |           46.4 kB |     68.1 kB |
+| cfworker (no eval)  |    6.64 µs |     6.75 µs |             6.78 µs |      29 ms |     5.06 kB |           5.67 kB | **6.58 kB** |
+| TypeBox (no eval)   |    10.4 µs |     11.9 µs |             17.3 µs |    41.9 ms | **2.22 kB** |        **3.2 kB** |     14.2 kB |
 
 The first three columns are per payload, as the geometric mean over the servers. Cold start is importing the library, then compiling and calling the 317 schemas of GitHub. Memory is per schema, after valid data only and then after sustained mixed traffic.
 
@@ -181,7 +181,7 @@ Data:
 - A `regex`, or a `uri-template` that is not a simple one, is invalid if it has more than 16,384 characters.
 - After about 1,000 errors in one call, or fewer with very deep data, further errors are left out, and a union may list only those of the one branch that the value's type or tag selects. The verdict is not affected.
 
-Time and memory still grow in proportion to what a peer sends, so limit the size and number of its messages. The costliest 4 MB lists of tools that were tried take about 2 seconds to compile or keep about 60 MB in Node 24. Calling every tool in such a list adds up to about 25 MB, apart from generated code that V8 caches until it needs the room. The costliest call that was tried with 4 MB of data takes about 2 seconds, and even a small one can take about a tenth of a second, for example against the pattern `^(\w+\s?){1,10}$`. These figures do not hold with `eval: 'always'`, which generates code for every schema.
+Time and memory still grow with what a peer sends, so limit the size and number of its messages. The following are the worst cases found so far in Node 24, not bounds. A list of tools of under 1 MB can take about 7 seconds to compile, and one of 4 MB can keep about 60 MB. Calling every tool in such a list adds up to about 25 MB, apart from generated code that V8 caches until it needs the room. A call with 4 MB of data can take about 5 seconds, or exhaust a 192 MB heap though not a 256 MB one, and even a small call can take about a tenth of a second. These figures do not hold with `eval: 'always'`, which generates code for every schema.
 
 ### With the classes
 
