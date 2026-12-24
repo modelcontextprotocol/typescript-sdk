@@ -1,14 +1,13 @@
 /**
- * Runnable SEP-2792 client showing per-request changes/omission, stdio-neutral
- * `_meta`, Streamable HTTP mirroring, default fallback, stable identifiers,
- * untranslated error messages, and automatic MRTR elicitation retries.
+ * Runnable SEP-2792 client showing per-request changes/omission carried in
+ * `params._meta`, default fallback, stable identifiers, untranslated error
+ * messages, and automatic MRTR elicitation retries.
  */
 import { check, parseExampleArgs, siblingPath } from '@mcp-examples/shared';
 import {
+    ACCEPT_LANGUAGE_META,
     Client,
     CONTENT_LANGUAGE_META,
-    getContentLanguage,
-    getErrorContentLanguage,
     ProtocolError,
     StreamableHTTPClientTransport
 } from '@modelcontextprotocol/client';
@@ -32,10 +31,13 @@ await (transport === 'stdio'
     ? client.connect(new StdioClientTransport({ command: 'npx', args: ['-y', 'tsx', siblingPath(import.meta.url, 'server.ts')] }))
     : client.connect(new StreamableHTTPClientTransport(new URL(url))));
 
-const frenchTools = await client.listTools(undefined, { acceptLanguage: 'fr-CA, fr;q=0.9, en;q=0.5' });
+const preference = (acceptLanguage: string) => ({ _meta: { [ACCEPT_LANGUAGE_META]: acceptLanguage } });
+const reported = (carrier: unknown) => (carrier as { _meta?: Record<string, unknown> } | undefined)?._meta?.[CONTENT_LANGUAGE_META];
+
+const frenchTools = await client.listTools(preference('fr-CA, fr;q=0.9, en;q=0.5'));
 check.equal(frenchTools.tools[0]?.name, 'deploy_release');
 check.equal(frenchTools.tools[0]?.title, 'Déployer la version');
-check.equal(getContentLanguage(frenchTools), 'fr');
+check.equal(reported(frenchTools), 'fr');
 console.log(`stable tool name: ${frenchTools.tools[0]?.name}; localized title: ${frenchTools.tools[0]?.title}`);
 
 async function deploy(label: string, expectedLanguage: string, acceptLanguage?: string): Promise<void> {
@@ -46,15 +48,15 @@ async function deploy(label: string, expectedLanguage: string, acceptLanguage?: 
             console.log(`  progress: ${progress.message}`);
         }
     };
-    const options = acceptLanguage === undefined ? { onprogress } : { acceptLanguage, onprogress };
     const result = await client.callTool(
         {
             name: 'deploy_release',
-            arguments: { environment: 'production' }
+            arguments: { environment: 'production' },
+            ...(acceptLanguage !== undefined && preference(acceptLanguage))
         },
-        options
+        { onprogress }
     );
-    check.equal(getContentLanguage(result), expectedLanguage);
+    check.equal(reported(result), expectedLanguage);
     const text = result.content?.[0]?.type === 'text' ? result.content[0].text : '(no text)';
     console.log(`${label}: ${text} [${String(result._meta?.[CONTENT_LANGUAGE_META])}]`);
 }
@@ -68,12 +70,12 @@ await deploy('Omitted after Japanese still uses server default', 'en');
 
 // Error.message stays developer-facing; the localized detail lives in error.data.
 try {
-    await client.callTool({ name: 'deploy_release', arguments: { environment: 'mars' } }, { acceptLanguage: 'fr' });
+    await client.callTool({ name: 'deploy_release', arguments: { environment: 'mars' }, ...preference('fr') });
     throw new Error('expected an unknown-environment error');
 } catch (error) {
     if (!(error instanceof ProtocolError)) throw error;
     check.equal(error.message.includes('Unknown deployment environment: mars'), true);
-    check.equal(getErrorContentLanguage(error.data), 'fr');
+    check.equal(reported(error.data), 'fr');
     console.log(`error: ${error.message} / ${(error.data as { detail: string }).detail}`);
 }
 

@@ -65,7 +65,6 @@ import {
     DEFAULT_REQUEST_TIMEOUT_MSEC,
     DiscoverResultSchema,
     extensionStateOf,
-    getRawAcceptLanguage,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
     isClientOutgoingMethod,
@@ -74,7 +73,6 @@ import {
     isJSONRPCRequest,
     isModernProtocolVersion,
     isSpecType,
-    isValidAcceptLanguage,
     legacyProtocolVersions,
     ListChangedOptionsBaseSchema,
     mergeCapabilities,
@@ -1255,16 +1253,12 @@ export class Client extends Protocol<ClientContext> {
 
         let result: Awaited<ReturnType<typeof negotiateEra>>;
         try {
-            if (options?.acceptLanguage !== undefined && !isValidAcceptLanguage(options.acceptLanguage)) {
-                throw new TypeError('acceptLanguage must use RFC 9110 Accept-Language field-value syntax');
-            }
             const transportKind = detectProbeTransportKind(transport);
             const baseDeps = {
                 clientInfo: this._clientInfo,
                 capabilities: this._capabilities,
                 environment: detectProbeEnvironment(),
-                defaultTimeoutMs: options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC,
-                ...(options?.acceptLanguage !== undefined && { acceptLanguage: options.acceptLanguage })
+                defaultTimeoutMs: options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC
             };
             // The SDK's stdio transport probes on a disposable sibling process,
             // so the caller's transport spends its one child life on the
@@ -1785,12 +1779,7 @@ export class Client extends Protocol<ClientContext> {
         if (params?.cursor !== undefined) {
             return this.request({ method: 'prompts/list', params }, options);
         }
-        const hit = await this._serveFromCache<ListPromptsResult>(
-            'prompts/list',
-            undefined,
-            this._requestAcceptLanguage(params, options),
-            options
-        );
+        const hit = await this._serveFromCache<ListPromptsResult>('prompts/list', undefined, options);
         if (hit !== undefined) return hit;
         return this._listAllPages<ListPromptsResult>('prompts/list', params, options, r => r.prompts);
     }
@@ -1832,12 +1821,7 @@ export class Client extends Protocol<ClientContext> {
         if (params?.cursor !== undefined) {
             return this.request({ method: 'resources/list', params }, options);
         }
-        const hit = await this._serveFromCache<ListResourcesResult>(
-            'resources/list',
-            undefined,
-            this._requestAcceptLanguage(params, options),
-            options
-        );
+        const hit = await this._serveFromCache<ListResourcesResult>('resources/list', undefined, options);
         if (hit !== undefined) return hit;
         return this._listAllPages<ListResourcesResult>('resources/list', params, options, r => r.resources);
     }
@@ -1868,12 +1852,7 @@ export class Client extends Protocol<ClientContext> {
         if (params?.cursor !== undefined) {
             return this.request({ method: 'resources/templates/list', params }, options);
         }
-        const hit = await this._serveFromCache<ListResourceTemplatesResult>(
-            'resources/templates/list',
-            undefined,
-            this._requestAcceptLanguage(params, options),
-            options
-        );
+        const hit = await this._serveFromCache<ListResourceTemplatesResult>('resources/templates/list', undefined, options);
         if (hit !== undefined) return hit;
         return this._listAllPages<ListResourceTemplatesResult>('resources/templates/list', params, options, r => r.resourceTemplates);
     }
@@ -1910,12 +1889,11 @@ export class Client extends Protocol<ClientContext> {
         // written, so the substrate is byte-untouched (the `tools/list`
         // derived index keeps whatever it held).
         const bypass = options?.cacheMode === 'bypass';
-        const languageVariant = this._requestAcceptLanguage(baseParams, options);
         // Capture the eviction generation BEFORE page 1: a `list_changed` that
         // lands mid-walk bumps the counter, and the terminal `write` skips
         // when it observes the bump (the result still returns to the caller —
         // it just is not cached).
-        const generation = this._cache.captureGeneration(method, undefined, languageVariant);
+        const generation = this._cache.captureGeneration(method);
         const epoch = tokenTrackerOf(this.transport)?.epoch();
         const fetchPage = (cursor: string | undefined): Promise<R> => {
             const params = cursor === undefined ? baseParams && { ...baseParams } : { ...baseParams, cursor };
@@ -1935,7 +1913,7 @@ export class Client extends Protocol<ClientContext> {
         // Page-1 carries the result-level `ttlMs`/`cacheScope` (`acc` IS the
         // mutated page-1 object).
         if (this._cache.localFollowsToken(method)) await this._observeToken(options);
-        await this._cache.write(method, acc, generation, this._freshness(acc, undefined, languageVariant), epoch);
+        await this._cache.write(method, acc, generation, this._freshness(acc), epoch);
         return acc;
     }
 
@@ -1982,28 +1960,14 @@ export class Client extends Protocol<ClientContext> {
      * strong to infer by default, and matches this SDK's server-side stamp
      * default.
      */
-    private _freshness(
-        result: unknown,
-        params?: string,
-        variant?: string
-    ): { expiresAt: number; scope: CacheScope; params?: string; variant?: string } {
+    private _freshness(result: unknown, params?: string): { expiresAt: number; scope: CacheScope; params?: string } {
         const body = result as { ttlMs?: unknown; cacheScope?: unknown };
         const ttlMs = typeof body.ttlMs === 'number' ? body.ttlMs : this._defaultCacheTtlMs;
         const scope: CacheScope = body.cacheScope === 'public' ? 'public' : 'private';
         // Clamp at 24h (`MAX_CACHE_TTL_MS`) so a server cannot pin an entry
         // indefinitely; floor at 0 so a negative `ttlMs` is treated as
         // immediately stale (the spec's absent-or-≤0 rule).
-        return { expiresAt: this._cache.now() + Math.min(Math.max(0, ttlMs), MAX_CACHE_TTL_MS), scope, params, variant };
-    }
-
-    private _requestAcceptLanguage(
-        params: { _meta?: Record<string, unknown> } | undefined,
-        options: RequestOptions | undefined
-    ): string | undefined {
-        if (options?.acceptLanguage !== undefined && !isValidAcceptLanguage(options.acceptLanguage)) {
-            throw new TypeError('acceptLanguage must use RFC 9110 Accept-Language field-value syntax');
-        }
-        return options?.acceptLanguage ?? getRawAcceptLanguage(params);
+        return { expiresAt: this._cache.now() + Math.min(Math.max(0, ttlMs), MAX_CACHE_TTL_MS), scope, params };
     }
 
     /**
@@ -2019,13 +1983,12 @@ export class Client extends Protocol<ClientContext> {
     private async _serveFromCache<R>(
         method: string,
         params: string | undefined,
-        variant: string | undefined,
         options: CacheableRequestOptions | undefined
     ): Promise<R | undefined> {
         if (options?.cacheMode === 'bypass' || options?.cacheMode === 'refresh') return undefined;
         const tracker = tokenTrackerOf(this.transport);
         const hit = await this._cache
-            .read(method, params, variant, tracker && (() => currentEpoch(tracker, options)))
+            .read(method, params, tracker && (() => currentEpoch(tracker, options)))
             .catch(error => void this._reportStoreError(error));
         if (hit !== undefined) {
             // A pre-aborted caller signal must reject the same way it would on
@@ -2093,12 +2056,8 @@ export class Client extends Protocol<ClientContext> {
      * "client SHOULD send without custom headers" guidance) and relies on the
      * same recovery.
      */
-    private async _resolveXMcpHeaderScan(
-        name: string,
-        override: Tool | undefined,
-        languageVariant?: string
-    ): Promise<XMcpHeaderScanResult | undefined> {
-        const tool = override ?? (await this._cache.toolDefinition(name, languageVariant));
+    private async _resolveXMcpHeaderScan(name: string, override: Tool | undefined): Promise<XMcpHeaderScanResult | undefined> {
+        const tool = override ?? (await this._cache.toolDefinition(name));
         return tool === undefined ? undefined : scanXMcpHeaderDeclarations(tool.inputSchema);
     }
 
@@ -2126,19 +2085,18 @@ export class Client extends Protocol<ClientContext> {
         params: ReadResourceRequest['params'],
         options: CacheableRequestOptions | undefined
     ): Promise<{ result: ReadResourceResult; cached: boolean }> {
-        const languageVariant = this._requestAcceptLanguage(params, options);
-        const hit = await this._serveFromCache<ReadResourceResult>('resources/read', params.uri, languageVariant, options);
+        const hit = await this._serveFromCache<ReadResourceResult>('resources/read', params.uri, options);
         if (hit !== undefined) return { result: hit, cached: true };
         // Capture the per-URI eviction generation BEFORE the request: a
         // `notifications/resources/updated` for this URI arriving while the
         // read is in flight bumps it (via `evictKey`), and the terminal
         // `write` skips so the now-stale body is not re-cached. Same guard as
         // the list verbs' `_listAllPages`, keyed by `{method, uri}`.
-        const generation = this._cache.captureGeneration('resources/read', params.uri, languageVariant);
+        const generation = this._cache.captureGeneration('resources/read', params.uri);
         const epoch = tokenTrackerOf(this.transport)?.epoch();
         const result = await this.request({ method: 'resources/read', params }, options);
         if (options?.cacheMode !== 'bypass') {
-            const freshness = this._freshness(result, params.uri, languageVariant);
+            const freshness = this._freshness(result, params.uri);
             if (freshness.expiresAt > this._cache.now()) {
                 if (this._cache.localFollowsToken('resources/read')) await this._observeToken(options);
                 await this._cache.write('resources/read', result, generation, freshness, epoch);
@@ -2699,7 +2657,6 @@ export class Client extends Protocol<ClientContext> {
         options: CallToolRequestOptions | undefined,
         send: (options: CallToolRequestOptions | undefined) => Promise<R>
     ): Promise<{ result: R; validateOutput: (result: CallToolResult) => void }> {
-        const languageVariant = this._requestAcceptLanguage(params, options);
         // SEP-2243 `Mcp-Param-*` mirroring (protocol revision 2026-07-28; the
         // 5-step client algorithm, steps 3–5). Modern-era only — the legacy
         // `callTool` path is byte-untouched. Transports that share a single
@@ -2737,7 +2694,7 @@ export class Client extends Protocol<ClientContext> {
             // rather than aborting the call before it reaches the wire.
             let scan: XMcpHeaderScanResult | undefined;
             try {
-                scan = await this._resolveXMcpHeaderScan(params.name, options?.toolDefinition, languageVariant);
+                scan = await this._resolveXMcpHeaderScan(params.name, options?.toolDefinition);
             } catch (error) {
                 this._reportStoreError(error);
             }
@@ -2760,7 +2717,7 @@ export class Client extends Protocol<ClientContext> {
         let compiled =
             options?.toolDefinition === undefined
                 ? await this._cache
-                      .outputValidator(params.name, tool => this._compileOutputValidator(tool), languageVariant)
+                      .outputValidator(params.name, tool => this._compileOutputValidator(tool))
                       .catch(error => void this._reportStoreError(error))
                 : this._compileOutputValidator(options.toolDefinition);
         const assertCompiled = (): void => {
@@ -2797,12 +2754,7 @@ export class Client extends Protocol<ClientContext> {
             // the `listTools()` below would cache-serve the very entry whose
             // staleness triggered this recovery. The generation bump still
             // happens regardless, so the refetch's write overwrites.
-            const refreshOptions = {
-                signal: options?.signal,
-                timeout: options?.timeout,
-                cacheMode: 'refresh' as const,
-                ...(languageVariant !== undefined && { acceptLanguage: languageVariant })
-            };
+            const refreshOptions = { signal: options?.signal, timeout: options?.timeout, cacheMode: 'refresh' as const };
             await this._cache.evict('tools/list');
             // The recovery refetch may itself fail (e.g. `listMaxPages`, a
             // transient error that hits only the `tools/list` walk). Surface
@@ -2819,7 +2771,7 @@ export class Client extends Protocol<ClientContext> {
             // entered when `options.toolDefinition` is undefined, so the cache is the sole source.
             // Re-run the same fail-fast compile-error check before issuing the retry.
             compiled = await this._cache
-                .outputValidator(params.name, tool => this._compileOutputValidator(tool), languageVariant)
+                .outputValidator(params.name, tool => this._compileOutputValidator(tool))
                 .catch(error_ => void this._reportStoreError(error_));
             assertCompiled();
             result = await send(await buildSendOptions());
@@ -2913,12 +2865,7 @@ export class Client extends Protocol<ClientContext> {
             this._excludeInvalidXMcpHeaderTools(page);
             return page;
         }
-        const hit = await this._serveFromCache<ListToolsResult>(
-            'tools/list',
-            undefined,
-            this._requestAcceptLanguage(params, options),
-            options
-        );
+        const hit = await this._serveFromCache<ListToolsResult>('tools/list', undefined, options);
         if (hit !== undefined) return hit;
         // Auto-aggregate: SEP-2243 invalid-`x-mcp-header` exclusion runs on
         // the complete aggregate via the `finalize` hook before the cache

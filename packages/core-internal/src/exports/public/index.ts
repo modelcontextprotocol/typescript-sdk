@@ -50,8 +50,6 @@ export {
     ACCEPT_LANGUAGE_META,
     CONTENT_LANGUAGE_META,
     getAcceptLanguage,
-    getContentLanguage,
-    getErrorContentLanguage,
     getMessageContentLanguage,
     getRawAcceptLanguage,
     isValidAcceptLanguage,

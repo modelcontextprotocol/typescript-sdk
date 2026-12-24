@@ -24,17 +24,6 @@ interface WeightedLanguageRange {
 
 const LANGUAGE_RANGE = /^(?:\*|[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*)$/;
 const QUALITY_VALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
-// RFC 5646 well-formed `Language-Tag`: langtag, privateuse, or an irregular grandfathered tag.
-const LANGUAGE_TAG = new RegExp(
-    '^(?:' +
-        String.raw`(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4,8})(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?` +
-        String.raw`(?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*(?:-[\da-wyz](?:-[a-z\d]{2,8})+)*(?:-x(?:-[a-z\d]{1,8})+)?` +
-        String.raw`|x(?:-[a-z\d]{1,8})+` +
-        '|en-gb-oed|i-(?:ami|bnn|default|enochian|hak|klingon|lux|mingo|navajo|pwn|tao|tay|tsu)|sgn-(?:be-fr|be-nl|ch-de)' +
-        ')$',
-    'i'
-);
-
 function trimOws(value: string): string {
     let start = 0;
     while (start < value.length && (value.codePointAt(start) === 0x20 || value.codePointAt(start) === 0x09)) start++;
@@ -203,41 +192,10 @@ function getRawContentLanguage(carrier: MetaCarrier | undefined | null): string 
     return typeof value === 'string' ? value : undefined;
 }
 
-// RFC 9110 `Content-Language = #language-tag`; empty list elements are ignored, at least one tag is required.
-function isValidContentLanguage(value: string): boolean {
-    const tags = value
-        .split(',')
-        .map(member => trimOws(member))
-        .filter(member => member.length > 0);
-    return tags.length > 0 && tags.every(tag => LANGUAGE_TAG.test(tag));
-}
-
-/**
- * Return a result, error-data object, or notification's reported language.
- *
- * A value that is not a well-formed `Content-Language` field value is ignored
- * and reported as `undefined`, so the language is unspecified.
- */
-export function getContentLanguage(carrier: MetaCarrier | undefined | null): string | undefined {
-    const value = getRawContentLanguage(carrier);
-    return value !== undefined && isValidContentLanguage(value) ? value : undefined;
-}
-
 /** Set the reported language on a result, error-data object, or notification. */
 export function setContentLanguage<T extends MetaCarrier>(carrier: T, value: string): T {
     ensureMeta(carrier)[CONTENT_LANGUAGE_META] = value;
     return carrier;
-}
-
-/**
- * Return `contentLanguage` from `error.data._meta`.
- *
- * Primitive and array `error.data` values cannot structurally carry `_meta`
- * and are deliberately ignored rather than wrapped into a new error shape. A
- * malformed value is ignored as in {@linkcode getContentLanguage}.
- */
-export function getErrorContentLanguage(data: unknown): string | undefined {
-    return isRecord(data) ? getContentLanguage(data) : undefined;
 }
 
 /** Set `contentLanguage` on an object that is already valid JSON-RPC error data. */
