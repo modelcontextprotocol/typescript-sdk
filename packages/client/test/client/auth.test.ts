@@ -1187,6 +1187,20 @@ describe('OAuth Authorization', () => {
                 expect(err.received).toBe('https://honest.example.com');
             });
 
+            it('names the opt-out in the message for the Entra ID multi-tenant {tenantid} issuer', async () => {
+                mockFetch.mockResolvedValueOnce({
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ ...validOAuthMetadata, issuer: 'https://login.microsoftonline.com/{tenantid}/v2.0' })
+                });
+
+                const err = await discoverAuthorizationServerMetadata('https://login.microsoftonline.com/organizations/v2.0').catch(e => e);
+                expect(err).toBeInstanceOf(IssuerMismatchError);
+                expect(err.kind).toBe('metadata');
+                expect(err.message).toContain('skipIssuerMetadataValidation');
+                expect(err.message).toContain('skipIssuerValidation');
+            });
+
             it('rejects when metadata issuer matches a different tenant on the same host', async () => {
                 mockFetch.mockResolvedValueOnce({
                     ok: true,
@@ -1290,6 +1304,11 @@ describe('OAuth Authorization', () => {
             expect(() =>
                 validateAuthorizationResponseIssuer({ iss: undefined, expectedIssuer: undefined, issParameterSupported: true })
             ).not.toThrow();
+        });
+
+        it('IssuerMismatchError names no opt-out for an authorization response mismatch', () => {
+            const err = new IssuerMismatchError('authorization_response', expectedIssuer, 'https://other.example.com');
+            expect(err.message).not.toContain('skipIssuer');
         });
 
         it('IssuerMismatchError JSON-encodes received value (log-injection guard)', () => {

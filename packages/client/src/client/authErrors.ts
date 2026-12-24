@@ -86,8 +86,12 @@ export class IssuerMismatchError extends OAuthClientFlowError {
 
     constructor(kind: 'metadata' | 'authorization_response', expected: string | undefined, received: string | undefined) {
         const where = kind === 'metadata' ? 'authorization server metadata (RFC 8414 §3.3)' : 'authorization response (RFC 9207)';
+        const optOut =
+            kind === 'metadata'
+                ? '. If this authorization server is known to publish a mismatched issuer, set skipIssuerMetadataValidation, or skipIssuerValidation on discoverAuthorizationServerMetadata, to turn this check off at the cost of weaker security'
+                : '';
         // JSON-stringify embedded values so attacker-supplied control characters cannot forge log lines.
-        super(`Issuer mismatch in ${where}: expected ${JSON.stringify(expected)}, received ${JSON.stringify(received)}`);
+        super(`Issuer mismatch in ${where}: expected ${JSON.stringify(expected)}, received ${JSON.stringify(received)}${optOut}`);
         this.kind = kind;
         this.expected = expected;
         this.received = received;

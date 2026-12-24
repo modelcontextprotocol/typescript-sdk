@@ -148,7 +148,7 @@ try {
 The error's `kind` is `'authorization_response'` here; the same check runs during discovery against the authorization server's published `issuer` (RFC 8414 §3.3) and throws with `kind: 'metadata'`.
 
 ::: warning
-A mismatch means the callback came from an authorization server you did not start the flow with — a mix-up attack. The callback's `error` and `error_description` are attacker-controlled: never render them. The transport's `skipIssuerMetadataValidation` option disables the discovery-leg check; leave it off unless you control the server.
+A mismatch means the callback came from an authorization server you did not start the flow with — a mix-up attack. The callback's `error` and `error_description` are attacker-controlled: never render them. The transport's `skipIssuerMetadataValidation` option disables the discovery-leg check; leave it off unless you control the server or the server is known to publish a mismatched `issuer`. One known case is a multi-tenant Microsoft Entra ID authority such as `/organizations/v2.0` or `/common/v2.0`, where the metadata publishes the literal template `https://login.microsoftonline.com/{tenantid}/v2.0` as `issuer`.
 :::
 
 ## Pin the resource indicator
