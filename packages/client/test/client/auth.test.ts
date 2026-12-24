@@ -29,6 +29,7 @@ import {
     discoverOAuthMetadata,
     discoverOAuthProtectedResourceMetadata,
     discoverOAuthServerInfo,
+    DynamicClientRegistrationUnsupportedError,
     exchangeAuthorization,
     extractWWWAuthenticateParams,
     fetchToken,
@@ -48,6 +49,7 @@ import {
     validateClientMetadataUrl
 } from '../../src/client/auth';
 import type { OAuthClientInformationContext, OAuthDiscoveryState } from '../../src/client/auth';
+import { OAuthClientFlowError } from '../../src/client/authErrors';
 import { ClientCredentialsProvider, createPrivateKeyJwtAuth } from '../../src/client/authExtensions';
 
 // Mock pkce-challenge
@@ -2519,12 +2521,16 @@ describe('OAuth Authorization', () => {
                 response_types_supported: ['code']
             };
 
-            await expect(
-                registerClient('https://auth.example.com', {
-                    metadata,
-                    clientMetadata: validClientMetadata
-                })
-            ).rejects.toThrow(/does not support dynamic client registration/);
+            const registration = registerClient('https://auth.example.com', {
+                metadata,
+                clientMetadata: validClientMetadata
+            });
+
+            await expect(registration).rejects.toBeInstanceOf(DynamicClientRegistrationUnsupportedError);
+            await expect(registration).rejects.toBeInstanceOf(OAuthClientFlowError);
+            await expect(registration).rejects.toThrow(
+                /^Incompatible auth server: does not support dynamic client registration.*pre-registered.*CIMD/
+            );
         });
 
         it('throws on error response', async () => {

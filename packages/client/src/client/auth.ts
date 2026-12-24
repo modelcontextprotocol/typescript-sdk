@@ -33,13 +33,25 @@ import {
 } from '@modelcontextprotocol/core-internal';
 import pkceChallenge from 'pkce-challenge';
 
-import { AuthorizationServerMismatchError, InsecureTokenEndpointError, IssuerMismatchError, RegistrationRejectedError } from './authErrors';
+import {
+    AuthorizationServerMismatchError,
+    DynamicClientRegistrationUnsupportedError,
+    InsecureTokenEndpointError,
+    IssuerMismatchError,
+    RegistrationRejectedError
+} from './authErrors';
 import type { DpopSession } from './dpop';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced in JSDoc {@linkcode}
 import type { withDpopFromProvider, withOAuth } from './middleware';
 
 // Re-exported for back-compat — the canonical home is ./authErrors.js.
-export { AuthorizationServerMismatchError, InsecureTokenEndpointError, IssuerMismatchError, RegistrationRejectedError } from './authErrors';
+export {
+    AuthorizationServerMismatchError,
+    DynamicClientRegistrationUnsupportedError,
+    InsecureTokenEndpointError,
+    IssuerMismatchError,
+    RegistrationRejectedError
+} from './authErrors';
 
 /**
  * Function type for adding client authentication to token requests.
@@ -2601,7 +2613,7 @@ export async function registerClient(
 
     if (metadata) {
         if (!metadata.registration_endpoint) {
-            throw new Error('Incompatible auth server: does not support dynamic client registration');
+            throw new DynamicClientRegistrationUnsupportedError();
         }
 
         registrationUrl = new URL(metadata.registration_endpoint);
