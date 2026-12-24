@@ -3,6 +3,7 @@ import {
     ACCEPT_LANGUAGE_META,
     CONTENT_LANGUAGE_META,
     getAcceptLanguage,
+    getRawAcceptLanguage,
     InMemoryTransport,
     SdkErrorCode
 } from '@modelcontextprotocol/core-internal';
@@ -264,6 +265,40 @@ describe('request-scoped API on transport-neutral connections', () => {
         await expect(client.ping({ acceptLanguage: ' en' })).rejects.toBeInstanceOf(TypeError);
 
         expect(seen).toEqual(['de', 'en', 'fr', undefined]);
+        await client.close();
+    });
+
+    it('keys cached responses by the exact supplied preference string, keeping omission separate', async () => {
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const seen: Array<string | undefined> = [];
+        serverTransport.onmessage = message => {
+            if (!('method' in message) || !('id' in message)) return;
+            if (message.method === 'initialize') {
+                void serverTransport.send({
+                    jsonrpc: '2.0',
+                    id: message.id,
+                    result: {
+                        protocolVersion: '2025-11-25',
+                        capabilities: { tools: {} },
+                        serverInfo: { name: 'fake-server', version: '1.0.0' }
+                    }
+                });
+                return;
+            }
+            if (message.method === 'tools/list') {
+                seen.push(getRawAcceptLanguage(message.params));
+                void serverTransport.send({ jsonrpc: '2.0', id: message.id, result: { tools: [] } });
+            }
+        };
+        await serverTransport.start();
+
+        const client = new Client({ name: 'i18n-client', version: '1.0.0' }, { defaultCacheTtlMs: 60_000 });
+        await client.connect(clientTransport);
+        const list = (preference?: string) =>
+            client.listTools(preference === undefined ? undefined : { _meta: { [ACCEPT_LANGUAGE_META]: preference } });
+        for (const preference of ['fr;q=2', 'fr;q=3', undefined, 'fr;q=2', '', undefined]) await list(preference);
+
+        expect(seen).toEqual(['fr;q=2', 'fr;q=3', undefined, '']);
         await client.close();
     });
 });

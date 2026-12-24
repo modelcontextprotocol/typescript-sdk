@@ -39,10 +39,11 @@ export type CacheMode = 'use' | 'refresh' | 'bypass';
 /**
  * A logical cache address. `params` is the canonical result-affecting params
  * key (`''` for the four list ops, the `uri` for `resources/read`); omitted is
- * equivalent to `''`. `variant` is the exact request `acceptLanguage` value;
- * omitted is equivalent to the no-preference variant `''`. It is deliberately
- * raw rather than negotiated: two preferences that select the same language
- * remain distinct cache variants (SEP-2792). `partition` namespaces the entry by connected-server
+ * equivalent to `''`. `variant` is the exact request `acceptLanguage` string,
+ * even when malformed; omitted is the no-preference variant, distinct from every
+ * supplied string including `''`. It is deliberately raw rather than
+ * negotiated: two preferences that select the same language remain distinct
+ * cache variants (SEP-2792). `partition` namespaces the entry by connected-server
  * identity AND per-principal scope: the `Client` writes a JSON-encoded
  * `[serverIdentity, principal]` pair (so a server-controlled `serverInfo`
  * string cannot bleed into the principal slot regardless of what characters
@@ -196,7 +197,7 @@ export class InMemoryResponseCacheStore implements ResponseCacheStore {
 
     set(key: CacheKey, entry: { value: string; expiresAt?: number; scope?: CacheScope }): number {
         const k = keyOf(key);
-        const exempt = CAP_EXEMPT_METHODS.has(key.method) && (key.variant ?? '') === '';
+        const exempt = CAP_EXEMPT_METHODS.has(key.method) && key.variant === undefined;
         const isNew = !this._entries.has(k);
         // Evict the oldest CAPPED entry first when adding a NEW capped key
         // would exceed the cap (re-set of an existing key never evicts; an
@@ -263,7 +264,7 @@ export class InMemoryResponseCacheStore implements ResponseCacheStore {
  * carry.
  */
 function keyOf(key: CacheKey): string {
-    return `${key.method}\0${JSON.stringify([key.partition ?? '', key.params ?? '', key.variant ?? ''])}`;
+    return `${key.method}\0${JSON.stringify([key.partition ?? '', key.params ?? '', key.variant ?? null])}`;
 }
 
 function variantPrefix(key: Omit<CacheKey, 'variant'>): string {
@@ -281,8 +282,8 @@ function genKey(method: string, params?: string): string {
     return params === undefined || params === '' ? method : `${method}\0${params}`;
 }
 
-function fetchedKey(method: string, params: string | undefined, variant: string): string {
-    return `${genKey(method, params)}\0${variant}`;
+function fetchedKey(method: string, params: string | undefined, variant: string | undefined): string {
+    return `${genKey(method, params)}\0${JSON.stringify(variant ?? null)}`;
 }
 
 /**
@@ -325,7 +326,7 @@ export class ClientResponseCache {
      */
     private readonly _evictionGeneration = new Map<string, number>();
     /** Exact language variants observed for each logical `{method, params}` key. */
-    private readonly _variants = new Map<string, Set<string>>();
+    private readonly _variants = new Map<string, Set<string | undefined>>();
     /**
      * `name → Tool` index derived from the cached `tools/list` entry, memoized
      * against the entry's `stamp` so it re-derives only when the backing entry
@@ -452,9 +453,9 @@ export class ClientResponseCache {
      * `cachePartition` is `''` the two partitions are identical and only one
      * probe is issued.
      */
-    private _rememberVariant(method: string, params: string | undefined, variant = ''): string {
+    private _rememberVariant(method: string, params: string | undefined, variant: string | undefined): string | undefined {
         const key = genKey(method, params);
-        const variants = this._variants.get(key) ?? new Set<string>();
+        const variants = this._variants.get(key) ?? new Set<string | undefined>();
         variants.add(variant);
         this._variants.set(key, variants);
         return variant;
@@ -502,7 +503,7 @@ export class ClientResponseCache {
      * `delete` is independently wrapped so a custom store's failure on one is
      * reported and does not skip the other, and the call always resolves.
      */
-    private async _deleteBoth(method: string, params: string, variant = ''): Promise<void> {
+    private async _deleteBoth(method: string, params: string, variant?: string): Promise<void> {
         const ownPartition = this._partitionFor('private');
         const sharedPartition = this._partitionFor('public');
         for (const partition of [ownPartition, sharedPartition])
@@ -523,7 +524,7 @@ export class ClientResponseCache {
 
     private async _deleteAllVariants(method: string, params: string): Promise<void> {
         const key = genKey(method, params);
-        const variants = this._variants.get(key) ?? new Set(['']);
+        const variants = this._variants.get(key) ?? new Set<string | undefined>([undefined]);
         for (const variant of variants) {
             await this._deleteBoth(method, params, variant);
         }
@@ -690,7 +691,7 @@ export class ClientResponseCache {
         if (entry?.expiresAt === undefined || !(entry.expiresAt > this.now())) return undefined;
         // Without a `cachePartition`, entries follow the access token; middleware may have personalised a public one.
         if ((entry.scope !== 'public' || this._localStores.has(method)) && this._cachePartition === '' && currentEpoch !== undefined) {
-            const fetched = this._fetchedIn.get(fetchedKey(method, params, variant ?? ''));
+            const fetched = this._fetchedIn.get(fetchedKey(method, params, variant));
             const current = await currentEpoch();
             // An entry from another client or connection is served only until the token first changes.
             const sameToken = fetched?.stamp === entry.stamp ? fetched?.epoch === current : current?.first;
@@ -704,7 +705,7 @@ export class ClientResponseCache {
             return { value: parsed };
         } catch (error) {
             this._reportError(error);
-            await this._deleteBoth(method, params ?? '', variant ?? '');
+            await this._deleteBoth(method, params ?? '', variant);
             return undefined;
         }
     }

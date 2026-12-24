@@ -65,7 +65,7 @@ import {
     DEFAULT_REQUEST_TIMEOUT_MSEC,
     DiscoverResultSchema,
     extensionStateOf,
-    getAcceptLanguage,
+    getRawAcceptLanguage,
     HEADER_MISMATCH_ERROR_CODE,
     instanceLogger,
     isClientOutgoingMethod,
@@ -2003,7 +2003,7 @@ export class Client extends Protocol<ClientContext> {
         if (options?.acceptLanguage !== undefined && !isValidAcceptLanguage(options.acceptLanguage)) {
             throw new TypeError('acceptLanguage must use RFC 9110 Accept-Language field-value syntax');
         }
-        return options?.acceptLanguage ?? getAcceptLanguage(params);
+        return options?.acceptLanguage ?? getRawAcceptLanguage(params);
     }
 
     /**
