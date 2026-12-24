@@ -11,19 +11,33 @@ Events is an MCP extension at the Beta stage, defined by SEP-3415; see [its spec
 `registerEvent` with a `check` function publishes an **event type**: the SDK reads new events from your upstream for every client that subscribes.
 
 ```ts source="../../examples/guides/servers/events.examples.ts#registerEvent_check"
-import { EventsExtension } from '@modelcontextprotocol/server/ext/events';
+import type { ServerContext } from '@modelcontextprotocol/server';
+import { EventsError, EventsExtension } from '@modelcontextprotocol/server/ext/events';
 import * as z from 'zod/v4';
 
 // Your upstream: here, a log of ticket changes, each with the time it happened, where a cursor is a position in the log.
 const changes: Array<{ changeId: string; at: string; queue: string; ticketId: string; status: string }> = [];
 
-const events = new EventsExtension();
+// The user your token verifier authenticated; this one puts the subject in AuthInfo.extra.
+function principalOf(ctx: ServerContext): string | null {
+    const sub = ctx.http?.authInfo?.extra?.sub;
+    return typeof sub === 'string' ? sub : null;
+}
+
+// Your access rule: here, a table of what each user may read.
+const grants = new Map([['alice', ['queue:billing', 'incidents']]]);
+function canRead(principal: string | null, resource: string): boolean {
+    return principal !== null && (grants.get(principal) ?? []).includes(resource);
+}
+
+const events = new EventsExtension({ getPrincipal: principalOf });
 
 events.registerEvent('ticket.updated', {
     description: 'A ticket in a queue changed status',
     inputSchema: z.object({ queue: z.string() }),
     payloadSchema: z.object({ ticketId: z.string(), status: z.string() }),
-    check: (ctx, { queue }, cursor) => {
+    check: async (ctx, { queue }, cursor) => {
+        if (!(await canRead(ctx.principal, 'queue:' + queue))) throw new EventsError('forbidden', 'No access');
         if (cursor === null) return { events: [], cursor: String(changes.length) };
         const from = Number(cursor);
         const to = Math.min(changes.length, from + (ctx.maxEvents ?? changes.length));
@@ -36,6 +50,10 @@ events.registerEvent('ticket.updated', {
     }
 });
 ```
+
+::: warning Check access yourself
+The caller chooses its arguments and cursor, so a type that filters on arguments alone lets any caller receive and replay another user's events. Check `ctx.principal` in `check`, or for an emit-only type in both `onSubscribe` and `match`. This example and the next refuse a caller with no authenticated user, as on stdio; leave the checks out only when every caller may read every event. To authenticate callers, [verify their token and pass `authInfo` to the handler](../serving/authorization.md).
+:::
 
 Clients subscribe by poll (`events/poll`) or push (`events/stream`), or by webhook (`events/subscribe`) once you turn it on, and the SDK runs each mode from this one definition. `check` returns the events since `cursor` and the cursor to resume from; for a subscription that starts now the SDK passes `cursor: null` and sends only the cursor you return. Return at most `ctx.maxEvents` events, set `hasMore` when more are waiting, and set `truncated: true` when the upstream no longer has the history since `cursor`. Give every event an `eventId` that stays the same whenever `check` returns that event again, so clients can drop a replayed one; the SDK drops an event without one and reports it to `onerror`.
 
@@ -60,8 +78,11 @@ const incidents = events.registerEvent('incident.created', {
     description: 'A new incident was opened',
     inputSchema: z.object({ severity: z.enum(['P1', 'P2', 'P3']).optional() }),
     payloadSchema: z.object({ incidentId: z.string(), title: z.string(), severity: z.enum(['P1', 'P2', 'P3']) }),
-    match: (ctx, event, { severity }) => severity === undefined || event.data.severity === severity,
-    onSubscribe: ctx => {
+    // match cannot await: keep canRead synchronous, and last, so a promise skips the event instead of counting as true.
+    match: (ctx, event, { severity }) =>
+        (severity === undefined || event.data.severity === severity) && canRead(ctx.principal, 'incidents'),
+    onSubscribe: async ctx => {
+        if (!(await canRead(ctx.principal, 'incidents'))) throw new EventsError('forbidden', 'No access');
         open.add(ctx.subscriptionId);
     },
     onUnsubscribe: ctx => {
@@ -73,7 +94,7 @@ const incidents = events.registerEvent('incident.created', {
 await incidents.emit({ eventId: 'INC-7', data: { incidentId: 'INC-7', title: 'Checkout is down', severity: 'P1' } });
 ```
 
-`emit()` sends the event to every subscription that `match` accepts, and `transform` reshapes it per subscription. Route an event meant for one subscriber with `match`, on the subscription's arguments or `ctx.principal`. `match` and `transform` must be synchronous. An event emitted without an `eventId` gets one the SDK generates, which every replay of it keeps. The SDK drops an event whose `data` fails `payloadSchema`, or whose `transform` output does, and one that cannot be serialised to JSON (a `BigInt` in its `data` or `_meta`, say), and reports it to `onerror`, for both kinds.
+`emit()` sends the event to every subscription that `match` accepts, and `transform` reshapes it per subscription. Route an event meant for one subscriber with `match`, on `ctx.principal`. `match` and `transform` must be synchronous. An event emitted without an `eventId` gets one the SDK generates, which every replay of it keeps. The SDK drops an event whose `data` fails `payloadSchema`, or whose `transform` output does, and one that cannot be serialised to JSON (a `BigInt` in its `data` or `_meta`, say), and reports it to `onerror`, for both kinds.
 
 Poll clients read emit-only events from an in-memory buffer (`emitBuffer`, by default the last 10 minutes and at most 10 000 events), so events emitted before a restart are lost, and a poll from a cursor the buffer has since evicted gets `truncated: true` with the oldest events it still holds. Push and webhook subscriptions that pass a cursor replay that buffer first. `onSubscribe` and `onUnsubscribe` run as a subscription starts and ends, in every mode, and `ctx.subscriptionId` names it.
 
@@ -106,14 +127,7 @@ One `EventsExtension` serves at most `maxSubscriptions` subscriptions at once, 1
 Set `webhookTtlMs`, `webhookSender` and `getPrincipal` together to offer webhook delivery. On hosts that freeze or end the process once it has answered a request, such as AWS Lambda and Cloudflare Workers, also follow [Run on serverless hosts](#run-on-serverless-hosts).
 
 ```ts source="../../examples/guides/servers/events.examples.ts#webhook_setup"
-import type { ServerContext } from '@modelcontextprotocol/server';
 import { nodeWebhookSender } from '@modelcontextprotocol/server/ext/events/node';
-
-// The user your token verifier authenticated; this one puts the subject in AuthInfo.extra.
-function principalOf(ctx: ServerContext): string | null {
-    const sub = ctx.http?.authInfo?.extra?.sub;
-    return typeof sub === 'string' ? sub : null;
-}
 
 const webhookEvents = new EventsExtension({
     webhookTtlMs: 30 * 60_000,
@@ -276,8 +290,6 @@ Some work on Workers is not taken up that way:
 `terminate` ends subscriptions with an `EventsError`, for example when the subscriber lost access.
 
 ```ts source="../../examples/guides/servers/events.examples.ts#terminate"
-import { EventsError } from '@modelcontextprotocol/server/ext/events';
-
 // Ends one subscription, by the id its hooks received as ctx.subscriptionId.
 function revoke(subscriptionId: string): Promise<void> {
     return incidents.terminate(new EventsError('forbidden', 'Access revoked'), { subscriptionId });

@@ -12,19 +12,33 @@
  */
 
 //#region registerEvent_check
-import { EventsExtension } from '@modelcontextprotocol/server/ext/events';
+import type { ServerContext } from '@modelcontextprotocol/server';
+import { EventsError, EventsExtension } from '@modelcontextprotocol/server/ext/events';
 import * as z from 'zod/v4';
 
 // Your upstream: here, a log of ticket changes, each with the time it happened, where a cursor is a position in the log.
 const changes: Array<{ changeId: string; at: string; queue: string; ticketId: string; status: string }> = [];
 
-const events = new EventsExtension();
+// The user your token verifier authenticated; this one puts the subject in AuthInfo.extra.
+function principalOf(ctx: ServerContext): string | null {
+    const sub = ctx.http?.authInfo?.extra?.sub;
+    return typeof sub === 'string' ? sub : null;
+}
+
+// Your access rule: here, a table of what each user may read.
+const grants = new Map([['alice', ['queue:billing', 'incidents']]]);
+function canRead(principal: string | null, resource: string): boolean {
+    return principal !== null && (grants.get(principal) ?? []).includes(resource);
+}
+
+const events = new EventsExtension({ getPrincipal: principalOf });
 
 events.registerEvent('ticket.updated', {
     description: 'A ticket in a queue changed status',
     inputSchema: z.object({ queue: z.string() }),
     payloadSchema: z.object({ ticketId: z.string(), status: z.string() }),
-    check: (ctx, { queue }, cursor) => {
+    check: async (ctx, { queue }, cursor) => {
+        if (!(await canRead(ctx.principal, 'queue:' + queue))) throw new EventsError('forbidden', 'No access');
         if (cursor === null) return { events: [], cursor: String(changes.length) };
         const from = Number(cursor);
         const to = Math.min(changes.length, from + (ctx.maxEvents ?? changes.length));
@@ -47,8 +61,11 @@ const incidents = events.registerEvent('incident.created', {
     description: 'A new incident was opened',
     inputSchema: z.object({ severity: z.enum(['P1', 'P2', 'P3']).optional() }),
     payloadSchema: z.object({ incidentId: z.string(), title: z.string(), severity: z.enum(['P1', 'P2', 'P3']) }),
-    match: (ctx, event, { severity }) => severity === undefined || event.data.severity === severity,
-    onSubscribe: ctx => {
+    // match cannot await: keep canRead synchronous, and last, so a promise skips the event instead of counting as true.
+    match: (ctx, event, { severity }) =>
+        (severity === undefined || event.data.severity === severity) && canRead(ctx.principal, 'incidents'),
+    onSubscribe: async ctx => {
+        if (!(await canRead(ctx.principal, 'incidents'))) throw new EventsError('forbidden', 'No access');
         open.add(ctx.subscriptionId);
     },
     onUnsubscribe: ctx => {
@@ -78,18 +95,22 @@ const claim = (ok: boolean, what: string): void => {
     if (!ok) throw new Error(`servers/events.md: ${what}`);
 };
 
-// A 2026-07-28 client whose requests `target` serves in process.
+// A 2026-07-28 client whose requests `target` serves in process, authenticated as `user`.
 async function connect(
     target: McpHttpHandler,
-    options: EventsClientOptions = {}
+    options: EventsClientOptions = {},
+    user = 'alice'
 ): Promise<{ client: Client; subscriber: EventsClientExtension }> {
     const subscriber = new EventsClientExtension(options);
     const client = new Client(
         { name: 'events-docs-check', version: '1.0.0' },
         { versionNegotiation: { mode: 'auto' }, extensions: [subscriber] }
     );
+    const authInfo = { token: user, clientId: 'events-docs-check', scopes: [], extra: { sub: user } };
     await client.connect(
-        new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), { fetch: (url, init) => target.fetch(new Request(url, init)) })
+        new StreamableHTTPClientTransport(new URL('http://localhost/mcp'), {
+            fetch: (url, init) => target.fetch(new Request(url, init), { authInfo })
+        })
     );
     return { client, subscriber };
 }
@@ -150,13 +171,42 @@ claim(
 );
 claim(open.size === 0, 'onUnsubscribe must run when the subscription ends');
 
+// Another user who passes alice's arguments is refused.
+grants.set('bob', ['queue:shipping']);
+const bob = await connect(handler, {}, 'bob');
+for (const delivery of ['push', 'poll'] as const) {
+    for (const type of [
+        { name: 'ticket.updated', arguments: { queue: 'billing' } },
+        { name: 'incident.created', arguments: { severity: 'P1' } }
+    ]) {
+        const outcome = await bob.subscriber.subscribe({ ...type, cursor: '0', delivery }).catch((error: unknown) => error);
+        claim(
+            outcome instanceof ClientEventsError && outcome.kind === 'forbidden',
+            `${delivery}: ${type.name} must refuse a user without access`
+        );
+    }
+}
+
+// A live push stream gets nothing emitted while its user has no access.
+grants.set('bob', ['incidents']);
+const sameName = await bob.subscriber
+    .subscribe({ name: 'ticket.updated', arguments: { queue: 'incidents' } })
+    .catch((error: unknown) => error);
+claim(sameName instanceof ClientEventsError && sameName.kind === 'forbidden', 'the incident grant must not open a queue of that name');
+const watching = await bob.subscriber.subscribe({ name: 'incident.created', arguments: {}, delivery: 'push' });
+grants.delete('bob');
+await incidents.emit({ data: { incidentId: 'hidden', title: 'Hidden', severity: 'P3' } });
+await new Promise(resolve => setTimeout(resolve, 50));
+grants.set('bob', ['incidents']);
+await incidents.emit({ data: { incidentId: 'shown', title: 'Shown', severity: 'P3' } });
+claim(JSON.stringify(await take(watching, 1)).includes('shown'), 'push: match must keep an incident from a user who lost access');
+await bob.client.close();
+
 // Terminate one subscription; its client's loop ends with the error.
 const revoked = await helpdesk.subscriber.subscribe({ name: 'incident.created', arguments: {} });
 const [revokedId] = open;
 
 //#region terminate
-import { EventsError } from '@modelcontextprotocol/server/ext/events';
-
 // Ends one subscription, by the id its hooks received as ctx.subscriptionId.
 function revoke(subscriptionId: string): Promise<void> {
     return incidents.terminate(new EventsError('forbidden', 'Access revoked'), { subscriptionId });
@@ -174,14 +224,7 @@ claim(ended instanceof ClientEventsError && ended.kind === 'forbidden', "termina
 claim(open.size === 0, 'terminate must run onUnsubscribe');
 
 //#region webhook_setup
-import type { ServerContext } from '@modelcontextprotocol/server';
 import { nodeWebhookSender } from '@modelcontextprotocol/server/ext/events/node';
-
-// The user your token verifier authenticated; this one puts the subject in AuthInfo.extra.
-function principalOf(ctx: ServerContext): string | null {
-    const sub = ctx.http?.authInfo?.extra?.sub;
-    return typeof sub === 'string' ? sub : null;
-}
 
 const webhookEvents = new EventsExtension({
     webhookTtlMs: 30 * 60_000,
