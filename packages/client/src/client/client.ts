@@ -114,6 +114,19 @@ import {
 } from './versionNegotiation';
 
 /**
+ * Upper bound on how long `connect()` waits for the auto-opened
+ * `subscriptions/listen` acknowledgement.
+ *
+ * The stream is optional: it only feeds the `list_changed` notifications, and the
+ * modern connection is fully usable without it. A server that completes
+ * `initialize` but never answers `subscriptions/listen` must therefore not be
+ * able to hold `connect()` open for the whole connect timeout — which is what
+ * happened with a 20s `connectionTimeoutMs`, surfacing as a bogus
+ * "did not complete initialize" failure.
+ */
+const AUTO_OPEN_LISTEN_ACK_TIMEOUT_MSEC = 1_500;
+
+/**
  * The server identity a `DiscoverResult` carries in
  * `_meta['io.modelcontextprotocol/serverInfo']` (a spec SHOULD — absent means
  * the server offered no identity). Runtime-validated with the spec-type
@@ -1375,8 +1388,12 @@ export class Client extends Protocol<ClientContext> {
                 if (options?.signal?.aborted) onConnectAbort();
                 options?.signal?.addEventListener('abort', onConnectAbort);
                 try {
+                    // Bound the ack wait: a silent server must not hold connect()
+                    // open for the full connect timeout (see
+                    // AUTO_OPEN_LISTEN_ACK_TIMEOUT_MSEC). A slow ack is a soft
+                    // failure — connect resolves and the caller can listen() later.
                     this._autoOpenedSubscription = await this.listen(filter, {
-                        timeout: options?.timeout,
+                        timeout: Math.min(options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC, AUTO_OPEN_LISTEN_ACK_TIMEOUT_MSEC),
                         signal: ackAbort.signal
                     });
                 } catch (error) {

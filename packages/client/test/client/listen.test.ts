@@ -579,6 +579,33 @@ describe('Client.listen()', () => {
         await client.close();
     });
 
+    it('a silent server cannot hold connect() open for the full connect timeout (auto-open ack is bounded)', async () => {
+        // Regression: the auto-opened listen stream is optional, but the ack
+        // was awaited with the caller's connect timeout. A server that answers
+        // initialize/tools/list yet never answers subscriptions/listen (observed
+        // with a real remote MCP server) blocked connect() for the whole
+        // connectionTimeoutMs and surfaced as "did not complete initialize".
+        const { clientTx } = await scriptedModernNoAck();
+        const onChanged = () => {};
+        const client = new Client(
+            { name: 'c', version: '1' },
+            { versionNegotiation: { mode: 'auto' }, listChanged: { tools: { onChanged } } }
+        );
+        const errors: Error[] = [];
+        client.onerror = e => errors.push(e);
+
+        const startedAt = Date.now();
+        await client.connect(clientTx, { timeout: 10_000 });
+        const elapsed = Date.now() - startedAt;
+
+        // Bounded by the auto-open ack cap, not by the 10s connect timeout.
+        expect(elapsed).toBeLessThan(5_000);
+        expect(client.autoOpenedSubscription).toBeUndefined();
+        // The timeout is a soft failure: reported, but connect still resolved.
+        expect(errors.length).toBeGreaterThan(0);
+        await client.close();
+    });
+
     it('a misconfigured listChanged handler surfaces via onerror and SKIPS auto-open (no wire write)', async () => {
         // Regression: when handler registration threw (the soft-fail catch),
         // the auto-open filter was still built from the same `effective`,
