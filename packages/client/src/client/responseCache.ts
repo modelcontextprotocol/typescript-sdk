@@ -505,7 +505,8 @@ export class ClientResponseCache {
     private async _deleteBoth(method: string, params: string, variant = ''): Promise<void> {
         const ownPartition = this._partitionFor('private');
         const sharedPartition = this._partitionFor('public');
-        for (const partition of [ownPartition, sharedPartition]) void this._localStores.get(method)?.delete({ method, params, variant, partition });
+        for (const partition of [ownPartition, sharedPartition])
+            void this._localStores.get(method)?.delete({ method, params, variant, partition });
         try {
             await this._store.delete({ method, params, variant, partition: ownPartition });
         } catch (error) {
