@@ -198,11 +198,14 @@ test('generating code does not go over a long tuple for each reference to it', {
     expect(performance.now() - start).toBeLessThan(3000);
 });
 
-test('a recursive union is told apart by a tag of several values that comes after the children', () => {
+test.each([
+    ['several values', (i: number) => ({ enum: times(5, j => `t${i}_${j}`) })],
+    ['a pattern', (i: number) => ({ type: 'string', pattern: `^t${i}` })]
+])('a recursive union is told apart by a tag of %s that comes after the children', (_, tag) => {
     const children = { type: 'array', items: x };
     const oneOf = times(8, i => ({
         type: 'object',
-        properties: { type: { enum: times(5, j => `t${i}_${j}`) }, children },
+        properties: { type: tag(i), children },
         required: ['type'],
         additionalProperties: false
     }));
@@ -210,7 +213,7 @@ test('a recursive union is told apart by a tag of several values that comes afte
         ...(depth > 0 && { children: [tree(depth - 1, i + 1), tree(depth - 1, i + 2)] }),
         type: `t${i % 8}_0`
     });
-    const data = times(2000, i => tree(3, i));
+    const data = times(10_000, i => tree(3, i));
     expect(validate({ ...children, $defs: { x: { oneOf } } }, data).errorMessage).toBeUndefined();
 });
 
@@ -224,9 +227,11 @@ test('a pattern cannot backtrack without limit, whatever its bounds', () => {
 test.each([
     ['required', { required: [['a']] }],
     ['required', { required: ['a', {}] }],
+    ['required', { required: [1e-300] }],
+    ['dependentRequired', { dependentRequired: { a: [1e300] } }],
     ['dependentRequired', { dependentRequired: { a: [['b']] } }],
     ['dependencies', { $schema: 'http://json-schema.org/draft-07/schema#', dependencies: { a: [['b']] } }]
-])('a name in %s cannot be an array or an object', (keyword, schema) => {
+])('a name in %s cannot be an array, an object or a long number', (keyword, schema) => {
     expect(() => validate(schema, {})).toThrow(`${keyword} names must be strings`);
 });
 
@@ -241,4 +246,92 @@ test('long constants tell branches apart', () => {
     const texts = times(1000, i => `https://example.com/${'x'.repeat(90)}${i}`);
     const data = times(10_000, i => texts[i % 1000]);
     expect(validate({ items: { oneOf: texts.map(text => ({ const: text })) } }, data).errorMessage).toBeUndefined();
+});
+
+test.each([
+    { additionalProperties: { type: 'string' } },
+    { properties: { a: true }, additionalProperties: { type: 'string' } },
+    { properties: { 1023: true, 2500: true }, additionalProperties: { type: 'string' } },
+    { not: { additionalProperties: false } },
+    { not: { const: {} } },
+    { minProperties: 1 },
+    { patternProperties: { '': true } },
+    { unevaluatedProperties: { type: 'string' } }
+])('%j takes steps for the integers that the keys of an object skip', inner => {
+    const schema = { items: { allOf: times(100, () => inner) } };
+    const outcome = (count: number, item: object) =>
+        validate(
+            schema,
+            times(count, () => ({ ...item }))
+        ).errorMessage;
+    expect(outcome(1000, { a: '', b: '' })).toBeUndefined();
+    expect(outcome(1, { 1023: '', 2500: '' })).toBeUndefined();
+    expect(outcome(1000, { 1023: '', 2500: '' })).toBe(STEPS);
+});
+
+test.each([
+    [0, 1],
+    [200, 404],
+    [2023, 2024]
+])('megabytes of objects with the keys %d and %d can be validated', (...keys) => {
+    const data = JSON.parse(`[${times(200_000, () => `{"${keys[0]}":1,"${keys[1]}":2}`)}]`);
+    expect(validate({ items: { additionalProperties: { type: 'integer' } } }, data).valid).toBe(true);
+});
+
+test('a call with too many errors does not explain the same value again', () => {
+    const children = { type: 'array', items: x };
+    const oneOf = times(20, i => ({ type: 'object', properties: { type: { const: i }, children }, required: ['type'] }));
+    const data = times(50, () => 0).reduce<unknown>(inner => ({ children: [inner] }), null);
+    expect(validate({ ...x, $defs: { x: { oneOf } } }, data).errorMessage).toMatch(/^data must have required property 'type'/);
+    expect(meter.left).toBeGreaterThan(4_500_000);
+});
+
+test('the verdict of a long list of plain operands is remembered', () => {
+    const all = (name: string) => ({ allOf: times(500, () => ({ $ref: `#/$defs/${name}` })) });
+    const $defs = { b: all('a'), a: all('x'), x: { additionalProperties: { type: 'string' } } };
+    expect(validate({ ...all('b'), $defs }, { a: '' }).errorMessage).toBeUndefined();
+});
+
+test('data with many very long names earns no further steps', () => {
+    const schema = { properties: { list: { items: { allOf: times(40, i => ({ minimum: -i })) } } } };
+    const data = (count: number) => ({
+        ...Object.fromEntries(times(count, i => [`k${i}`.padEnd(16_384, '_'), 0])),
+        list: times(200_000, () => 0)
+    });
+    expect(validate(schema, data(8)).errorMessage).toBeUndefined();
+    expect(validate(schema, data(9)).errorMessage).toBe(STEPS);
+});
+
+test.each([4, 10, 30])('the message for a leaf %d levels down a tagged union has its error near the start', depth => {
+    const children = { type: 'array', items: x };
+    const oneOf = times(8, i => ({
+        type: 'object',
+        properties: { type: { const: i }, text: { type: 'string' }, children },
+        required: ['type']
+    }));
+    const data = times(depth, i => i % 8).reduce<object>((inner, type) => ({ type, children: [inner] }), { type: 5, text: 1 });
+    const message = validate({ ...x, $defs: { x: { oneOf } } }, data).errorMessage;
+    expect(message?.slice(0, 2000)).toContain(`data${'/children/0'.repeat(depth)}/text must be string`);
+});
+
+test.each([
+    ['integer keys', Object.fromEntries(times(40, i => [i, 0]))],
+    ['a list', { list: times(400, () => 0) }]
+])('a small value with %s under an ambiguous recursive union is cheap', (_, leaf) => {
+    const branch = (key: string) => ({ type: 'object', properties: { next: x, list: { items: { minimum: 0 } } }, required: [key] });
+    const data = times(16, () => 0).reduce<object>(next => ({ b: 0, next }), { ...leaf, b: 0 });
+    expect(validate({ ...x, $defs: { x: { anyOf: [branch('a'), branch('b')] } } }, data).errorMessage).toBeUndefined();
+    expect(meter.left).toBeGreaterThan(4_500_000);
+});
+
+test('equal scalars late in a long list each get their own errors', () => {
+    const anyOf = times(12, i => ({ type: 'string', pattern: `^p${i}$` }));
+    const message = validate({ items: { anyOf } }, [...times(30_000, i => `p${i % 12}`), 'q', 'q']).errorMessage;
+    expect(message).toContain('data/30001 must match pattern "^p11$"');
+});
+
+test('a union keeps the errors of an earlier branch when a later one has too many', () => {
+    const anyOf = ['string', 'number'].map(type => ({ type: 'array', items: { type } }));
+    const data = times(1100, i => (i === 5 ? null : 's'));
+    expect(validate({ anyOf }, data).errorMessage).toMatch(/^data\/5 must be string, data\/0 must be number/);
 });

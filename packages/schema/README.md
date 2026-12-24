@@ -2,7 +2,7 @@
 
 A JSON Schema validator with [Ajv](https://ajv.js.org) 8's API and error objects. It has no dependencies and works with or without `eval`, so it also runs in Cloudflare Workers. It supports JSON Schema 2020-12, 2019-09, draft-07 and draft-06.
 
-The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped, the SDK entry is about 34 kB, and an Ajv class with the formats about 43 kB. [DESIGN.md](DESIGN.md) explains how it works.
+The package is private for now. The client and server packages bundle its `SchemaValidator` as an opt-in at `validators/schema`, and do not use it by default. Minified and gzipped, the SDK entry is about 37 kB, and an Ajv class with the formats about 45 kB. [DESIGN.md](DESIGN.md) explains how it works.
 
 ## With the MCP SDK
 
@@ -73,7 +73,7 @@ The Ajv classes and `SchemaValidator` take one extra option, `eval`. Where the r
 | `'always'`                     | in `compile()`          | at once                 |
 | `false`                        | never                   |                         |
 
-To keep startup short, `'eager'` stops after the first 140 or so subschemas in an isolate, so compile the busiest schemas first.
+A schema that got its code by being busy can give it up again after a long idle spell. To keep startup short, `'eager'` stops after the first 140 or so subschemas in an isolate, so compile the busiest schemas first.
 
 ## Memory
 
@@ -158,28 +158,30 @@ As in Ajv, and unlike the specifications, keywords beside a `$ref` apply in draf
 
 Use `SchemaValidator` for schemas or data from a peer that you do not trust. It limits its work and memory. At a limit, `getValidator` throws an `Error`, or the validator returns an invalid result, even under `not` or `if`. A validator never throws and never returns a promise.
 
-If your own schemas or data reach a limit, the message names the `allowance` option. `new SchemaValidator({ allowance: 4 })` multiplies the limits below by four, apart from those on anchors, errors and the stack. That also lets a peer cause four times the work.
+If your own schemas or data reach a limit, the message names the `allowance` option. `new SchemaValidator({ allowance: 4 })` multiplies the limits below by four, apart from those on names, anchors, errors and the stack. That also lets a peer cause four times the work.
 
 Schemas:
 
 - Nothing in a schema becomes code, other than as a quoted string or a number.
 - A schema can have about 2 MB of JSON, 256 levels of nesting, and 8 MB of compiled form, including what it refers to. That is about 1,000 OpenAPI models of 15 properties, 8,000 small definitions, or a `oneOf` of 38,000 constants.
-- Small schemas that refer to large ones share a further limit, which is restored whenever the caller yields.
-- A `pattern` can have 32,768 characters and 1,000 named groups, and an anchor 1,024 characters.
-- A name in `required`, `dependentRequired` or `dependencies` cannot be an array or an object.
+- Schemas that refer to other schemas share a further limit, which is restored whenever the caller yields: their references can reach at most about 24 MB of JSON in all, not counting descriptions, and a part counts once for each schema that reaches it.
+- A key in a schema, or a required name, can have 16,382 characters.
+- A `pattern` can have 32,768 characters, 500 levels of groups and 1,000 named groups, and an anchor 1,024 characters.
+- A name in `required`, `dependentRequired` or `dependencies` cannot be an array, an object or a number that is not a safe integer.
 - A `$ref` to another schema goes to the first one that claimed the `$id`. An `$id` that has been forgotten can be claimed again, so compile trusted schemas first, or give untrusted ones their own instance.
 
 Data:
 
 - A call gets 5 million steps, and more for each value or 4 characters of its input: 256 each up to 32 million, or 16 each if that comes to more. Data that needs more is invalid even if it matches the schema, with a message that starts `data could not be validated`. Near the limit, that can depend on how much the validator has been used.
 - That is enough for 5 MB of data under a tagged union of 200 variants, a choice of 200 constants, an `enum` of 5,000 values or `uniqueItems`. A tag is a `const` or an `enum` of up to 32 values, though strings of over 100 characters may not count, nor may an `enum` of over 4 in a schema with tens of thousands of branches. A union without one costs steps for every branch, at every level if it is recursive, and so does a list of `if`s: with 100 `if`s for each 60-byte item, 1 MB passes and 5 MB does not.
+- An object with integer keys takes more steps, most of all if they run from below 1,024 to a few thousand with gaps: a list of small ones such as `{ "412": 1, "873": 2 }` can run out at about 1 to 3 MB. Data with more than 8 property names of over 16,383 characters gets only the first 5 million.
 - Data that is too deep for the stack is invalid too. With Node 24's default, a recursive object can nest about 3,000 levels, and a recursive `anyOf` about 500.
 - `pattern` and `patternProperties` run in the package's own matcher. Most patterns take linear time even if they can match in very many ways, such as `^(a+)+$`. Lookarounds, backreferences and counted groups can use up the steps.
 - Most common patterns accept 5 MB of input. One that repeats a group can fill the matcher's stack: Zod's `base64` pattern at about 8 MB, and `^(.|\s)*\S(.|\s)*$` at 2 MB. A list of Zod's `ipv6` strings can run out of steps at about 2.7 MB.
 - A `regex`, or a `uri-template` that is not a simple one, is invalid if it has more than 16,384 characters.
-- After about 1,000 errors in one call, further errors are left out. The verdict is not affected.
+- After about 1,000 errors in one call, or fewer with very deep data, further errors are left out, and a union may list only those of the one branch that the value's type or tag selects. The verdict is not affected.
 
-Time and memory still grow in proportion to what a peer sends, so limit the size and number of its messages. The costliest 4 MB lists of tools that were tried take about 2 seconds to compile or keep about 60 MB in Node 24, and all fit in workerd with 128 MB. Calling every tool in such a list adds up to about 25 MB. These figures do not hold with `eval: 'always'`, which generates code for every schema.
+Time and memory still grow in proportion to what a peer sends, so limit the size and number of its messages. The costliest 4 MB lists of tools that were tried take about 2 seconds to compile or keep about 60 MB in Node 24. Calling every tool in such a list adds up to about 25 MB, apart from generated code that V8 caches until it needs the room. The costliest call that was tried with 4 MB of data takes about 2 seconds, and even a small one can take about a tenth of a second, for example against the pattern `^(\w+\s?){1,10}$`. These figures do not hold with `eval: 'always'`, which generates code for every schema.
 
 ### With the classes
 

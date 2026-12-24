@@ -2,6 +2,8 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
+import { evaluation } from '../src/engine/emit';
+import { traffic } from '../src/engine/validator';
 import type { Options, SchemaObject } from '../src/index';
 import { Ajv2020 } from '../src/index';
 import { SchemaValidator } from '../src/provider';
@@ -149,4 +151,28 @@ test('one call cannot add tables for thousands of unions', () => {
     const before = process.memoryUsage().heapUsed;
     expect(validate(data).valid).toBe(true);
     expect(peak - before).toBeLessThan(25_000_000);
+});
+
+test('schemas that have grown just past their free units are not kept alive for less than they hold', () => {
+    const provider = new SchemaValidator({ eval: false });
+    const kept = keptBy(() => {
+        for (let n = 0; n < 200; n++) {
+            const keys = Array.from({ length: 20 }, (_, i) => `k${n}_${i}${'x'.repeat(10_000)}`);
+            const validate = provider.getValidator({ properties: Object.fromEntries(keys.map(key => [key, { type: 'string' }])) });
+            for (const key of keys) validate({ [key]: 1 });
+        }
+    });
+    expect(kept).toBeLessThan(25_000_000);
+});
+
+test('a run of schemas that are each busy once does not pile up before the caller yields', () => {
+    const data = Array.from({ length: traffic.work }, () => 0);
+    const ajv = new Ajv2020({ strict: false, validateSchema: false });
+    const { printed } = evaluation;
+    const kept = keptBy(() => {
+        for (let n = 0; n < 5000; n++)
+            ajv.compile({ items: { minimum: 0 }, not: { enum: Array.from({ length: 1000 }, (_, i) => n + i) } })(data);
+    });
+    expect(evaluation.printed - printed).toBeGreaterThan(5000);
+    expect(kept).toBeLessThan(15_000_000);
 });

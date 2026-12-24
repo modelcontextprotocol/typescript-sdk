@@ -3,8 +3,8 @@ import { cache, grow } from './growth';
 import type { Step } from './keywords';
 import { matches, propertiesOf } from './keywords';
 import { ANY, ARRAY, kindOf, OBJECT, OTHER } from './kinds';
-import { charge, chargeKeys, chargeLookup } from './meter';
-import type { Logic } from './rule';
+import { charge, chargeKeys } from './meter';
+import type { Logic, Test } from './rule';
 import { ALWAYS, CONST, ENUM, LARGE, LOGIC, Rule, Slot, UNEVALUATED, WIDE } from './rule';
 import { read } from './scan';
 import { membersOf } from './tags';
@@ -13,6 +13,7 @@ import { has } from './values';
 import { passes, stepsFor } from './walk';
 
 const SPLIT_UNITS = 100;
+const FEW_DEPENDENTS = 4;
 const ORDINARY = /^(?:type|properties|required|propertyNames|m(?:in|ax)(?:Items|Properties))$/;
 const TESTED = /^(?:contains|depend|patternProperties|additionalProperties)/;
 const COMBINING = /^(?:\$ref|not|if|...Of)$/;
@@ -73,7 +74,7 @@ function accepts(rule: Rule, v: unknown): boolean {
 }
 
 // The walker's verdict on the keywords in TESTED, without its errors.
-function testOf(rule: Rule): (v: Loose) => boolean {
+function testOf(rule: Rule): Test {
     const { rest } = rule;
     const {
         contains,
@@ -87,7 +88,7 @@ function testOf(rule: Rule): (v: Loose) => boolean {
     const dependents = [dependencies, dependentRequired, dependentSchemas].flatMap(entries => entries ?? []);
     const declared = propertiesOf(rule);
     grow(20 + dependents.length);
-    return v => {
+    const test: Test = (v: Loose) => {
         let count = 0;
         let valid = true;
         if (Array.isArray(v)) {
@@ -106,7 +107,9 @@ function testOf(rule: Rule): (v: Loose) => boolean {
             } else valid = accepts(needs, v);
         }
         if (!patternProperties) return valid;
+        let first;
         for (const key in v) {
+            first ??= key;
             count++;
             let additional = rest !== null;
             for (let i = 0; valid && i !== patternProperties.length; i++) {
@@ -115,12 +118,13 @@ function testOf(rule: Rule): (v: Loose) => boolean {
                 valid = accepts(patternProperties[i]![1], read(v, key));
             }
             if (!additional || !valid) continue;
-            chargeLookup(key, rule.size);
             valid = declared.has(key) || (rest !== false && accepts(rest!, read(v, key)));
         }
-        chargeKeys(count);
+        chargeKeys(count, first, v);
         return valid;
     };
+    if (!contains && !patternProperties && dependents.length <= FEW_DEPENDENTS) test.only = dependents;
+    return test;
 }
 
 // No property is unevaluated if all of them are declared by subschemas that always apply.

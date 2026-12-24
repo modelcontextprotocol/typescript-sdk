@@ -3,11 +3,12 @@ import type { Params, Result } from './errors';
 import { append } from './errors';
 import { cache, extraOf } from './growth';
 import { ANY, ARRAY, BRANCH, FIRST, kindOf, NUMBER, OBJECT, QUIET, STRING, TYPES } from './kinds';
-import { charge, chargeLookup, hold, release } from './meter';
+import { charge, hold, keysOf, release } from './meter';
+import { Names } from './names';
 import type { Extra, Logic, Pattern, Rule } from './rule';
 import { ALWAYS, CONST, ENUM } from './rule';
 import type { Loose } from './types';
-import { codePoints, equal, findTwins, has, includes, isMultiple, keysOf } from './values';
+import { codePoints, equal, findTwins, has, includes, isMultiple } from './values';
 import type { Visit } from './walk';
 
 // Applies one keyword, and returns true if checking should stop.
@@ -124,7 +125,7 @@ export function operandsOf(rule: Rule, kinds: number): Record<string, unknown> {
     if (kinds & OBJECT) {
         const needed = rule.slots().filter(slot => slot.weight > 0);
         operands.required ??= needed.toSorted((a, b) => a.weight - b.weight).map(slot => slot.key);
-        operands.properties = propertiesOf(rule);
+        operands.properties = propertiesOf(rule).list();
     }
     return operands;
 }
@@ -257,13 +258,13 @@ function propertyNames(visit: Visit, names: Rule): boolean {
     });
 }
 
-export function propertiesOf(rule: Rule): Map<string, Rule> {
+export function propertiesOf(rule: Rule): Names<string, Rule> {
     const entries = () =>
         rule.slots().flatMap(({ key, rank, rule: inner }) => (rank > 0 ? [[key, inner.placed(rule, 'properties/', key)] as const] : []));
-    return rule.extra?.properties ?? cache(extraOf(rule), 'properties', new Map(entries()), 12 + 14 * rule.size);
+    return rule.extra?.properties ?? cache(extraOf(rule), 'properties', new Names(entries()), 12 + 18 * rule.size);
 }
 
-function properties(visit: Visit, rules: Map<string, Rule>): boolean {
+function properties(visit: Visit, rules: [string, Rule][]): boolean {
     for (const [key, rule] of rules) if (visit.has(key) && visit.add(visit.member(rule, key))) return true;
     return false;
 }
@@ -287,7 +288,6 @@ function patternProperties(visit: Visit, entries: [Pattern, Rule][]): boolean {
 }
 
 export function declares(rule: Rule, key: string): boolean | undefined {
-    chargeLookup(key, rule.size);
     return propertiesOf(rule).has(key) || rule.extra!.patternProperties?.some(([pattern]) => matches(pattern, key));
 }
 

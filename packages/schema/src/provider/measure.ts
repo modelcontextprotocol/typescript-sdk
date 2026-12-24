@@ -1,4 +1,5 @@
 // The walks over a schema that come before compiling, and that can find it to have been compiled already.
+import { limitName } from '../engine/meter';
 import type { Shared } from '../engine/share';
 import { entryFor } from '../engine/share';
 import type { Loose } from '../engine/types';
@@ -14,8 +15,12 @@ let repeats = 0;
 interface Measure {
     // About the length of the schema's JSON text, and never more.
     size: number;
+    // How much of that is descriptions, which compiling never reads.
+    prose: number;
     // Made of lengths alone, which is enough to tell real schemas apart.
     hash: number;
+    // The schema whose definitions are left out.
+    target: unknown;
 }
 
 export function measure(container: Loose, into: Measure, depth: number, scale: number): Measure {
@@ -29,8 +34,11 @@ export function measure(container: Loose, into: Measure, depth: number, scale: n
         }
     } else {
         for (const key in container) {
+            if (container === into.target && (key === '$defs' || key === 'definitions')) continue;
             const v = container[key];
+            limitName(key);
             into.size += key.length + (typeof v === 'string' ? v.length + 6 : 5);
+            if (key === 'description' && typeof v === 'string') into.prose += v.length;
             if (typeof v === 'object' && v !== null && Object.prototype.hasOwnProperty.call(container, key))
                 measure(v, into, depth + 1, scale);
         }
@@ -38,6 +46,12 @@ export function measure(container: Loose, into: Measure, depth: number, scale: n
     if (into.size > MAX_SIZE * scale) throw new Error('schema is too large');
     into.hash = (31 * into.hash + into.size) & 0x1_ff_ff_ff;
     return into;
+}
+
+// A target's definitions count only when they become targets themselves.
+export function textIn(target: unknown, scale: number): number {
+    const { size, prose } = measure([target], { size: 0, prose: 0, hash: 0, target }, 0, scale);
+    return size - prose;
 }
 
 // No other token is an object.

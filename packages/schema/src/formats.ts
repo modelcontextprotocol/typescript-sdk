@@ -166,7 +166,8 @@ function regex(text: string): boolean {
     // Parsing a class takes quadratic time.
     charge(Math.min(Math.floor(text.length ** 2 / 64), 1e9 * meter.scale));
     try {
-        return Boolean(new RegExp(text));
+        // Numerals can be chosen to collide in the native parser's cache.
+        return /^\d+$/.test(text) || Boolean(new RegExp(text));
     } catch {
         charge(400);
         return false;

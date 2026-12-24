@@ -8,6 +8,8 @@ export const allowanceFor = (size: number): number => 64 + 4 * size;
 
 // Small schemas that refer to large ones draw on this. It is restored whenever the caller yields.
 export const SPARE_UNITS = 24_000_000;
+// The least that they draw for each character that they reach.
+export const BORROWED_UNITS = 1;
 
 export const tooComplex = (): Error => new Error('schema is too complex');
 
@@ -76,10 +78,12 @@ export class Compiled {
     }
 
     claim(): void {
-        for (const item of growth.entries) (this.entries ??= []).push(item);
+        const { entries } = growth;
         this.units += growth.units;
         dropGrowth();
+        // What fits in the free units is never undone, so it need not be listed.
         if (this.units <= this.free && !this.rebuild) return;
+        for (const item of entries) (this.entries ??= []).push(item);
         // The entries keep the compiled schema alive, so that counts too.
         grownUnits -= this.cost;
         grownUnits += this.cost = this.units + this.weight;
@@ -87,7 +91,8 @@ export class Compiled {
             if (grownUnits <= MAX_GROWTH * this.scale) break;
             grown.delete(oldest);
             grownUnits -= oldest.cost;
-            oldest.units = oldest.cost = 0;
+            oldest.cost = 0;
+            oldest.units = oldest.rebuild ? 0 : oldest.free;
             if (oldest.rebuild) oldest.validate = null;
             undo(oldest.entries ?? []);
             oldest.entries = null;

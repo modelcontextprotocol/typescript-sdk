@@ -3,8 +3,8 @@ import { cache } from './growth';
 import { charge, meter } from './meter';
 import type { Rule, Slot } from './rule';
 import type { ErrorObject, Loose } from './types';
-import { escapeKey } from './values';
-import { effort } from './walk';
+import { escapeKey, intern } from './values';
+import { effort, PATIENCE } from './walk';
 
 export type Params = Record<string, Loose>;
 
@@ -98,7 +98,7 @@ function addSite<K extends string>(
     params: Params,
     segment = ''
 ): Site {
-    const site = newSite(keyword, `${pathOf(rule)}/${keyword}`, describe(keyword, params), segment, holder[key]);
+    const site = newSite(keyword, intern(`${pathOf(rule)}/${keyword}`), intern(describe(keyword, params)), segment, holder[key]);
     const units = 12 + ((segment.length + site.message.length) >> 2);
     charge(units);
     return cache(holder, key, site, units);
@@ -115,7 +115,7 @@ export function addSlotSite(rule: Rule, slot: Slot): Site {
     const placed = slot.rule.placed(rule, 'properties/', slot.key);
     // Errors hand out the list of types, so it must not be one that other schemas share.
     if (Array.isArray(placed.type)) cache(slot, 'rule', placed, PLACED_UNITS);
-    return addSite(slot, 'site', placed, 'type', placed, `/${escapeKey(slot.key)}`);
+    return addSite(slot, 'site', placed, 'type', placed, intern(segmentOf(slot.key)));
 }
 
 export function missingFault(rule: Rule, slot: Slot): Fault {
@@ -148,32 +148,56 @@ export function surplus({ length }: Fault): boolean {
     charge(6 + (length >> 2));
     if (++effort.errors - length < meter.maxErrors) return false;
     effort.errors -= length;
+    if ((effort.full = meter.running)) effort.steps = Math.max(effort.steps, PATIENCE);
     return true;
 }
 
-const LONG = 16;
-// Each error is visited at every level above it, so many errors in deep data are cut short too.
+// A metered call shows no more of a path than this, so it keeps little more.
+export const MAX_SHOWN = 1000;
+// Joined strings are linked, and each link takes memory. In a metered call, a path is made into one piece this often.
+const PIECE = 64;
+
+const segmentOf = (key: string) => `/${escapeKey(key.length > MAX_SHOWN && meter.running ? key.slice(0, MAX_SHOWN) : key)}`;
+
+function prefixed(segment: string, path: string): string {
+    const { length } = path;
+    if (length === 0) return segment;
+    return (length % PIECE) + segment.length < PIECE || !meter.running ? segment + path : inOnePiece(segment, path);
+}
+
+function inOnePiece(segment: string, path: string): string {
+    charge((segment.length + path.length) >> 4);
+    return [segment, path].join('').slice(0, MAX_SHOWN + 1);
+}
+
+// Each error is visited at every level above it, so lists in deep data are cut to a few errors, and in the end to one.
 const MOVES_PER_ERROR = 30;
+const MAX_MOVES_PER_ERROR = 40;
+const FEW = 16;
 
 // Moves errors from a member of a value up to the value.
 export function under(segment: string, errors: Fault, rank = 0): Fault {
     if (errors === FAILED) return errors;
-    if (errors.earlier === null) errors.path = errors.path.length === 0 ? segment : segment + errors.path;
+    if (errors.earlier === null) errors.path = prefixed(segment, errors.path);
     else errors = allUnder(segment, errors);
     errors.rank = rank;
     return errors;
 }
 
 function allUnder(segment: string, errors: Fault): Fault {
-    let { length } = errors;
-    if (length > LONG && (effort.moves += length) > MOVES_PER_ERROR * meter.maxErrors) {
-        for (; length > LONG; length--) errors = errors.earlier!;
-        errors.length = LONG;
-    }
+    if ((effort.moves += errors.length) > MOVES_PER_ERROR * meter.maxErrors) errors = cut(errors);
     for (let fault: Result = errors; fault !== null; fault = fault.earlier) {
-        fault.path = fault.path.length === 0 ? segment : segment + fault.path;
+        fault.path = prefixed(segment, fault.path);
         errors.oldest = fault;
     }
+    return errors;
+}
+
+function cut(errors: Fault): Fault {
+    const most = effort.moves > MAX_MOVES_PER_ERROR * meter.maxErrors ? 1 : FEW;
+    let { length } = errors;
+    for (; length > most; length--) errors = errors.earlier!;
+    errors.length = length;
     return errors;
 }
 
@@ -181,7 +205,7 @@ const indexSegments: string[] = [];
 for (let i = 0; i < 32; i++) indexSegments.push(`/${i}`);
 
 export const underIndex = (i: number, errors: Fault): Fault => under(i < 32 ? indexSegments[i]! : `/${i}`, errors);
-export const underKey = (key: string, errors: Fault): Fault => (errors === FAILED ? errors : under(`/${escapeKey(key)}`, errors));
+export const underKey = (key: string, errors: Fault): Fault => (errors === FAILED ? errors : under(segmentOf(key), errors));
 
 export function listOf(faults: Fault): Fault[] {
     // eslint-disable-next-line unicorn/no-new-array -- Array.from() takes many times as long.

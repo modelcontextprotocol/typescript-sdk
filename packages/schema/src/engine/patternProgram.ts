@@ -60,7 +60,8 @@ class CharSet {
 
     private ask(code: number): boolean {
         if (this.literal >= 0) return code === this.literal;
-        charge(2);
+        // A large class can have an alternative for each of the 1,024 leading surrogates, and they are tried in turn.
+        charge(code < 0xd8_00 ? 2 : 2 + Math.min(this.source.length >> 8, 6));
         return (this.native ??= new RegExp(this.source, this.flags)).test(String.fromCodePoint(code));
     }
 }
@@ -189,6 +190,9 @@ export class Program {
     }
 
     private group(token: string, flags: string): Part {
+        // A group may leave no step behind, so reading it and its flags is paid for here.
+        charge(8 * token.length);
+        if (token === '(?:') return this.alternatives(flags);
         if (token.endsWith(':')) {
             const [on, off = ''] = token.slice(2, -1).split('-');
             return this.alternatives([...new Set(flags + on)].filter(flag => !off.includes(flag)).join(''));
@@ -213,6 +217,7 @@ export class Program {
     }
 
     private backreference(token: string, flags: string): Part {
+        charge(2 * token.length);
         const native = flags.includes('i') ? /^(.)-\1$/isu : null;
         return {
             empty: true,

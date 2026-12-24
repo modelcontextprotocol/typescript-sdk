@@ -1,6 +1,6 @@
 // Operations on JSON values.
 import { ANY, ARRAY, kindOf } from './kinds';
-import { charge, chargeKeys, keep, MAX_HASHED, maybeNumeral } from './meter';
+import { charge, chargeKeys, keep, keysOf, MAX_HASHED, maybeNumeral } from './meter';
 import type { Loose } from './types';
 
 // Inherited properties count, as they do in Ajv, except for those that every object has.
@@ -11,15 +11,22 @@ export function has(object: Loose, key: string): boolean {
     );
 }
 
-export function countValues(v: Loose): number {
+export function countValues(v: Loose, withDefinitions = true): number {
     charge(typeof v === 'string' ? 1 + (v.length >> 3) : 1);
     let count = 1;
     if (Array.isArray(v)) for (let i = 0; i !== v.length; i++) count += countValues(v[i]);
     else if (typeof v === 'object') {
+        let first;
+        let keys = 0;
         for (const key in v) {
+            first ??= key;
+            keys++;
             charge(key.length >> 3);
-            count += key === 'description' && typeof v[key] === 'string' ? 1 : countValues(v[key]);
+            const skipped =
+                key === '$defs' || key === 'definitions' ? !withDefinitions : key === 'description' && typeof v[key] === 'string';
+            count += skipped ? 1 : countValues(v[key]);
         }
+        chargeKeys(keys, first, v);
     }
     return count;
 }
@@ -27,6 +34,9 @@ export function countValues(v: Loose): number {
 export const isContainer = (v: unknown): v is Record<string, Loose> => typeof v === 'object' && v !== null;
 
 const isPlain = (v: object) => Array.isArray(v) || (Object.getPrototypeOf(Object.getPrototypeOf(v) ?? v) ?? null) === null;
+
+// V8 sets aside a slot for every integer below a key such as "1023", unless the object has had a key as large as this.
+const FAR = 2 ** 30;
 
 export function copy(v: Loose): Loose {
     if (!isContainer(v)) return v;
@@ -40,7 +50,13 @@ export function copy(v: Loose): Loose {
     if (!isPlain(v)) return v;
     const keys = Object.keys(v);
     keep(4 * keys.length);
-    return Object.fromEntries(keys.map(key => [key, copy(v[key])]));
+    const entries = keys.map(key => [key, copy(v[key])]);
+    if (Number.isNaN(Number(keys[0]))) return Object.fromEntries(entries);
+    keep(8);
+    charge(8 * keys.length);
+    const made = Object.fromEntries([[FAR, 0], ...entries]);
+    if (!Object.hasOwn(v, FAR)) delete made[FAR];
+    return made;
 }
 
 // Dates, regular expressions and the like are compared by what they stand for.
@@ -55,11 +71,18 @@ export function sameText(value: unknown, text: string): boolean {
     return value === text;
 }
 
+const isSmall = (n: number) => n === Math.trunc(n) && Math.abs(n) < 2 ** 31;
+const double = new Float64Array(1);
+const bits = new Uint16Array(double.buffer);
+
 // Stands for a scalar in a Map or Set, and cannot be chosen to collide there. Undefined if the value has no such key.
 export function keyOf(v: unknown): unknown {
     if (typeof v === 'number') {
         charge(4);
-        return `#${v}`;
+        if (isSmall(v) || Number.isNaN(v)) return `#${v}`;
+        // Some numbers are very slow to print, so their bits stand for them.
+        double[0] = v;
+        return String.fromCodePoint(36, bits[0]!, bits[1]!, bits[2]!, bits[3]!);
     }
     if (typeof v !== 'string') return isContainer(v) ? undefined : v;
     if (v.length > MAX_HASHED - 1) return undefined;
@@ -78,12 +101,6 @@ export function equal(a: unknown, b: unknown): boolean {
     charge(2 * keys.length);
     for (const key of keys) if (!equal(a[key], b[key]) || !hasOwnProperty.call(b, key)) return false;
     return keys.length === keysOf(b).length;
-}
-
-export function keysOf(object: object): string[] {
-    const keys = Object.keys(object);
-    chargeKeys(keys.length);
-    return keys;
 }
 
 export function includes(values: unknown[], v: unknown): boolean {
@@ -145,9 +162,9 @@ const mix = (hash: number, n: number) => Math.imul((hash << 5) ^ (hash >>> 27) ^
 
 function hashOf(v: unknown, depth: number): number {
     let hash = 1;
-    if (typeof v === 'number' && v === Math.trunc(v) && Math.abs(v) < 2 ** 31) return mix(2, v);
+    if (typeof v === 'number' && isSmall(v)) return mix(2, v);
     if (!isContainer(v)) {
-        const text = String(v);
+        const text = String(typeof v === 'number' ? keyOf(v) : v);
         charge(2 + (text.length >> 3));
         for (let i = 0; i !== text.length; i++) hash = mix(hash, text.codePointAt(i)!);
     } else if (Array.isArray(v)) {
@@ -199,6 +216,9 @@ function isLongMultiple(v: number, of: number): boolean {
     const scale = 10n ** BigInt(Math.abs(aExponent - bExponent));
     return (aExponent > bExponent ? (a * scale) % b : a % (b * scale)) === 0n;
 }
+
+// The engine's one flat copy of a text, which it keeps for property names. Without a prototype, the object leaves no shape behind.
+export const intern = (text: string): string => (text.length > MAX_HASHED ? text : Object.keys({ __proto__: null, [text]: 0 })[0]!);
 
 export function escapeKey(key: string): string {
     const special = key.includes('~') || key.includes('/');

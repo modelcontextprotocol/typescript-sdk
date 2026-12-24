@@ -52,3 +52,10 @@ test.each([false, 'always'] as const)('an infinite exclusive limit excludes infi
     const [above, below] = [ajv.compile({ exclusiveMinimum: Infinity }), ajv.compile({ exclusiveMaximum: -Infinity })];
     expect([above(Infinity), below(-Infinity), ajv.validate({ exclusiveMinimum: -Infinity }, 0)]).toEqual([false, false, true]);
 });
+
+test('many items that miss an enum do not make a later union summarise its errors', () => {
+    const properties = { a: { items: { type: 'string', enum: ['x'] } }, b: { items: { oneOf: times(10, i => ({ const: i })) } } };
+    const validate = new Ajv2020({ allErrors: true, strict: false }).compile({ properties });
+    validate({ a: times(20_001, () => 1), b: ['q', 'q'] });
+    expect(validate.errors).toHaveLength(2 * 20_001 + 2 * 11);
+});

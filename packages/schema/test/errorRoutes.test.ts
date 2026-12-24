@@ -7,6 +7,11 @@ const CASES: [schema: SchemaObject, value: unknown, keywords: string][] = [
     [{ ...TEXT, enum: ['a'] }, 1, 'type enum'],
     [{ ...TEXT, enum: ['a', 1] }, 1, 'type'],
     [{ ...TEXT, enum: ['a'], minimum: 2 }, 1, 'type enum minimum'],
+    [{ ...TEXT, const: 'a' }, 1, 'type const'],
+    [{ ...TEXT, minLength: 2 }, 'a', 'minLength'],
+    [{ ...TEXT, minLength: 2 }, '😀', 'minLength'],
+    [{ ...TEXT, minLength: 2, pattern: '^a' }, 'b', 'minLength pattern'],
+    [{ ...TEXT, minLength: 3, maxLength: 1 }, 'ab', 'maxLength minLength'],
     [{ ...TEXT, pattern: '^a' }, 'b', 'pattern'],
     [{ ...TEXT, format: 'never' }, 'b', 'format'],
     [{ ...TEXT, pattern: '^a', format: 'never' }, 'a', 'format'],
@@ -20,6 +25,11 @@ const CASES: [schema: SchemaObject, value: unknown, keywords: string][] = [
     [{ type: 'number', minimum: 2, multipleOf: 2 }, 1, 'minimum multipleOf'],
     [{ anyOf: [TEXT, { type: 'null' }] }, 1, 'type type anyOf'],
     [{ oneOf: [TEXT, { minimum: 2 }] }, 1, 'type minimum oneOf'],
+    [
+        { anyOf: [{ minimum: 2 }, { $ref: '#/properties/a/anyOf/0' }, { $ref: '#/properties/a/anyOf/0' }] },
+        1,
+        'minimum minimum minimum anyOf'
+    ],
     [{ oneOf: [TEXT, { type: 'number' }, { minimum: 0 }] }, 1, 'type oneOf'],
     [{ anyOf: [TEXT, { type: 'null' }], minimum: 2 }, 1, 'type type anyOf minimum'],
     [{ anyOf: [TEXT, { type: 'number' }], minimum: 2 }, 1, 'minimum'],

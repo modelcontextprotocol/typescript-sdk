@@ -61,6 +61,12 @@ const CASES: [name: string, schema: AnySchema, data: unknown, valid: boolean][] 
     ],
     ['code in a pattern', { pattern: '/;globalThis.injected=1;/' }, 'a', false],
     ['inherited names are not present', { anyOf: ['toString', '__proto__', 'constructor'].map(name => ({ required: [name] })) }, {}, false],
+    [
+        'inherited names are not present in an operand',
+        JSON.parse('{"not":{"properties":{"__proto__":{}},"required":["__proto__"]}}'),
+        {},
+        true
+    ],
     ['inherited names are not validated', { properties: { toString: false, constructor: false } }, {}, true],
     ['inherited names are not declared', { properties: { a: true }, additionalProperties: false }, { constructor: 1 }, false],
     ['__proto__ is an ordinary name', JSON.parse('{"properties":{"__proto__":{"type":"string"}}}'), JSON.parse('{"__proto__":1}'), false],

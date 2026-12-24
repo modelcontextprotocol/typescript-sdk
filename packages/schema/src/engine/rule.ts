@@ -4,6 +4,7 @@ import type { isLocal, markName } from '../ajv/paths';
 import type { Site } from './errors';
 import type { Run, Step } from './keywords';
 import { ANY } from './kinds';
+import type { Names } from './names';
 import type { Choice } from './tags';
 import type { Loose, SchemaObject } from './types';
 import { copy } from './values';
@@ -75,7 +76,13 @@ export interface Logic {
     // For oneOf, or else anyOf. Undefined until the rule has been visited often enough, and null if no literals tell its branches apart.
     choice: Choice | null | undefined;
     // From split(): the verdict of some rare keywords on an array or an object. It pays the meter itself.
-    test: ((v: unknown) => boolean) | null;
+    test: Test | null;
+}
+
+export interface Test {
+    (v: unknown): boolean;
+    // Set if all that it tests is a few dependencies.
+    only?: [string, string[] | Rule][];
 }
 
 // Stands for no limit on a size. Unlike Infinity, it is stored unboxed.
@@ -151,7 +158,7 @@ export interface Extra extends Partial<Record<Bound, number>> {
     // Made on first use.
     steps?: Step[];
     placedSteps?: Step[];
-    properties?: Map<string, Rule>;
+    properties?: Names<string, Rule>;
     reach?: Set<string>;
     quick?: (v: unknown) => boolean;
     split?: Logic | null;

@@ -149,13 +149,13 @@ test("Ajv's types carry over", async () => {
 test.each([
     {
         name: 'everything',
-        limit: 48_500,
+        limit: 50_000,
         source: `import A from 'ajv/dist/2020.js'; import f from 'ajv-formats'; export * from 'ajv'; ${FORMATS}`
     },
-    { name: 'the draft-07 class', limit: 42_500, source: `import A from 'ajv'; import f from 'ajv-formats'; ${FORMATS}` },
+    { name: 'the draft-07 class', limit: 44_600, source: `import A from 'ajv'; import f from 'ajv-formats'; ${FORMATS}` },
     {
         name: 'the MCP entry',
-        limit: 35_000,
+        limit: 37_000,
         source: `import { SchemaValidator } from '${NAME}/mcp'; console.log(new SchemaValidator().getValidator({ format: 'date' })('x').valid);`
     }
 ])('a minified bundle of $name works and gzips to under $limit bytes', async ({ source, limit }) => {

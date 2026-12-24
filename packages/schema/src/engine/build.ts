@@ -2,7 +2,8 @@
 import type { Resource, SchemaDocument } from './document';
 import { locate, resourceOf, unresolved } from './document';
 import { ANY, ARRAY, BOOLEAN, kindOf, kindsOf, NAN, NULL, NUMBER, OBJECT, OTHER, STRING, TYPES } from './kinds';
-import { charge, keep, meter } from './meter';
+import { charge, keep, limitName, meter, startsWithDigit } from './meter';
+import { Names } from './names';
 import type { Extra, Limits, Logic, Pattern } from './rule';
 import { ALWAYS, CONST, ENUM, LARGE, LIMITS, LOGIC, OVERFLOW, Rule, Slot, UNEVALUATED, WEIGHED, WIDE } from './rule';
 import type { AnySchema, Draft, Loose, SchemaObject } from './types';
@@ -241,7 +242,7 @@ export abstract class Builder {
 
     // The rule to fill for a target. Until then, nothing is taken for granted about it.
     protected reserve(schema: Loose, start: string): Rule {
-        this.expand(countValues((schema.$defs ?? schema.definitions) ? { ...schema, $defs: null, definitions: null } : schema));
+        this.expand(countValues(schema, false));
         const rule = new Rule(null, start, '', undefined, schema === false ? 0 : ANY);
         if (typeof schema === 'object') rule.pass = rule.plain = 0;
         return rule;
@@ -270,7 +271,7 @@ export abstract class Builder {
     private expand(values: number): void {
         if ((this.expansion += values) <= this.room) return;
         this.room = FREE_VALUES;
-        for (const { schema } of this.documents!) this.room += MAX_EXPANSION * countValues(schema);
+        for (const document of this.documents!) this.room += MAX_EXPANSION * (document.values ??= countValues(document.schema));
         this.room *= meter.scale;
         if (this.expansion > this.room) throw new Error('schema is too complex');
     }
@@ -319,9 +320,13 @@ function entries(builder: Builder, rule: Rule, schema: SchemaObject, at: At, key
     });
 }
 
-// An array or object would be turned into a string at each use, which the meter cannot see.
 function names(keyword: string, list: unknown): string[] {
-    if (meter.running && Array.isArray(list) && list.some(name => isContainer(name))) throw new Error(`${keyword} names must be strings`);
+    for (const name of meter.running && Array.isArray(list) ? list : []) {
+        // An array, an object or a long number would be turned into a string at each use, which the meter cannot see.
+        if (isContainer(name) || (typeof name === 'number' && !Number.isSafeInteger(name)))
+            throw new Error(`${keyword} names must be strings`);
+        if (typeof name === 'string') limitName(name);
+    }
     return copy(list);
 }
 
@@ -375,7 +380,7 @@ function addProperties(builder: Builder, rule: Rule, schema: SchemaObject, flags
         last = new Slot(last, key, ++rule.size, inner, inner.pass & ~OTHER);
     }
     rule.first = last && last.next;
-    if (rule.size + (required?.length ?? 0) > WIDE) (rule.extra ??= {}).index = new Map(rule.slots().map(slot => [slot.key, slot]));
+    if (rule.size + (required?.length ?? 0) > WIDE) (rule.extra ??= {}).index = new Names(rule.slots().map(slot => [slot.key, slot]));
     const weighed = required === undefined || weigh(rule, required, last);
     if (rule.extra?.index && rule.size <= WIDE) rule.extra.index = undefined;
     if (extra || !weighed || required?.length > WEIGHED) (rule.extra ??= {}).required = names('required', required);
@@ -401,11 +406,12 @@ function weigh(rule: Rule, required: string[], last: Slot | null): boolean {
         else for (let tries = rule.size; tries > 0 && slot!.key !== key; tries--) slot = slot!.next;
         if (slot?.key !== key) {
             if (typeof key !== 'string') return false;
+            if (meter.running) limitName(key);
             keep(SLOT_UNITS + RULE_UNITS);
-            // Read back as a property name, so that it is interned and the loop can compare pointers.
+            // Read back as a property name, so that it is interned and the loop can compare pointers. An integer would only take slots.
             slot = last = new Slot(
                 last,
-                Object.keys({ [key]: 0 })[0]!,
+                key.length < 11 && startsWithDigit(key) ? key : Object.keys({ [key]: 0 })[0]!,
                 0,
                 rule.rest === false ? new Rule(rule, 'additionalProperties', '', undefined, 0) : (rule.rest ?? ALWAYS),
                 0

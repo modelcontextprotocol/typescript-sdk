@@ -6,7 +6,8 @@ import type { Scope, Syntax } from '../engine/build';
 import { Builder, RARE, SLOT_UNITS } from '../engine/build';
 import { SchemaDocument } from '../engine/document';
 import { ANY, NUMBER, STRING } from '../engine/kinds';
-import { charge, keep, MAX_HASHED } from '../engine/meter';
+import { charge, keep, MAX_HASHED, startsWithDigit } from '../engine/meter';
+import { Names } from '../engine/names';
 import { matcherFor } from '../engine/pattern';
 import type { Pattern, Rule } from '../engine/rule';
 import { LIMITS } from '../engine/rule';
@@ -17,6 +18,8 @@ import { fullFormats } from '../formats';
 import { clip } from './message';
 
 type Find = (uri: string) => SchemaDocument | undefined;
+// Sees the target of a reference before anything is done with it.
+type OnTarget = (schema: unknown) => void;
 
 // Keeps a long chain of references off the stack.
 const MAX_NESTED_TARGETS = 40;
@@ -55,7 +58,8 @@ class PeerBuilder extends Builder {
 
     constructor(
         document: SchemaDocument,
-        private readonly find: Find
+        private readonly find: Find,
+        private readonly onTarget?: OnTarget
     ) {
         super(document, draftOf(document.schema as SchemaObject), ANY);
     }
@@ -70,14 +74,16 @@ class PeerBuilder extends Builder {
 
     regExp(pattern: string): Pattern {
         keep(SLOT_UNITS);
-        if (pattern.length > MAX_HASHED) return matcherFor(pattern);
+        if (pattern.length >= MAX_HASHED) return matcherFor(pattern);
         charge(pattern.length >> 7);
-        const made = (this.patterns ??= new Map());
+        const made = (this.patterns ??= new Names());
         if (!made.has(pattern)) made.set(pattern, matcherFor(pattern));
-        return made.get(pattern);
+        return made.get(pattern)!;
     }
 
     protected custom(name: string): Syntax | undefined {
+        // Integers are slow to list, and an array in place of a schema has one for each item.
+        if (startsWithDigit(name)) charge(2 * SLOT_UNITS);
         return Object.hasOwn(FORMAT_LIMITS, name) ? FORMAT_LIMIT : undefined;
     }
 
@@ -96,7 +102,10 @@ class PeerBuilder extends Builder {
 
     protected target(schema: Loose, scope: Scope): Rule {
         const { targets } = scope;
+        // Any other scalar means the same as true, and numbers can be chosen to collide in a Map.
+        if (typeof schema !== 'object') schema = schema !== false;
         if (!targets.has(schema)) {
+            this.onTarget?.(schema);
             const rule = this.reserve(schema, '#');
             const fill = () => targets.set(schema, this.rule(schema, null, '#', '', scope, rule));
             targets.set(schema, rule);
@@ -113,8 +122,8 @@ function formatLimit(keyword: string, name: string, format: unknown, limit: stri
     return visit => !test(visit.value) && visit.fail(keyword, { comparison: FORMAT_LIMITS[keyword], limit });
 }
 
-export function build(document: SchemaDocument, find: Find): Rule {
-    const builder = new PeerBuilder(document, find);
+export function build(document: SchemaDocument, find: Find, onTarget?: OnTarget): Rule {
+    const builder = new PeerBuilder(document, find, onTarget);
     const rule = builder.rule(document.schema, null, '#', '', null);
     for (const fill of builder.postponed) fill();
     return rule;

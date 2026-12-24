@@ -1,3 +1,4 @@
+import { allowing } from '../src/engine/meter';
 import { Ajv2020, safeRegExp } from '../src/index';
 import { SchemaValidator } from '../src/provider';
 
@@ -154,4 +155,51 @@ test.each([
     ['uri-template', '{a}']
 ])('a very long %s is refused, even under not', (format, unit) => {
     expect([accepts({ format }, unit.repeat(500_000)), accepts({ not: { format } }, unit.repeat(500_000))]).toEqual([false, false]);
+});
+
+describe('work that leaves no steps behind is counted', () => {
+    function unitsOf(task: () => unknown): number {
+        const account = { units: 1e8 };
+        allowing(account, task);
+        return 1e8 - account.units;
+    }
+
+    test.each(['(?:)', '()'])('making a program of 1,000 times %s', group => {
+        const expression = safeRegExp(group.repeat(1000), 'u');
+        expect(unitsOf(() => expression.test(''))).toBeGreaterThan(5000 * group.length);
+    });
+
+    test('checking the syntax of many groups', () => {
+        expect(unitsOf(() => safeRegExp('()'.repeat(1000), 'u'))).toBeGreaterThan(2 * unitsOf(() => safeRegExp('ab'.repeat(1000), 'u')));
+    });
+
+    test('a surrogate against a class with an alternative for each leading surrogate', () => {
+        const members = Array.from({ length: 1024 }, (_, i) => String.fromCodePoint(0x1_00_00 + 1024 * i + (i % 1000))).join('');
+        const [large, small] = [safeRegExp(`[${members}]`, 'u'), safeRegExp('[ab]', 'u')];
+        large.test('');
+        small.test('');
+        const cost = (text: string) => unitsOf(() => large.test(text)) / unitsOf(() => small.test(text));
+        expect(cost('\uD800'.repeat(1000))).toBeGreaterThan(2);
+        expect(cost('é'.repeat(1000))).toBe(1);
+    });
+});
+
+test.each([
+    ['(?:a', ')?'],
+    ['(a', ')*'],
+    ['(?=', ')']
+])('groups like %s%s can nest 500 deep, and deeper ones are refused when compiling', (open, close) => {
+    const compile = (depth: number) => new SchemaValidator().getValidator({ pattern: open.repeat(depth) + close.repeat(depth) });
+    expect(compile(500)('aaa').valid).toBe(true);
+    expect(() => compile(501)).toThrow('pattern is too complex');
+});
+
+test('many references are refused inside groups that nest no deeper than is allowed', () => {
+    const pattern = '('.repeat(500) + raw`\1`.repeat(12_000) + ')'.repeat(500);
+    expect(() => new SchemaValidator().getValidator({ pattern })).toThrow('schema is too complex');
+});
+
+test('brackets that are escaped, in a class or closed again do not count as nesting', () => {
+    const validate = new SchemaValidator().getValidator({ pattern: String.raw`\([(](a)`.repeat(600) });
+    expect(validate('((a'.repeat(600)).valid).toBe(true);
 });

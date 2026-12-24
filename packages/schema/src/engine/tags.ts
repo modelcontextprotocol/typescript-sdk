@@ -63,6 +63,7 @@ export const membersOf = (branch: Rule) =>
     partsOf(branch).flatMap(part => part.slots().filter((slot, i) => slot.rank > 0 && i < MAX_SLOTS));
 
 function choose(branches: Rule[]): Choice | null {
+    if (branches.length === 2 && (branches[0]!.types & branches[1]!.types) === 0) return null;
     const tagged = branches.slice(0, MAX_PARTS).flatMap(branch => membersOf(branch).filter(slot => literalsOf(slot.rule)));
     let best: Choice | null = null;
     for (const tag of [null, ...new Set(tagged.map(slot => slot.key))].slice(0, 1 + MAX_TAGS)) {

@@ -31,3 +31,12 @@ const DETAIL = /(?<=allowed values|constant|(?:additional|unevaluated) propertie
 
 /** A message from SchemaValidator, without what it adds to Ajv's text. */
 export const withoutDetails = (message: string | undefined) => message?.replaceAll(DETAIL, '');
+
+export const times = <T>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i));
+export const key = (i: number) => `k${i.toString(36)}`;
+export const named = (n: number, make: (i: number) => unknown) => Object.fromEntries(times(n, i => [key(i), make(i)]));
+
+export function nest<T>(depth: number, wrap: (inner: T, level: number) => T, inner: T): T {
+    for (let level = 0; level < depth; level++) inner = wrap(inner, level);
+    return inner;
+}

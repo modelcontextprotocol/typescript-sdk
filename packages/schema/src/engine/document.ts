@@ -1,5 +1,6 @@
 // Finding the target of a reference. All of this happens in compile().
 import { meter } from './meter';
+import { Names } from './names';
 import type { AnySchema, Loose } from './types';
 import { normalizeId, resolveUri, respell, withoutFragment } from './uri';
 import { equal, isContainer, unescapeKey } from './values';
@@ -26,9 +27,11 @@ export class SchemaDocument {
     declare readonly schema: AnySchema;
     declare readonly uri: string;
     // By URI and by root schema. Null until something needs it.
-    declare private resources: Map<unknown, Resource> | null;
+    declare private resources: Names<unknown, Resource> | null;
     // Set while the index leaves out what is under unknown keywords.
     declare partial?: boolean;
+    // The number of JSON values in the schema, once something has counted them.
+    declare values?: number;
 
     constructor(schema: AnySchema, key = '') {
         const id = (schema as Loose).$id;
@@ -44,14 +47,17 @@ export class SchemaDocument {
 
     // The URIs of the root and of the resources embedded in it.
     ids(): string[] {
-        return [...this.index(true).keys()].filter(key => typeof key === 'string');
+        return this.index(true)
+            .list()
+            .map(([key]) => key)
+            .filter(key => typeof key === 'string');
     }
 
     // Like Ajv's, a thorough index also has the names under unknown keywords, such as OpenAPI's components.
-    index(thorough = false): Map<unknown, Resource> {
+    index(thorough = false): Names<unknown, Resource> {
         if (this.resources === null) {
             const root: Resource = { uri: this.uri, root: this.schema, document: this, anchors: null };
-            const resources = new Map<unknown, Resource>().set(this.uri, root).set(this.schema, root);
+            const resources = new Names<unknown, Resource>().set(this.uri, root).set(this.schema, root);
             collect(this.schema, root, resources, false);
             this.resources = resources;
         }
@@ -99,7 +105,7 @@ const ambiguous = (uri: string) => new Error(`reference "${uri}" resolves to mor
 function addAnchor(at: Resource, name: string, schema: AnySchema, ifFree: boolean): void {
     // V8 hashes a very long name by its length alone, and every dynamic scope copies a table of these.
     if (meter.running && name.length > MAX_ANCHOR) throw new Error(`an anchor is longer than ${MAX_ANCHOR} characters`);
-    at.anchors ??= new Map();
+    at.anchors ??= new Names();
     if (ifFree && at.anchors.has(name)) return;
     if (at.anchors.has(name) && !equal(at.anchors.get(name), schema)) throw ambiguous(`${at.uri}#${name}`);
     at.anchors.set(name, schema);

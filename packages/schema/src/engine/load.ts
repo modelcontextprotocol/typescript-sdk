@@ -7,8 +7,9 @@ import { keyOf } from './values';
 // The work that a rule does on a value, and the most that it does on any one value inside an array or an object.
 type Load = [here: number, inArray: number, inObject: number];
 
-// Applying a rule counts as 1, and going through the value's members or characters as this.
-const PASS = 32;
+// Applying a rule, and going through the value's members or characters. Data can keep V8 from optimising either.
+const APPLY = 8;
+const PASS = 25;
 // Reading a tag that has just been read for another operand.
 const TAG = 8;
 const MAX_LOAD = 256;
@@ -47,11 +48,12 @@ export function isLight(root: Rule): boolean {
         const passes = [
             extra.propertyNames,
             extra.unevaluatedProperties,
+            extra.dependencies ?? extra.dependentRequired ?? extra.dependentSchemas,
             extra.minProperties || extra.maxProperties! < Infinity,
             rule.flags & (STRING | ARRAY | OBJECT)
         ];
         const load: Load = [
-            1 + compared + (extra.multipleOf === undefined ? 0 : 4) + PASS * passes.filter(Boolean).length,
+            APPLY + compared + (extra.multipleOf === undefined ? 0 : APPLY) + PASS * passes.filter(Boolean).length,
             largest([items, extra.additionalItems, ...(extra.prefixItems ?? [])]),
             largest([rest, ...rule.slots().map(slot => slot.rule)]) + largest([extra.propertyNames])
         ];

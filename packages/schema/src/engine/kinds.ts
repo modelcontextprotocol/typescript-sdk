@@ -1,4 +1,6 @@
 // Each kind of value is one bit, so a set of types is a mask. The values are literals so that bundlers inline them.
+import { meter } from './meter';
+
 export const STRING = 1;
 export const INTEGER = 2;
 export const FRACTION = 4;
@@ -43,7 +45,9 @@ export function kindsOf(type: unknown): number {
     let kinds = TYPES.get(type) ?? 0;
     if (kinds === 0) {
         for (const name of Array.isArray(type) ? type : type ? [type] : []) {
-            if (!TYPES.has(name)) throw new Error(`type must be JSONType or JSONType[]: ${type}`);
+            // Nested arrays would copy their text at every level, and some numbers are slow to print.
+            if (!TYPES.has(name))
+                throw new Error(`type must be JSONType or JSONType[]: ${meter.running ? [type].flat(Infinity).slice(0, 16) : type}`);
             kinds |= TYPES.get(name)!;
         }
     }

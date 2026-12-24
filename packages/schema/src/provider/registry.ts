@@ -1,12 +1,13 @@
 // The schemas that later ones can refer to. An $id belongs to the first schema that claims it, for as long as that is kept.
 import type { SchemaDocument } from '../engine/document';
+import { Names } from '../engine/names';
 
 // The first schemas are kept for good, and the latest for a while. Each group has these limits.
 const MAX_COUNT = 256;
 const MAX_WEIGHT = 500_000;
 
 export class Registry {
-    private readonly byId = new Map<string, SchemaDocument>();
+    private readonly byId = new Names<string, SchemaDocument>();
     private readonly first = { count: 0, weight: 0 };
     private readonly latest: { ids: string[]; weight: number }[] = [];
     private latestWeight = 0;

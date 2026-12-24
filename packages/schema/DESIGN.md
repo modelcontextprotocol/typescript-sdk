@@ -19,22 +19,28 @@ After the first few hundred schemas, equal ones share a validator (`share.ts`). 
 
 ## Busy schemas
 
-`validator.ts` counts the work that the shared loops do for each schema. Once that is enough, and a large enough share of the traffic, the schema can get one of two things:
+`validator.ts` counts the work that the shared loops do for each schema. Once that is enough, and the schema has about one call in 150 or large payloads, it can get one of two things:
 
 - **Generated code** (`emit.ts`), where `eval` is allowed.
 - **Stamped loops** (`stamp.ts`), where it is not. V8 optimises each function in a source file separately, and treats what it closes over as constant if it is instantiated once. `blanks.js`, written by `scripts/writeBlanks.mjs`, ships identical copies of a few small loops for that purpose. A copy cannot be reused, so when they run out, further schemas stay on the shared loops.
 
-Both only find what is wrong. They leave errors and anything unusual to the shared code.
+Stamped loops only find what is wrong. Generated code also reports the commonest errors, in Ajv's order, so that the first can end the call. Both leave anything unusual to the shared code.
+
+Code takes more memory than rules do. Whenever some is generated for a busy schema, the schemas that have long been idle give theirs up. Idleness is counted in calls, so it does not depend on time or garbage collection. A schema that comes back keeps its code eight times as long, and after five returns is no longer checked for idleness. `SchemaValidator` can also evict code of either kind, along with the rest of what calls have added. It then makes no more until schemas have been found busy once for every four rules of the code that was evicted. That debt belongs to the isolate, so it also covers a schema that is compiled again, and a call pays at most once.
 
 ## Untrusted input
 
 `SchemaValidator` runs everything on a meter (`meter.ts`). Each loop charges for what it does, and when the allowance runs out the meter throws, so that no `not` or `if` can mistake that for a failure. The `allowance` option is the meter's scale, by which the limits are multiplied. Stamped loops and generated code are not metered, so they are given only to schemas that go over each value a few times at most (`load.ts`). A tagged union counts as its heaviest branch, because generated code tests the tag first.
 
+A call that takes many steps, or a twentieth of its free units, starts to remember costly verdicts. Once it has left out an error, it no longer repeats a costly explanation, nor explains the other branches of a union if the type or the tag leaves only one. Paths are kept only as far as the message shows them.
+
+Some keys cost the runtime far more than their text suggests. An object's integer keys are charged for the slots that they can skip, tables of names keep numerals from colliding (`names.ts`), and a property name that is too long to be hashed is refused.
+
 Patterns run in a backtracking matcher that charges for its steps and remembers where it has been (`pattern.ts`). Its programs are made on first use, and are all dropped when they take too much memory.
 
 The client compiles every tool in a list at once, and keeps the validators and the errors, so a limit for each schema is not enough (`src/provider`):
 
-- A compile's allowance is in proportion to the schema's text. One that needs more draws on a pool that lasts until the caller yields.
+- A compile's allowance is in proportion to the schema's text. One that needs more draws on a pool that lasts until the caller yields. One that refers to another schema also draws for the text that it reaches.
 - The targets of a long chain of references are built afterwards, so that the chain does not use up the stack.
 - The meter also counts what a compile keeps. A schema that keeps a lot for its text is stored as text, and its compiled form lives in a small cache. For that count to be right, compiles do not reuse each other's rules.
 - Calls add to a compiled schema: error text, the walker's steps, tables of branches and code. A metered call lists these (`growth.ts`), and once they are much for the schema's text, they are undone when other schemas have grown enough.
@@ -57,7 +63,7 @@ Where Ajv departs from the specification on purpose, this package follows Ajv. W
 ## Trade-offs
 
 - A schema with rare keywords can be slower than in Ajv, and so can a long array of simple values without generated code.
-- With a few small schemas, reporting an error is slower than in Ajv. That is most so without `allErrors`, where Ajv can stop before it has looked at every key.
+- With a few small schemas, reporting every error takes about as long as in Ajv. Without `allErrors`, Ajv is usually faster, and so it is when a union fails.
 - The matcher that `SchemaValidator` uses for patterns is several times slower than `RegExp`.
 - Options that change data are slower than in Ajv, most of all for unions.
 - Sharing loops also shares V8's feedback about them. An object that V8 stores as a hash table, or one with integer keys, slows the main `for-in` loop for the life of the isolate. Schemas that describe maps use a separate loop for that reason.

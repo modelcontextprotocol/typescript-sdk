@@ -7,7 +7,7 @@ import { ALL, ARRAY, BRANCH, FIRST, kindOf, OBJECT, QUIET } from '../engine/kind
 import { meter } from '../engine/meter';
 import type { Rule } from '../engine/rule';
 import { ALWAYS, LAST_RANK, rankBit, UNEVALUATED, WIDE } from '../engine/rule';
-import { badSize, check, hidesProperties, read } from '../engine/scan';
+import { badSize, hidesProperties, read, scalarFits } from '../engine/scan';
 import type { DataValidationCxt, ErrorObject, Loose, Validator } from '../engine/types';
 import { validator } from '../engine/validator';
 import { countValues, escapeKey, has } from '../engine/values';
@@ -134,7 +134,7 @@ function isSettled(rule: Rule, v: unknown, call: Call): boolean {
     const kind = kindOf(v);
     if ((rule.pass & kind) !== 0) return true;
     if ((rule.types & kind) === 0) return false;
-    if (kind < ARRAY && (rule.plain & kind) !== 0) return check(rule, v, QUIET) === null;
+    if (kind < ARRAY && (rule.plain & kind) !== 0) return !!scalarFits(rule, v);
     const valid = quickValidator(rule, call.opts)(v);
     spend(call, effort.steps);
     return valid;

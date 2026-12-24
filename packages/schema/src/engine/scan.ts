@@ -4,12 +4,12 @@ import { addSlotSite, append, fail, FAILED, faultAt, missingFault, placeItems, s
 import { grow } from './growth';
 import { twinsOf } from './keywords';
 import { ALL, ANY, ARRAY, BRANCH, FIRST, kindOf, NAN, OBJECT, OTHER, QUIET, STRING } from './kinds';
-import { charge, chargeKeys, chargeLookup, chargeObject } from './meter';
+import { charge, chargeKeys, chargeObject, keysOf } from './meter';
 import type { Limits, Rule, Slot } from './rule';
 import { CONST, ENUM, LARGE, LOGIC, OVERFLOW, UNEVALUATED, WIDE } from './rule';
 import type { Loose } from './types';
-import { codePoints, has, includes, keyOf, keysOf, sameText } from './values';
-import { walk } from './walk';
+import { codePoints, has, includes, keyOf, sameText } from './values';
+import { effort, walk } from './walk';
 
 export function check(rule: Rule, v: Loose, mode: number): Result {
     const kind = kindOf(v);
@@ -59,20 +59,22 @@ export function within(limits: Limits, v: unknown): unknown {
     return (limits.pattern === null || limits.pattern.test(v)) && (limits.format === null || limits.format(v));
 }
 
-function scalarFits({ values, limits }: Rule, v: unknown): unknown {
+export function scalarFits({ values, limits }: Rule, v: unknown): unknown {
     return (values === null || listed(values, v)) && (limits === null || within(limits, v));
 }
 
 // The kinds for which the only error is `type`.
-const wrongKinds = ({ types, flags }: Rule) => (types === 0 || (flags & (CONST | ENUM | LOGIC)) !== 0 ? 0 : ANY & ~(types | flags));
+export const wrongKinds = ({ types, flags }: Rule) => (types === 0 || (flags & (CONST | ENUM | LOGIC)) !== 0 ? 0 : ANY & ~(types | flags));
 
 function reject(rule: Rule, v: Loose, kind: number, mode: number): Result {
     const { flags, limits } = rule;
     if ((rule.types & kind) === 0) {
         if (mode === QUIET) return FAILED;
         if ((wrongKinds(rule) & kind) !== 0) return fail(rule, 'type', { type: rule.type });
-        if (mode === ALL && kind < NAN && rule.plain !== 0 && (flags & (ANY | CONST | ENUM)) === ENUM && !listed(rule.values!, v)) {
-            return append(fail(rule, 'type', { type: rule.type }), unlisted(rule));
+        if (kind < NAN && rule.plain !== 0 && (flags & ANY) === 0 && !listed(rule.values!, v)) {
+            // Counted so that a union that tries many is worth remembering. With all errors, an enum is more often for many items.
+            if (mode !== ALL || (flags & CONST) !== 0) effort.steps++;
+            return append(fail(rule, 'type', { type: rule.type }), modeIn(rule, mode) === FIRST ? null : unlisted(rule));
         }
     } else if ((rule.plain & kind) !== 0) {
         if (limits === null) return mode === QUIET ? FAILED : unlisted(rule);
@@ -91,7 +93,12 @@ function loneLimit(rule: Rule, limits: Limits, v: string | number, mode: number)
     const extra = rule.extra!;
     if (typeof v === 'string') {
         const { pattern, format } = limits;
-        if (v.length < limits.minLength || v.length > limits.maxLength || (pattern === null) === (format === null)) return null;
+        if (v.length > limits.maxLength) return null;
+        if (v.length < extra.minLength! && (mode !== ALL || (pattern ?? format) === null)) {
+            effort.steps++;
+            return mode === QUIET ? FAILED : fail(rule, 'minLength', { limit: extra.minLength });
+        }
+        if (v.length < limits.minLength || (pattern === null) === (format === null)) return null;
         if (mode === QUIET) return FAILED;
         return pattern ? fail(rule, 'pattern', { pattern: extra.pattern }) : fail(rule, 'format', { format: extra.format });
     }
@@ -105,6 +112,17 @@ function loneLimit(rule: Rule, limits: Limits, v: string | number, mode: number)
 function explain(rule: Rule, v: unknown, kind: number, mode: number): Result {
     if ((rule.pass & kind) !== 0) return null;
     return (rule.types | kind) === STRING && rule.plain === STRING ? reject(rule, v, kind, mode) : inspect(rule, v, kind, mode);
+}
+
+// Generated code asks through these two. The shared loops charge for a value before they look at it, and that code does not.
+export function consult(rule: Rule, v: unknown, mode: number): Result {
+    charge(1);
+    return check(rule, v, mode);
+}
+
+export function examine(rule: Rule, v: unknown, mode: number): Result {
+    charge(1);
+    return explain(rule, v, kindOf(v), mode);
 }
 
 // Ajv forgets that it is inside anyOf or oneOf where a schemaPath restarts.
@@ -137,9 +155,11 @@ function scanArray(rule: Rule, array: Loose[], mode: number): Result {
     charge(array.length);
     const { pass, plain } = item;
     let errors: Result = null;
-    for (let i = 0; i !== array.length; i++) {
+    let i = 0;
+    // A loop without calls is much quicker, and most arrays hold only strings.
+    if ((pass & STRING) !== 0) while (i !== array.length && typeof array[i] === 'string') i++;
+    for (; i !== array.length; i++) {
         const v = array[i];
-        if (typeof v === 'string' && (pass & STRING) !== 0) continue;
         const kind = kindOf(v);
         if ((pass & kind) !== 0) continue;
         const inner = mode === BRANCH ? modeIn(rule, mode) : mode;
@@ -159,12 +179,13 @@ function scanObject(rule: Rule, object: Record<string, Loose>, mode: number): Re
     let unseen = rule.size;
     let others = 0;
     let faults: Fault | null = null;
+    let first;
     for (const key in object) {
+        first ??= key;
         const v = read(object, key);
         let slot = expected;
         if (slot.key !== key) {
             if (rule.size > WIDE) {
-                chargeLookup(key, rule.size);
                 slot = rule.extra!.index!.get(key) ?? expected;
             } else {
                 do slot = slot.next;
@@ -208,7 +229,7 @@ function scanObject(rule: Rule, object: Record<string, Loose>, mode: number): Re
         if (mode === QUIET) return abandon(object);
         faults = blame(rule, slot, errors, mode, faults);
     }
-    chargeKeys(rule.size - unseen + others);
+    chargeKeys(rule.size - unseen + others, first, object);
     if (unseen !== 0 && object.constructor !== Object && hidesProperties(rule, object)) return walk(rule, object, OBJECT, mode);
     return missing === 0 ? faults : (reportMissing(rule, object, missing, faults, mode) ?? walk(rule, object, OBJECT, mode));
 }
@@ -244,12 +265,14 @@ function scanOther(rule: Rule, object: Record<string, unknown>, mode: number): R
     if (rule.rest === null || (rule.rest !== false && rule.rest.pass === ANY)) return null;
     let faults: Fault | null = null;
     let count = 0;
+    let first;
     for (const key in object) {
+        first ??= key;
         count++;
         faults = additional(rule, key, read(object, key), mode, faults);
         if (faults !== null && mode !== ALL) break;
     }
-    if (faults === null || mode === ALL) chargeKeys(count);
+    if (faults === null || mode === ALL) chargeKeys(count, first, object);
     else chargeObject(object);
     return faults;
 }
@@ -263,10 +286,6 @@ export function hidesProperties(rule: Rule, object: object): boolean {
     return false;
 }
 
-// Whether a required property that for-in did not list is there after all.
-export const hidesRequired = (rule: Rule, object: object, missing: number): boolean =>
-    reportMissing(rule, object, missing, null, QUIET) === null;
-
 // Looks at a property that did not pass at a glance, or that a rule's own code has tested.
 function suspect(rule: Rule, slot: Slot, v: unknown, kind: number, mode: number, faults: Result): Result {
     if ((wrongKinds(slot.rule) & kind) === 0) {
@@ -276,6 +295,9 @@ function suspect(rule: Rule, slot: Slot, v: unknown, kind: number, mode: number,
     const site = slot.site ?? addSlotSite(rule, slot);
     return insert(faultAt(site, { type: slot.rule.type }, site.segment, slot.rank), mode, faults);
 }
+
+export const mistyped = (rule: Rule, slot: Slot, path: string, faults: Result): Result =>
+    append(faults, faultAt(slot.site ?? addSlotSite(rule, slot), { type: slot.rule.type }, path, 0));
 
 function additional(rule: Rule, key: string, v: unknown, mode: number, faults: Result): Result {
     if (rule.rest === false) return mode === QUIET ? FAILED : insert(forbid(rule, key), mode, faults);
@@ -310,13 +332,13 @@ function merge(more: Fault, mode: number, faults: Fault): Fault {
 }
 
 // The bits that are left in `missing` name the slots. Returns null if a property that for-in did not list is there after all.
-function reportMissing(rule: Rule, object: object | null, missing: number, faults: Result, mode: number): Result {
-    if (missing >= OVERFLOW) return reportOverflow(rule, object!, faults, mode);
+function reportMissing(rule: Rule, object: object, missing: number, faults: Result, mode: number): Result {
+    if (missing >= OVERFLOW) return reportOverflow(rule, object, faults, mode);
     let errors: Result = null;
     for (let slot = rule.first!; missing !== 0; missing -= slot.weight) {
         charge(rule.size >> 2);
         while (slot.weight !== (missing & -missing)) slot = slot.next;
-        if (object !== null && slot.key in object && has(object, slot.key)) return null;
+        if (slot.key in object && has(object, slot.key)) return null;
         if (mode === QUIET) return FAILED;
         errors = append(errors, missingFault(rule, slot));
         if (mode !== ALL) return errors;
@@ -374,8 +396,7 @@ export function noteProperty(
     return finding === true ? suspect(rule, slot, v, kindOf(v), mode, faults) : blame(rule, slot, finding, mode, faults);
 }
 
-// Code that has read the weighed properties by name leaves out the object, since none of them can hide from it.
-export function conclude(rule: Rule, object: object | null, missing: number, faults: Result, mode: number): Finding {
+export function conclude(rule: Rule, object: object, missing: number, faults: Result, mode: number): Finding {
     return faults === FAILED || (missing === 0 ? faults! : (reportMissing(rule, object, missing, faults, mode) ?? true));
 }
 

@@ -27,6 +27,17 @@ exports.default = (a, b) => !differ([a, b]);`,
 module.exports = unsupported.default = unsupported;`
 };
 
+/** Puts a bundle that has one export inside a function, where V8 treats its functions and constants as fixed even after rebundling. */
+const enclose = {
+    name: 'enclose',
+    renderChunk(code: string, { fileName }: { fileName: string }) {
+        const [, body, name] = /^(.*)\nexport \{ (\w+) \};\s*$/s.exec(code) ?? [];
+        if (!name || !fileName.endsWith('.mjs')) return null;
+        // Lines keep their numbers, so the source map still holds.
+        return { code: `export const ${name} = /* @__PURE__ */ (() => { ${body}\nreturn ${name}; })();\n`, map: null };
+    }
+};
+
 const shared = {
     failOnWarn: 'ci-only',
     format: ['esm', 'cjs'],
@@ -65,5 +76,5 @@ export default defineConfig([
         ]
     },
     // Built apart, because one file loads sooner than several.
-    { ...shared, entry: { mcp: 'src/provider.ts' } }
+    { ...shared, entry: { mcp: 'src/provider.ts' }, plugins: [enclose] }
 ]);

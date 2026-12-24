@@ -5,10 +5,10 @@ import { cache, extraOf } from './growth';
 import type { Step } from './keywords';
 import { GROUPS, step, stepsOf, withType } from './keywords';
 import { ALL, ARRAY, BRANCH, FIRST, kindOf, OBJECT, OTHER, QUIET, STRING } from './kinds';
-import { charge, chargeKeys, meter } from './meter';
+import { charge, chargeKeys, FREE_UNITS, meter } from './meter';
 import type { Logic, Rule } from './rule';
-import { ALWAYS, CONST, ENUM, UNEVALUATED } from './rule';
-import { check, inspect, modeIn } from './scan';
+import { ALWAYS, CONST, ENUM, UNEVALUATED, WIDE } from './rule';
+import { check, inspect, modeIn, wrongKinds } from './scan';
 import { split } from './split';
 import { candidates } from './tags';
 import type { Loose } from './types';
@@ -16,20 +16,37 @@ import { has, sameText } from './values';
 
 // References let a small schema visit one value exponentially often. Past this many steps, costly verdicts are remembered.
 export const PATIENCE = 20_000;
+const PATIENT_ABOVE = 0.95 * FREE_UNITS;
 const CHEAP = 16;
 const LONG = 8;
+const SHORT = 32;
 export const effort = {
     steps: 0,
     errors: 0,
     moves: 0,
+    // Set once an operand has failed after work on the combinations inside it.
+    wary: false,
+    // Set once a metered call has left out an error. It then remembers verdicts, and does not repeat a costly explanation.
+    full: false,
     verdicts: null as Map<Rule, Map<unknown, 'valid' | 'invalid' | 'explained'>> | null
 };
 
 export function resetEffort(): void {
-    if ((effort.steps | effort.errors) === 0) return;
+    if ((effort.steps | effort.errors | effort.moves) === 0) return;
     effort.steps = effort.errors = effort.moves = 0;
+    effort.wary = effort.full = false;
     effort.verdicts = null;
     if (latest.value !== undefined) latest = {};
+}
+
+// A metered call counts every fourth operand of a list as a step, so that it remembers the verdict of a long one.
+function tally(index: number): void {
+    if ((index & 3) === 3 && meter.running) effort.steps++;
+}
+
+// It also loses patience after a twentieth of its free units, however few steps they took.
+function tire(): void {
+    if (meter.running && meter.left < PATIENT_ABOVE * meter.scale && effort.steps < PATIENCE) effort.steps = PATIENCE;
 }
 
 export function walk(rule: Rule, v: unknown, kind: number, mode: number): Result {
@@ -52,8 +69,11 @@ function recall(rule: Rule, v: unknown, kind: number, mode: number): Result {
     if (verdict === 'explained') return fail(rule, '$ref', {});
     const start = effort.steps;
     const errors = judge(rule, v, kind, mode);
-    const long = errors !== null && errors.length > LONG;
-    if (long || effort.steps - start > CHEAP) {
+    const costly = effort.steps - start > CHEAP;
+    // An equal scalar may be another value, whose errors a metered call can afford to repeat.
+    const many = errors !== null && errors.length > LONG && (kind >= ARRAY || !meter.running);
+    const long = many || (errors !== null && costly && effort.full && mode !== QUIET);
+    if (long || costly) {
         // A metered call ends in any case, so it can afford to forget.
         if (meter.running && ++remembered % MAX_REMEMBERED === 0) effort.verdicts = null;
         charge(8);
@@ -70,10 +90,12 @@ function judge(rule: Rule, v: unknown, kind: number, mode: number): Result {
         const explains =
             mode !== QUIET && (logic.anyOf === null) !== (logic.oneOf === null) && (rule.types & kind) !== 0 && rule.values === null;
         const errors = holds(logic, v, kind, explains) ? (explains ? union(rule, v, kind, mode) : null) : FAILED;
-        if (errors === null) return check(logic.body, v, mode);
-        if (errors !== FAILED) return mode === ALL ? append(errors, check(logic.body, v, mode)) : errors;
-        if (mode === QUIET) return FAILED;
+        if (errors !== FAILED || mode === QUIET)
+            return logic.body.pass & kind || (errors !== null && mode !== ALL)
+                ? errors
+                : append(errors, inspect(logic.body, v, kind, mode));
     }
+    tire();
     return new Visit(rule, v, kind, mode).run();
 }
 
@@ -87,26 +109,44 @@ export function isUnion({ body, refs, allOf, not, anyOf, oneOf, condition }: Log
 // Returns FAILED if more than one branch of a oneOf matches, which the walker explains.
 function union(rule: Rule, v: unknown, kind: number, mode: number): Result {
     const logic = rule.logic!;
-    const { anyOf, oneOf } = logic;
-    const branches = anyOf ?? oneOf!;
-    const running = candidates(logic, branches, v, kind);
+    const { anyOf } = logic;
+    const running = candidates(logic, anyOf ?? logic.oneOf!, v, kind);
     let matches = 0;
+    let hopes = 0;
     let last: Rule | null = null;
     charge(running.length);
-    for (let i = 0; i !== running.length && matches !== 2; i++) {
+    for (let i = 0; i !== running.length && matches !== 2; tally(i++)) {
         if ((running[i]!.types & kind) === 0) continue;
         if (last !== null && passes(last, v, kind) && ++matches && anyOf !== null) return null;
         last = running[i]!;
+        hopes++;
     }
     if (matches !== 0) return matches === 1 && !passes(last!, v, kind) ? null : FAILED;
     // The last hope is asked for its errors straight away, since they are needed if it has any.
     const known = last && explain(last, v, kind, mode);
     if (last !== null && known === null) return null;
+    // If its type or tag made it the only hope, they are the ones to keep when there is no room for the rest.
+    return hopes === 1 && effort.full ? known : explainUnion(rule, v, kind, mode, last, known);
+}
+
+// The errors of a union that no branch accepts. Those of one branch may be `known` already.
+export function explainUnion(rule: Rule, v: unknown, kind: number, mode: number, last: Rule | null, known: Result): Result {
+    const { anyOf, oneOf } = rule.logic!;
+    const branches = anyOf ?? oneOf!;
     let causes: Result = null;
     charge(branches.length);
     for (let i = 0; i !== branches.length; i++) {
-        const errors = branches[i] === last && matches++ === 0 ? known : explain(branches[i]!, v, kind, mode);
-        effort.steps += (errors?.length ?? 0) >> 2;
+        const branch = branches[i]!;
+        const errors =
+            wrongKinds(branch) & kind
+                ? fail(branch, 'type', { type: branch.type })
+                : branch === last
+                  ? known
+                  : explain(branch, v, kind, mode);
+        if (errors === null) continue;
+        // A list can be used only once, and a union can name a branch twice.
+        if (errors === known) last = null;
+        effort.steps += errors.length >> 2;
         causes = append(causes, errors);
     }
     return append(causes, anyOf ? fail(rule, 'anyOf', {}) : fail(rule, 'oneOf', { passingSchemas: null }));
@@ -118,9 +158,10 @@ const explain = (branch: Rule, v: unknown, kind: number, mode: number) =>
 // Whether the operands accept the value, whatever the body makes of it. With `skip`, a union is left out.
 function holds(logic: Logic, v: unknown, kind: number, skip: boolean): boolean {
     const { refs, allOf, not, anyOf, oneOf, condition, test } = logic;
+    tire();
     if (test !== null && !test(v)) return false;
     for (let i = 0; i !== refs.length; i++) if (!passes(refs[i]!, v, kind)) return false;
-    for (let i = 0; i !== allOf.length; i++) if (!passes(allOf[i]!, v, kind)) return false;
+    for (let i = 0; i !== allOf.length; tally(i++)) if (!passes(allOf[i]!, v, kind)) return false;
     if (not !== null && passes(not, v, kind)) return false;
     if (!skip && anyOf !== null && count(oneOf === null ? candidates(logic, anyOf, v, kind) : anyOf, v, kind, 1) === 0) return false;
     if (!skip && oneOf !== null && count(candidates(logic, oneOf, v, kind), v, kind, 2) !== 1) return false;
@@ -130,7 +171,7 @@ function holds(logic: Logic, v: unknown, kind: number, skip: boolean): boolean {
 // How many of the branches accept the value, up to `enough`.
 function count(branches: Rule[], v: unknown, kind: number, enough: number): number {
     let found = 0;
-    for (let i = 0; i !== branches.length && found !== enough; i++) if (passes(branches[i]!, v, kind)) found++;
+    for (let i = 0; i !== branches.length && found !== enough; tally(i++)) if (passes(branches[i]!, v, kind)) found++;
     return found;
 }
 
@@ -154,7 +195,23 @@ function passesCloser(rule: Rule, v: Loose, kind: number): boolean {
         if (slot.weight > 0 || Object.prototype.propertyIsEnumerable.call(v, slot.key)) return false;
         break;
     }
-    return left === 0 || inspect(rule, v, kind, QUIET) === null;
+    if (left === 0) return true;
+    if (effort.wary && (rule.plain & kind) === OBJECT && misfits(rule, v)) return false;
+    const { steps } = effort;
+    if (inspect(rule, v, kind, QUIET) === null) return true;
+    if (effort.steps > steps + 1) effort.wary = true;
+    return false;
+}
+
+// Whether a short required string fails its pattern. That can be the tag of a union, and come after members that nest.
+function misfits(rule: Rule, object: Loose): boolean {
+    for (let slot = rule.first!, left = rule.size; left > 0 && left <= WIDE; slot = slot.next, left--) {
+        if (slot.weight === 0 || !slot.rule.limits?.pattern) continue;
+        const member = object[slot.key];
+        charge(4);
+        if (typeof member === 'string' && member.length < SHORT && !passes(slot.rule, member, STRING)) return true;
+    }
+    return false;
 }
 
 export const stepsFor = (rule: Rule): Step[] => rule.extra?.steps ?? addSteps(rule);
@@ -242,7 +299,7 @@ export class Visit {
     keys(): string[] {
         const keys = [];
         for (const key in this.value) keys.push(key);
-        chargeKeys(keys.length);
+        chargeKeys(keys.length, keys[0], this.value);
         return keys;
     }
 }

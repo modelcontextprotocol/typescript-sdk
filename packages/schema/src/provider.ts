@@ -4,11 +4,13 @@ import type { Fault } from './engine/errors';
 import { growth } from './engine/growth';
 import { isLight } from './engine/load';
 import { allowing, meter, metered } from './engine/meter';
+import { Names } from './engine/names';
 import type { Rule } from './engine/rule';
 import type { EngineOptions, SchemaObject, Validator } from './engine/types';
 import { tiered } from './engine/validator';
 import {
     allowanceFor,
+    BORROWED_UNITS,
     Compiled,
     dropGrowth,
     isHeavy,
@@ -20,7 +22,7 @@ import {
     tooComplex
 } from './provider/budget';
 import { build } from './provider/builder';
-import { measure, twinOf } from './provider/measure';
+import { measure, textIn, twinOf } from './provider/measure';
 import { clip, MAX_TEXT, messageOf } from './provider/message';
 import { Registry } from './provider/registry';
 
@@ -118,7 +120,7 @@ export class SchemaValidator {
     #compile(schema: object): Check {
         if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) throw new Error('schema must be an object');
         const scale = this.#scale;
-        const { size, hash } = measure(schema, { size: 0, hash: scale }, 1, scale);
+        const { size, hash } = measure(schema, { size: 0, prose: 0, hash: scale, target: null }, 1, scale);
         const twin = twinOf([schema, scale, this.#options.eval], size, hash);
         if (twin?.validate && (schema as SchemaObject).$id === undefined) return twin.validate;
         const allowed = scale * Math.min(allowanceFor(size) + this.#spare, MAX_UNITS);
@@ -128,14 +130,19 @@ export class SchemaValidator {
             const found = this.#registry.get(uri);
             // Even the first look at another schema can cost more than this one's allowance.
             if (found && this.#spare === 0) throw tooComplex();
-            referenced ??= new Map();
+            referenced ??= new Names();
             if (found) referenced.set(uri, found);
             return found;
+        };
+        // Another schema's text is compiled again for each one that refers to it, so it has a price whatever the meter sees.
+        let borrowed = 0;
+        const onTarget = (target: unknown) => {
+            if (referenced?.size && (borrowed += BORROWED_UNITS * textIn(target, scale)) > scale * this.#spare) throw tooComplex();
         };
         try {
             const task = () => {
                 const document = new SchemaDocument(schema);
-                const rule = twin?.validate ? null : build(document, find);
+                const rule = twin?.validate ? null : build(document, find, onTarget);
                 if (meter.kept > MAX_KEPT * scale) throw tooComplex();
                 if (document.uri !== '') this.#registry.add(document, document.ids(), size);
                 return rule && validator(rule, this.#options);
@@ -158,7 +165,7 @@ export class SchemaValidator {
             throw account.units < 0 ? tooComplex() : error;
         } finally {
             if (growth.units !== 0) dropGrowth();
-            this.#draw(Math.ceil((allowed - account.units) / scale) - allowanceFor(size));
+            this.#draw(Math.ceil(Math.max((allowed - account.units) / scale - allowanceFor(size), borrowed / scale)));
         }
     }
 

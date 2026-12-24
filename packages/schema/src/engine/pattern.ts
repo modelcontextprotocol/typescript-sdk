@@ -24,6 +24,8 @@ import { LARGE } from './rule';
 
 const MAX_LENGTH = 32_768;
 const MAX_NAMES = 1000;
+// A program is made by recursion at its first test, when some of the stack is in use already.
+const MAX_DEPTH = 500;
 // Even outside a metered call, a test gets only this many steps, and this many more for each character.
 const FREE_STEPS = 5_000_000;
 const STEPS_PER_CHARACTER = 32;
@@ -298,7 +300,7 @@ class SafeRegExp {
 }
 
 const ESCAPE = /\\(?:p\{[\w=]{1,99}\}|.)/gis;
-const COSTLY = /\\(?:[pP]\{[\w=]{1,99}\}|.)|\[(?:\\.|[^\\\]])*|\(\?(?:[ims-]{1,9}:|<(?![=!]))/gs;
+const COSTLY = /\\(?:[pP]\{[\w=]{1,99}\}|.)|\[(?:\\.|[^\\\]])*|\(\?(?:[ims-]{1,9}:|<(?![=!]))|[()]/gs;
 // Only valid ones are added, and there are only so many of those.
 const checked = new Set<string>();
 
@@ -315,9 +317,16 @@ function plainEscape(escape: string): string {
 
 // Unicode properties and modifiers can cost the native parser a great deal, so they are checked apart and replaced with plain syntax.
 function checkSyntax(pattern: string): void {
+    // A numeral is always valid, and numerals can be chosen to collide in the native parser's cache.
+    if (/^\d+$/.test(pattern)) return;
     let names = 0;
     let references = 0;
+    let depth = 0;
     const plain = pattern.replaceAll(COSTLY, token => {
+        charge(4);
+        if (token === ')') depth--;
+        if (token.startsWith('(') && ++depth > MAX_DEPTH * meter.scale) throw new RangeError('pattern is too complex');
+        if (token.length === 1) return token;
         if (/^\\[1-9k]/.test(token)) references++;
         if (token === '(?<' && ++names > MAX_NAMES * meter.scale) throw new RangeError('pattern is too complex');
         if (token.startsWith('[')) charge(costOf(token));
