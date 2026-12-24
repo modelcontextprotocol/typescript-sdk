@@ -2829,6 +2829,13 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         transports: ['streamableHttp'],
         note: 'This exercises the Hono hosting adapter over a real HTTP listener; the matrix transport arg is ignored, so it runs as a single streamableHttp-labelled cell to avoid duplicate runs.'
     },
+    'typescript:hosting:hono:mcp-middleware': {
+        source: 'sdk',
+        behavior:
+            'mcp(factory) on an existing Hono app serves 2025-era and 2026-07-28 clients, and the authInfo set by earlier middleware reaches tool handlers and scope checks.',
+        transports: ['streamableHttp'],
+        note: 'This exercises the Hono hosting adapter over a real HTTP listener; the matrix transport arg is ignored, so it is restricted to the streamableHttp label: one cell per spec version, each driving clients of both eras.'
+    },
     'hosting:fastify:basic-flow': {
         source: 'sdk',
         behavior:

@@ -5,6 +5,7 @@
  * @hono/node-server on an ephemeral 127.0.0.1 port, WebStandardStreamableHTTPServerTransport
  * instances are mounted on the /mcp routes (the documented Hono hosting pattern), and a
  * StreamableHTTPClientTransport (or raw HTTP for hostile-Host probes) drives it from outside.
+ * They also cover mcp(), mounted on a plain Hono app and served the same way.
  * The hosting adapter is the subject, so the matrix transport arg is ignored and every
  * listener, transport, and server is closed in finally.
  */
@@ -14,9 +15,10 @@ import http from 'node:http';
 
 import { serve } from '@hono/node-server';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { createMcpHonoApp } from '@modelcontextprotocol/hono';
-import { McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
-import type { Hono } from 'hono';
+import { createMcpHonoApp, mcp } from '@modelcontextprotocol/hono';
+import { McpServer, requireScopes, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import type { Context } from 'hono';
+import { Hono } from 'hono';
 import { expect } from 'vitest';
 import { z } from 'zod/v4';
 
@@ -188,6 +190,38 @@ verifies('hosting:hono:host-header-validation', async (_args: TestArgs) => {
     } finally {
         await client.close();
         await mounted.close();
+        await listener.close();
+    }
+});
+
+verifies('typescript:hosting:hono:mcp-middleware', async (_args: TestArgs) => {
+    const endpoint = mcp(({ era }) => {
+        const s = new McpServer({ name: 's', version: '0' });
+        s.registerTool('whoami', {}, ctx => ({ content: [{ type: 'text', text: [ctx.http?.authInfo?.clientId, era].join(' ') }] }));
+        s.registerTool('purge', { scopeChallenge: requireScopes('admin') }, () => ({ content: [] }));
+        return s;
+    });
+    const app = new Hono();
+    app.use(async (c: Context, next) => {
+        c.set('authInfo', { token: 't', clientId: 'alice', scopes: ['read'] });
+        await next();
+    });
+    app.all('/mcp', endpoint);
+    const listener = await listenHono(app);
+    const legacy = new Client({ name: 'c', version: '0' });
+    const modern = new Client({ name: 'c', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+
+    try {
+        for (const [text, client] of Object.entries({ 'alice legacy': legacy, 'alice modern': modern })) {
+            await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', listener.baseUrl)));
+
+            const result = await client.callTool({ name: 'whoami' });
+            expect(result.content).toEqual([{ type: 'text', text }]);
+            await expect(client.callTool({ name: 'purge' })).rejects.toThrow(/insufficient.scope/i);
+        }
+    } finally {
+        await legacy.close();
+        await modern.close();
         await listener.close();
     }
 });

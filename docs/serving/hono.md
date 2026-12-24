@@ -80,6 +80,26 @@ event: message
 data: {"result":{"tools":[{"name":"add-note","description":"Append a note","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"text":{"type":"string"}},"required":["text"]}}]},"jsonrpc":"2.0","id":1}
 ```
 
+## Add MCP to an existing app
+
+On an app you already have, use `mcp(factory)` in place of `createMcpHonoApp`. It is `createMcpHandler` plus `Host` and `Origin` validation in one middleware, so your other routes are untouched. It accepts only localhost by default: pass `allowedHosts` when you deploy. Browser clients also need their hostname in `allowedOrigins`, and Hono's `cors()`.
+
+```ts source="../../examples/guides/serving/hono.examples.ts#mcp_mount"
+import { mcp } from '@modelcontextprotocol/hono';
+import { Hono } from 'hono';
+
+const endpoint = mcp(() => new McpServer({ name: 'notes', version: '1.0.0' }), { allowedHosts: ['api.example.com'] });
+
+const api = new Hono<{ Variables: { authInfo: AuthInfo } }>();
+api.use('/mcp', async (c, next) => {
+    c.set('authInfo', await verifyToken(c.req.raw));
+    await next();
+});
+api.all('/mcp', endpoint);
+```
+
+Set `authInfo` on the context before `mcp` runs: handlers read it as `ctx.http.authInfo`, and `requireScopes` checks nothing without it. `mcp` also takes every `createMcpHandler` option, and `endpoint` carries the handler's `notify`, `bus` and `close`.
+
 ## Recap
 
 - One install line, one file: `createMcpHonoApp()` plus one `app.all('/mcp', …)` route over `createMcpHandler(factory).fetch`.
@@ -87,3 +107,4 @@ data: {"result":{"tools":[{"name":"add-note","description":"Append a note","inpu
 - A fresh server instance from your factory serves every request.
 - The default `127.0.0.1` bind validates `Host` and `Origin`; pass `allowedHosts` when binding to `0.0.0.0`.
 - `authInfo` and `parsedBody` travel in `handler.fetch`'s second argument; handlers read auth as `ctx.http.authInfo`.
+- On an app you already have, `app.all('/mcp', mcp(factory))` mounts the handler and the validation on one route.
