@@ -47,3 +47,31 @@ describe('AjvJsonSchemaValidator schemas with $id', () => {
         expect(validate([1]).valid).toBe(false);
     });
 });
+
+describe.each([
+    ['the default engine', () => new AjvJsonSchemaValidator()],
+    ['a caller-supplied engine', () => new AjvJsonSchemaValidator(new Ajv2020({ strict: false }))]
+])('AjvJsonSchemaValidator with %s and a schema that fails to compile', (_name, create) => {
+    const nameId = 'https://example.com/name';
+    // The first $ref makes the default engine compile this in the shared engine too.
+    const broken = { $id, allOf: [{ $ref: nameId }, { $ref: 'https://example.com/missing' }] };
+
+    it('keeps the schema already registered under its $id', () => {
+        const provider = create();
+        provider.getValidator({ $id: nameId, type: 'string' });
+        provider.getValidator(requires('city'));
+        expect(() => provider.getValidator(broken)).toThrow(/can't resolve/);
+
+        for (const schema of [requires('city'), { $ref: $id }]) {
+            const validate = provider.getValidator(schema);
+            expect(validate({ city: 'Paris' }).valid).toBe(true);
+            expect(validate({ country: 'France' }).valid).toBe(false);
+        }
+    });
+
+    it('leaves its $id free for a corrected schema', () => {
+        const provider = create();
+        expect(() => provider.getValidator(broken)).toThrow(/can't resolve/);
+        expect(provider.getValidator(requires('city'))({ city: 'Paris' }).valid).toBe(true);
+    });
+});

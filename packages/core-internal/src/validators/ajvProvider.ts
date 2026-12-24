@@ -44,12 +44,21 @@ function isSameSchema(a: unknown, b: unknown): boolean {
     return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
-// Ajv refuses a second schema under the same $id, so the one it holds is replaced.
-function compileInPlace(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
-    if (schema.$id !== undefined) {
+// Ajv refuses a second schema under the same $id, so the one it holds is replaced, and put back if the new one fails.
+function compileInPlace(schema: JsonSchemaType, engine: AjvLike, replaced?: unknown): AjvValidateFunction {
+    if (replaced !== undefined) {
         engine.removeSchema?.(schema);
     }
-    return engine.compile(schema);
+    try {
+        return engine.compile(schema);
+    } catch (error) {
+        // Ajv keeps a schema that failed to compile, and throws again at each lookup of its $id.
+        engine.removeSchema?.(schema);
+        if (replaced !== undefined) {
+            engine.compile(replaced);
+        }
+        throw error;
+    }
 }
 
 /**
@@ -146,15 +155,17 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
     private _compileWithId(schema: JsonSchemaType, id: string, engine: AjvLike): AjvValidateFunction {
         const registered = engine.getSchema(id);
         if (!registered) {
-            return engine.compile(schema);
+            return compileInPlace(schema, engine);
         }
         // Another schema can carry the same $id: a second tool's, or a newer version of this one.
-        return registered.schema === undefined || isSameSchema(registered.schema, schema) ? registered : this._compileAlone(schema, engine);
+        return registered.schema === undefined || isSameSchema(registered.schema, schema)
+            ? registered
+            : this._compileAlone(schema, engine, registered.schema);
     }
 
-    private _compileAlone(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
+    private _compileAlone(schema: JsonSchemaType, engine: AjvLike, replaced?: unknown): AjvValidateFunction {
         if (this._userAjv) {
-            return compileInPlace(schema, engine);
+            return compileInPlace(schema, engine, replaced);
         }
         let validate = this._compiled.get(schema);
         if (!validate) {
@@ -166,7 +177,7 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
                 if (!(error instanceof Draft7Ajv.MissingRefError && error.missingSchema && engine.getSchema(error.missingRef))) {
                     throw error;
                 }
-                validate = compileInPlace(schema, engine);
+                validate = compileInPlace(schema, engine, replaced);
             }
             this._compiled.set(schema, validate);
         }
