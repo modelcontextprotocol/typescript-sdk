@@ -35,4 +35,33 @@ describe('AjvJsonSchemaValidator schemas without $id', () => {
         const provider = new AjvJsonSchemaValidator(new Ajv2020({ formats: { upper: /^[A-Z]+$/ } }));
         expect(provider.getValidator({ type: 'string', format: 'upper' })('a').valid).toBe(false);
     });
+
+    it('forwards { options } to throwaway engines and caches per schema object', () => {
+        const compile = vi.spyOn(Ajv2020.prototype, 'compile');
+        const provider = new AjvJsonSchemaValidator({
+            options: { useDefaults: true, formats: { upper: /^[A-Z]+$/ } }
+        });
+        const schema = {
+            type: 'object' as const,
+            properties: {
+                code: { type: 'string' as const, format: 'upper', default: 'OK' }
+            }
+        };
+        const first = provider.getValidator<{ code: string }>(schema);
+        const second = provider.getValidator<{ code: string }>(schema);
+        expect(first({})).toEqual({ valid: true, data: { code: 'OK' }, errorMessage: undefined });
+        expect(second({ code: 'bad' }).valid).toBe(false);
+        expect(compile).toHaveBeenCalledTimes(1);
+    });
+
+    it('forwards { options } when resolving a $ref to a registered $id schema', () => {
+        const provider = new AjvJsonSchemaValidator({ options: { useDefaults: true } });
+        provider.getValidator({
+            $id: 'https://example.com/with-default',
+            type: 'object',
+            properties: { role: { type: 'string', default: 'member' } }
+        });
+        const validate = provider.getValidator<{ role: string }>({ $ref: 'https://example.com/with-default' });
+        expect(validate({})).toEqual({ valid: true, data: { role: 'member' }, errorMessage: undefined });
+    });
 });

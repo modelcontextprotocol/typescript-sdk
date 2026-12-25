@@ -22,6 +22,16 @@ function AjvJsonSchemaValidator_default() {
 }
 
 /**
+ * Example: Forward AJV options while keeping per-dialect `$schema` dispatch.
+ */
+function AjvJsonSchemaValidator_withOptions() {
+    //#region AjvJsonSchemaValidator_withOptions
+    const validator = new AjvJsonSchemaValidator({ options: { useDefaults: true } });
+    //#endregion AjvJsonSchemaValidator_withOptions
+    return validator;
+}
+
+/**
  * Example: Custom AJV instance.
  *
  * The SDK bundles ajv internally but does not re-export `Ajv2020` (its type graph tips downstream
