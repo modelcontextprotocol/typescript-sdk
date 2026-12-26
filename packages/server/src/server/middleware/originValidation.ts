@@ -15,7 +15,7 @@
  * do not send one.
  */
 
-import { includesHostname } from './hostHeaderValidation';
+import { includesHostname, normalizeHostname } from './hostHeaderValidation';
 
 export type OriginValidationResult =
     | { ok: true; origin?: string; hostname?: string }
@@ -51,7 +51,7 @@ export function validateOriginHeader(originHeader: string | null | undefined, al
     let scheme: string;
     try {
         const url = new URL(originHeader);
-        hostname = url.hostname;
+        hostname = normalizeHostname(url.hostname);
         scheme = url.protocol;
     } catch {
         return { ok: false, errorCode: 'invalid_origin_header', message: `Invalid Origin header: ${originHeader}`, originHeader };
