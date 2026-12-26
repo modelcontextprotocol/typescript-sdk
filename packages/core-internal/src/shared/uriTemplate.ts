@@ -7,6 +7,19 @@ const MAX_VARIABLE_LENGTH = 1_000_000; // 1MB
 const MAX_TEMPLATE_EXPRESSIONS = 10_000;
 const MAX_REGEX_LENGTH = 1_000_000; // 1MB
 
+// RFC 6570 section 2.3: a list with zero members is undefined.
+const isDefined = (value: string | string[] | undefined): value is string | string[] =>
+    value !== undefined && !(Array.isArray(value) && value.length === 0);
+
+type ExpressionPart = {
+    name: string;
+    operator: string;
+    names: string[];
+    exploded: boolean;
+    // The same name can appear with and without * in one expression, e.g. {;a,a*}.
+    explodedByIndex: boolean[];
+};
+
 export class UriTemplate {
     /**
      * Returns true if the given string contains any URI template expressions.
@@ -25,7 +38,7 @@ export class UriTemplate {
         }
     }
     private readonly template: string;
-    private readonly parts: Array<string | { name: string; operator: string; names: string[]; exploded: boolean }>;
+    private readonly parts: Array<string | ExpressionPart>;
 
     get variableNames(): string[] {
         return this.parts.flatMap(part => (typeof part === 'string' ? [] : part.names));
@@ -41,8 +54,8 @@ export class UriTemplate {
         return this.template;
     }
 
-    private parse(template: string): Array<string | { name: string; operator: string; names: string[]; exploded: boolean }> {
-        const parts: Array<string | { name: string; operator: string; names: string[]; exploded: boolean }> = [];
+    private parse(template: string): Array<string | ExpressionPart> {
+        const parts: Array<string | ExpressionPart> = [];
         let currentText = '';
         let i = 0;
         let expressionCount = 0;
@@ -64,15 +77,17 @@ export class UriTemplate {
                 const expr = template.slice(i + 1, end);
                 const operator = this.getOperator(expr);
                 const exploded = expr.includes('*');
-                const names = this.getNames(expr);
-                const name = names[0]!;
-
-                // Validate variable name length
-                for (const name of names) {
+                const names: string[] = [];
+                const explodedByIndex: boolean[] = [];
+                for (const token of expr.slice(operator.length).split(',')) {
+                    const name = token.replace('*', '').trim();
+                    if (!name) continue;
                     UriTemplate.validateLength(name, MAX_VARIABLE_LENGTH, 'Variable name');
+                    names.push(name);
+                    explodedByIndex.push(token.includes('*'));
                 }
 
-                parts.push({ name, operator, names, exploded });
+                parts.push({ name: names[0]!, operator, names, exploded, explodedByIndex });
                 i = end + 1;
             } else {
                 currentText += template[i];
@@ -88,17 +103,8 @@ export class UriTemplate {
     }
 
     private getOperator(expr: string): string {
-        const operators = ['+', '#', '.', '/', '?', '&'];
+        const operators = ['+', '#', '.', '/', ';', '?', '&'];
         return operators.find(op => expr.startsWith(op)) || '';
-    }
-
-    private getNames(expr: string): string[] {
-        const operator = this.getOperator(expr);
-        return expr
-            .slice(operator.length)
-            .split(',')
-            .map(name => name.replace('*', '').trim())
-            .filter(name => name.length > 0);
     }
 
     private encodeValue(value: string, operator: string): string {
@@ -109,20 +115,12 @@ export class UriTemplate {
         return encodeURIComponent(value);
     }
 
-    private expandPart(
-        part: {
-            name: string;
-            operator: string;
-            names: string[];
-            exploded: boolean;
-        },
-        variables: Variables
-    ): string {
+    private expandPart(part: ExpressionPart, variables: Variables): string {
         if (part.operator === '?' || part.operator === '&') {
             const pairs = part.names
                 .map(name => {
                     const value = variables[name];
-                    if (value === undefined) return '';
+                    if (!isDefined(value)) return '';
                     const encoded = Array.isArray(value)
                         ? value.map(v => this.encodeValue(v, part.operator)).join(',')
                         : this.encodeValue(value.toString(), part.operator);
@@ -135,8 +133,21 @@ export class UriTemplate {
             return separator + pairs.join('&');
         }
 
+        if (part.operator === ';') {
+            return part.names
+                .map((name, index) => {
+                    const value = variables[name];
+                    if (!isDefined(value)) return '';
+                    const encoded = (Array.isArray(value) ? value : [value]).map(v => this.encodeValue(v, part.operator));
+                    // Exploded, each list member becomes its own parameter.
+                    const values = part.explodedByIndex[index] ? encoded : [encoded.join(',')];
+                    return values.map(v => (v ? `;${name}=${v}` : `;${name}`)).join('');
+                })
+                .join('');
+        }
+
         if (part.names.length > 1) {
-            const values = part.names.map(name => variables[name]).filter(v => v !== undefined);
+            const values = part.names.map(name => variables[name]).filter(v => isDefined(v));
             if (values.length === 0) return '';
             const items = values.map(v => (Array.isArray(v) ? v[0] : v));
             if (part.operator !== '' || part.exploded) return items.join(',');
@@ -145,7 +156,7 @@ export class UriTemplate {
         }
 
         const value = variables[part.name];
-        if (value === undefined) return '';
+        if (!isDefined(value)) return '';
 
         const values = Array.isArray(value) ? value : [value];
         const encoded = values.map(v => this.encodeValue(v, part.operator));
@@ -205,12 +216,7 @@ export class UriTemplate {
         return this.escapeRegExp(literal).replaceAll(/[^!-~\uD800-\uDFFF]/gu, char => `(?:${char}|${encodeURIComponent(char)})`);
     }
 
-    private partToRegExp(part: {
-        name: string;
-        operator: string;
-        names: string[];
-        exploded: boolean;
-    }): Array<{ pattern: string; name: string; splitInto?: string[] }> {
+    private partToRegExp(part: ExpressionPart): Array<{ pattern: string; name: string; splitInto?: string[] }> {
         const patterns: Array<{ pattern: string; name: string }> = [];
 
         // Validate variable name length for matching
@@ -224,6 +230,16 @@ export class UriTemplate {
                 const prefix = i === 0 ? '\\' + part.operator : '&';
                 patterns.push({
                     pattern: prefix + this.escapeRegExp(name) + '=([^&]+)',
+                    name
+                });
+            }
+            return patterns;
+        }
+
+        if (part.operator === ';') {
+            for (const name of part.names) {
+                patterns.push({
+                    pattern: ';' + this.escapeRegExp(name) + '(?:=([^;/?#]*))?',
                     name
                 });
             }
@@ -294,7 +310,8 @@ export class UriTemplate {
         const result: Variables = {};
         for (const [i, name_] of names.entries()) {
             const { name, exploded, splitInto } = name_!;
-            const value = match[i + 1]!;
+            // A `;` parameter expanded from an empty string has no `=` group.
+            const value = match[i + 1] ?? '';
             if (splitInto) {
                 for (const [j, item] of value.split(',').entries()) result[splitInto[j]!] = item;
                 continue;

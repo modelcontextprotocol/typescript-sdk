@@ -85,6 +85,54 @@ describe('UriTemplate', () => {
         });
     });
 
+    describe('path-style parameter expansion', () => {
+        it('should add ; prefix and name=value format', () => {
+            const template = new UriTemplate('file:///docs{;lang,version}');
+            expect(template.variableNames).toEqual(['lang', 'version']);
+            expect(template.expand({ lang: 'en', version: '2' })).toBe('file:///docs;lang=en;version=2');
+            expect(template.match('file:///docs;lang=en;version=2')).toEqual({ lang: 'en', version: '2' });
+        });
+
+        it('should follow the RFC 6570 section 3.2.7 examples', () => {
+            const variables = { x: '1024', y: '768', empty: '', list: ['red', 'green', 'blue'] };
+            expect(new UriTemplate('{;x,y}').expand(variables)).toBe(';x=1024;y=768');
+            expect(new UriTemplate('{;x,y,empty}').expand(variables)).toBe(';x=1024;y=768;empty');
+            expect(new UriTemplate('{;x,y,undef}').expand(variables)).toBe(';x=1024;y=768');
+            expect(new UriTemplate('{;list}').expand(variables)).toBe(';list=red,green,blue');
+            expect(new UriTemplate('{;list*}').expand(variables)).toBe(';list=red;list=green;list=blue');
+        });
+
+        it('should explode only the variables marked with *', () => {
+            const template = new UriTemplate('{;a,b*}');
+            const uri = template.expand({ a: ['x', 'y'], b: ['z'] });
+            expect(uri).toBe(';a=x,y;b=z');
+            expect(template.match(uri)).toEqual({ a: ['x', 'y'], b: 'z' });
+        });
+
+        it('should apply * to each occurrence of a repeated variable independently', () => {
+            const variables = { a: ['x', 'y'] };
+            expect(new UriTemplate('{;a,a*}').expand(variables)).toBe(';a=x,y;a=x;a=y');
+            expect(new UriTemplate('{;a*,a}').expand(variables)).toBe(';a=x;a=y;a=x,y');
+        });
+
+        it('should match a parameter that expands without a value', () => {
+            const template = new UriTemplate('{;x,empty}');
+            expect(template.match(template.expand({ x: '1024', empty: '' }))).toEqual({ x: '1024', empty: '' });
+        });
+    });
+
+    describe('empty list expansion', () => {
+        it('should treat a list with zero members as undefined', () => {
+            expect(new UriTemplate('{/segments}').expand({ segments: [] })).toBe('');
+            expect(new UriTemplate('/search{?tags}').expand({ tags: [] })).toBe('/search');
+            expect(new UriTemplate('/search{?q}{&tags}').expand({ q: 'mcp', tags: [] })).toBe('/search?q=mcp');
+            expect(new UriTemplate('X{.list}').expand({ list: [] })).toBe('X');
+            expect(new UriTemplate('X{#list}').expand({ list: [] })).toBe('X');
+            expect(new UriTemplate('X{;list}').expand({ list: [] })).toBe('X');
+            expect(new UriTemplate('{x,list}').expand({ x: '1024', list: [] })).toBe('1024');
+        });
+    });
+
     describe('matching', () => {
         it('should match spaces and non-ASCII literal text as written or percent-encoded', () => {
             const template = new UriTemplate('notes:le café/{page}');

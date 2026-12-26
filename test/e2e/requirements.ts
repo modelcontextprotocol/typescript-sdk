@@ -919,6 +919,11 @@ export const REQUIREMENTS: Record<string, Requirement> = {
         behavior:
             'A resource template with spaces or non-ASCII characters in a fixed URI segment serves URIs that spell them as written or percent-encoded.'
     },
+    'typescript:resources:read:template-path-style': {
+        source: 'sdk',
+        behavior:
+            'A resource template with an RFC 6570 path-style expression such as {;lang,version} passes each ;name=value parameter to the resource function.'
+    },
     'typescript:resources:read:template-multi-variable': {
         source: 'sdk',
         behavior: 'Each variable of an {a,b} expression reaches the resource function, and trailing ones may be omitted.'
