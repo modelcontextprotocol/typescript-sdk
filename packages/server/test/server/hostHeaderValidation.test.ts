@@ -19,4 +19,14 @@ describe('validateHostHeader', () => {
         expect(validateHostHeader('evil.example.com.', localhostAllowedHostnames()).ok).toBe(false);
         expect(validateHostHeader('localhost.evil.example.com.', localhostAllowedHostnames()).ok).toBe(false);
     });
+
+    it('strips only one trailing dot', () => {
+        expect(validateHostHeader('localhost..:3000', localhostAllowedHostnames()).ok).toBe(false);
+        expect(validateHostHeader('example.com..', ['example.com']).ok).toBe(false);
+        expect(validateHostHeader('example.com', ['example.com..']).ok).toBe(false);
+    });
+
+    it('allows the percent-encoded trailing dot the URL parser decodes', () => {
+        expect(validateHostHeader('localhost%2E:3000', localhostAllowedHostnames()).ok).toBe(true);
+    });
 });

@@ -12,13 +12,18 @@ export type HostHeaderValidationResult =
           hostname?: string;
       };
 
+/**
+ * Whether `hostname` is on the allowlist. Callers pass the parsed hostname
+ * already run through `normalizeHostname` exactly once, so it is not
+ * normalized again here — a second pass would also accept `localhost..`,
+ * stripping one dot in the caller and another here. Allowlist entries are
+ * normalized (once) so `example.com.` in config matches `example.com`.
+ */
 export function includesHostname(allowedHostnames: string[], hostname: string): boolean {
     // Untyped callers can pass a lone hostname, or an entry from an unset environment variable.
     return [allowedHostnames]
         .flat()
-        .some(
-            allowed => typeof allowed === 'string' && normalizeHostname(allowed).toLowerCase() === normalizeHostname(hostname).toLowerCase()
-        );
+        .some(allowed => typeof allowed === 'string' && normalizeHostname(allowed).toLowerCase() === hostname.toLowerCase());
 }
 
 /**

@@ -26,6 +26,7 @@ describe('validateOriginHeader', () => {
         expect(validateOriginHeader('https://example.com', ['example.com.']).ok).toBe(true);
         expect(validateOriginHeader('https://example.com', ['EXAMPLE.COM.']).ok).toBe(true);
         expect(validateOriginHeader('https://evil.example.com.', localhostAllowedOrigins()).ok).toBe(false);
+        expect(validateOriginHeader('http://localhost..:3000', localhostAllowedOrigins()).ok).toBe(false);
     });
 
     it('rejects origins whose hostname is not on the allowlist', () => {
