@@ -8,6 +8,7 @@ import {
     CLIENT_INFO_META_KEY,
     InMemoryTransport,
     PROTOCOL_VERSION_META_KEY,
+    ProtocolError,
     setNegotiatedProtocolVersion
 } from '@modelcontextprotocol/core-internal';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -35,7 +36,7 @@ const request = (method: string, params: Record<string, unknown>): JSONRPCReques
     }
 });
 
-const auth = (clientId: string, sub?: string): AuthInfo => ({
+const auth = (clientId: string, sub?: string | number): AuthInfo => ({
     token: 't',
     clientId,
     scopes: [],
@@ -72,6 +73,15 @@ describe('TasksExtension principal', () => {
         expect((await call(tasks, 'tasks/get', { taskId }, auth('other-app', 'alice'))).error).toMatchObject({ code: -32_602 });
     });
 
+    it('keeps users apart when the subject is a number', async () => {
+        store = new InMemoryTaskStore();
+        const tasks = new TasksExtension(store);
+        const created = await call(tasks, 'tools/call', { name: 'job', arguments: {} }, auth('shared-app', 1));
+        const taskId = created.result?.['taskId'] as string;
+        expect((await call(tasks, 'tasks/get', { taskId }, auth('shared-app', 1))).result).toMatchObject({ taskId });
+        expect((await call(tasks, 'tasks/get', { taskId }, auth('shared-app', 2))).error).toMatchObject({ code: -32_602 });
+    });
+
     it('uses the principal option when given', async () => {
         store = new InMemoryTaskStore();
         const tasks = new TasksExtension(store, { principal: ctx => ctx.http?.authInfo?.extra?.['tenant'] as string | undefined });
@@ -80,6 +90,17 @@ describe('TasksExtension principal', () => {
         const taskId = created.result?.['taskId'] as string;
         expect((await call(tasks, 'tasks/get', { taskId }, tenant('acme'))).result).toMatchObject({ taskId });
         expect((await call(tasks, 'tasks/get', { taskId }, tenant('globex'))).error).toMatchObject({ code: -32_602 });
+    });
+});
+
+describe('tasks/get', () => {
+    it('carries the message of a task that was failed with a ProtocolError', async () => {
+        const store = new InMemoryTaskStore();
+        const { taskId } = await store.create({ ttlMs: null });
+        await store.handle(taskId).fail(new ProtocolError(-32_603, 'upstream is down', { retry: true }));
+        const { result } = await call(new TasksExtension(store), 'tasks/get', { taskId });
+        expect(result?.['error']).toEqual({ code: -32_603, message: 'upstream is down', data: { retry: true } });
+        store.close();
     });
 });
 

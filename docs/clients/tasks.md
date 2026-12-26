@@ -27,7 +27,7 @@ The client declares `io.modelcontextprotocol/tasks` in the capabilities envelope
 
 ## Call a tool that may become a task
 
-`tasks.callTool` returns a discriminated outcome: a task handle to follow, or the ordinary result for tools that answered synchronously.
+`tasks.callTool` returns a discriminated outcome: a task handle to follow, or the ordinary result for tools that answered synchronously. Use it for every tool call on this client: the server may answer any call with a task, and `client.callTool` then throws without the task id while the work keeps running.
 
 Around the request it does what `client.callTool` does: it mirrors `x-mcp-header` arguments into `Mcp-Param-*` headers and takes the same `toolDefinition` option. It checks `structuredContent` against the tool's `outputSchema` too: on a synchronous result straight away, and on a task's final result when `tasks.get` or `tasks.waitFor` on the same extension sees it completed. A mismatch throws. A task picked up by its id alone, such as after a restart, is not checked, because the client no longer knows which tool started it.
 
@@ -42,9 +42,11 @@ if (outcome.kind === 'result') {
 
 ## Poll to the end
 
-`waitFor` polls `tasks/get` at the server's suggested `pollIntervalMs` until the task is terminal. Every snapshot passes through `onUpdate`, which is where an `input_required` task gets answered. A server may still list a request just after you answered it; a key is used once per task, so skip keys you have answered before asking the user again.
+`waitFor` polls `tasks/get` at the server's suggested `pollIntervalMs` until the task is terminal. Every snapshot passes through `onUpdate`, which is where an `input_required` task gets answered. The client's request handlers, such as `elicitation/create`, are not called for a task. A server may still list a request just after you answered it; a key is used once per task, so skip keys you have answered before asking the user again.
 
 ```ts
+if (outcome.kind !== 'task') throw new Error('expected a task');
+
 const done = await tasks.waitFor(outcome.task.taskId, {
     signal: controller.signal,
     onUpdate: async task => {

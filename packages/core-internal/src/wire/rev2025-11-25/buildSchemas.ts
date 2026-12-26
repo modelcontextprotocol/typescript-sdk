@@ -28,6 +28,7 @@
 import * as z from 'zod/v4';
 
 import type { JSONObject, JSONValue } from '../../types/types';
+import { arrayOf, limitIssues, recordOf } from '../lists';
 import { normalizeContentlessToolResult, TOOL_RESULT_FOREIGN_FAMILY_KEYS } from '../resultFamilies';
 
 function build() {
@@ -35,8 +36,18 @@ function build() {
      * Building blocks
      * ─────────────────────────────────────────────────────────────────────────── */
 
+    // JSON.parse returns Infinity for out-of-range numbers, which z.number() rejects.
+    const JSONNumberSchema = z
+        .any()
+        .refine(value => typeof value === 'number' && !Number.isNaN(value))
+        .meta({ type: 'number' });
     const JSONValueSchema: z.ZodType<JSONValue, JSONValue> = z.lazy(() =>
-        z.union([z.string(), z.number(), z.boolean(), z.null(), z.record(z.string(), JSONValueSchema), z.array(JSONValueSchema)])
+        z
+            .union([z.string(), JSONNumberSchema, z.boolean(), z.null(), z.record(z.string(), JSONValueSchema), z.array(JSONValueSchema)])
+            .check(ctx => {
+                // Like a type error, a rejected value skips later refinements.
+                for (const issue of ctx.issues) Object.assign(issue, { continue: false });
+            })
     );
     const JSONObjectSchema: z.ZodType<JSONObject, JSONObject> = z.record(z.string(), JSONValueSchema);
 
@@ -186,7 +197,7 @@ function build() {
          *
          * If not provided, the client should assume that the icon can be used at any size.
          */
-        sizes: z.array(z.string()).optional(),
+        sizes: arrayOf(z.string()).optional(),
         /**
          * Optional specifier for the theme this icon is designed for. `light` indicates
          * the icon is designed to be used with a light background, and `dark` indicates
@@ -213,7 +224,7 @@ function build() {
          * - `image/svg+xml` - SVG images (scalable but requires security precautions)
          * - `image/webp` - WebP images (modern, efficient format)
          */
-        icons: z.array(IconSchema).optional()
+        icons: arrayOf(IconSchema).optional()
     });
 
     /**
@@ -260,7 +271,8 @@ function build() {
         z.object({
             applyDefaults: z.boolean().optional()
         }),
-        JSONObjectSchema
+        // The left side already returns applyDefaults.
+        JSONObjectSchema.overwrite(({ applyDefaults: _applyDefaults, ...rest }) => rest)
     );
 
     const ElicitationCapabilitySchema = z.preprocess(
@@ -275,7 +287,8 @@ function build() {
                 form: FormElicitationCapabilitySchema.optional(),
                 url: JSONObjectSchema.optional()
             }),
-            JSONObjectSchema.optional()
+            // The left side already returns form and url.
+            JSONObjectSchema.overwrite(({ form: _form, url: _url, ...rest }) => rest).optional()
         )
     );
 
@@ -356,7 +369,7 @@ function build() {
         /**
          * Experimental, non-standard capabilities that the client supports.
          */
-        experimental: z.record(z.string(), JSONObjectSchema).optional(),
+        experimental: recordOf(JSONObjectSchema).optional(),
         /**
          * Present if the client supports sampling from an LLM.
          *
@@ -405,7 +418,7 @@ function build() {
         /**
          * Extensions that the client supports. Keys are extension identifiers (vendor-prefix/extension-name).
          */
-        extensions: z.record(z.string(), JSONObjectSchema).optional()
+        extensions: recordOf(JSONObjectSchema).optional()
     });
 
     const InitializeRequestParamsSchema = BaseRequestParamsSchema.extend({
@@ -431,7 +444,7 @@ function build() {
         /**
          * Experimental, non-standard capabilities that the server supports.
          */
-        experimental: z.record(z.string(), JSONObjectSchema).optional(),
+        experimental: recordOf(JSONObjectSchema).optional(),
         /**
          * Present if the server supports sending log messages to the client.
          *
@@ -491,7 +504,7 @@ function build() {
         /**
          * Extensions that the server supports. Keys are extension identifiers (vendor-prefix/extension-name).
          */
-        extensions: z.record(z.string(), JSONObjectSchema).optional()
+        extensions: recordOf(JSONObjectSchema).optional()
     });
 
     /**
@@ -649,7 +662,7 @@ function build() {
         /**
          * Intended audience(s) for the resource.
          */
-        audience: z.array(RoleSchema).optional(),
+        audience: arrayOf(RoleSchema).optional(),
 
         /**
          * Importance hint for the resource, from 0 (least) to 1 (most).
@@ -750,7 +763,7 @@ function build() {
      * The server's response to a {@linkcode ListResourcesRequest | resources/list} request from the client.
      */
     const ListResourcesResultSchema = PaginatedResultSchema.extend({
-        resources: z.array(ResourceSchema)
+        resources: arrayOf(ResourceSchema)
     });
 
     /**
@@ -764,7 +777,7 @@ function build() {
      * The server's response to a {@linkcode ListResourceTemplatesRequest | resources/templates/list} request from the client.
      */
     const ListResourceTemplatesResultSchema = PaginatedResultSchema.extend({
-        resourceTemplates: z.array(ResourceTemplateSchema)
+        resourceTemplates: arrayOf(ResourceTemplateSchema)
     });
 
     const ResourceRequestParamsSchema = BaseRequestParamsSchema.extend({
@@ -793,7 +806,7 @@ function build() {
      * The server's response to a {@linkcode ReadResourceRequest | resources/read} request from the client.
      */
     const ReadResourceResultSchema = ResultSchema.extend({
-        contents: z.array(z.union([TextResourceContentsSchema, BlobResourceContentsSchema]))
+        contents: arrayOf(z.union([TextResourceContentsSchema, BlobResourceContentsSchema]))
     });
 
     /**
@@ -872,7 +885,7 @@ function build() {
         /**
          * A list of arguments to use for templating the prompt.
          */
-        arguments: z.optional(z.array(PromptArgumentSchema)),
+        arguments: z.optional(arrayOf(PromptArgumentSchema)),
         /**
          * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
          * for notes on `_meta` usage.
@@ -891,7 +904,7 @@ function build() {
      * The server's response to a {@linkcode ListPromptsRequest | prompts/list} request from the client.
      */
     const ListPromptsResultSchema = PaginatedResultSchema.extend({
-        prompts: z.array(PromptSchema)
+        prompts: arrayOf(PromptSchema)
     });
 
     /**
@@ -905,7 +918,7 @@ function build() {
         /**
          * Arguments to use for templating the prompt.
          */
-        arguments: z.record(z.string(), z.string()).optional()
+        arguments: recordOf(z.string()).optional()
     });
     /**
      * Used by the client to get a prompt provided by the server.
@@ -1074,7 +1087,7 @@ function build() {
          * An optional description for the prompt.
          */
         description: z.string().optional(),
-        messages: z.array(PromptMessageSchema)
+        messages: arrayOf(PromptMessageSchema)
     });
 
     /**
@@ -1172,8 +1185,8 @@ function build() {
         inputSchema: z
             .object({
                 type: z.literal('object'),
-                properties: z.record(z.string(), JSONValueSchema).optional(),
-                required: z.array(z.string()).optional()
+                properties: recordOf(JSONValueSchema).optional(),
+                required: arrayOf(z.string()).optional()
             })
             .catchall(z.unknown()),
         /**
@@ -1184,8 +1197,8 @@ function build() {
         outputSchema: z
             .object({
                 type: z.literal('object'),
-                properties: z.record(z.string(), JSONValueSchema).optional(),
-                required: z.array(z.string()).optional()
+                properties: recordOf(JSONValueSchema).optional(),
+                required: arrayOf(z.string()).optional()
             })
             .catchall(z.unknown())
             .optional(),
@@ -1216,7 +1229,7 @@ function build() {
      * The server's response to a {@linkcode ListToolsRequest | tools/list} request from the client.
      */
     const ListToolsResultSchema = PaginatedResultSchema.extend({
-        tools: z.array(ToolSchema)
+        tools: arrayOf(ToolSchema)
     });
 
     /**
@@ -1229,7 +1242,7 @@ function build() {
          * If the `Tool` does not define an outputSchema, this field MUST be present in the result.
          * Required on the wire per the specification (it may be an empty array).
          */
-        content: z.array(ContentBlockSchema),
+        content: arrayOf(ContentBlockSchema),
 
         /**
          * An object containing structured tool output.
@@ -1379,7 +1392,7 @@ function build() {
         /**
          * Optional hints to use for model selection.
          */
-        hints: z.array(ModelHintSchema).optional(),
+        hints: arrayOf(ModelHintSchema).optional(),
         /**
          * How much to prioritize cost when selecting a model.
          */
@@ -1422,7 +1435,7 @@ function build() {
     const ToolResultContentSchema = z.object({
         type: z.literal('tool_result'),
         toolUseId: z.string().describe('The unique identifier for the corresponding tool call.'),
-        content: z.array(ContentBlockSchema),
+        content: arrayOf(ContentBlockSchema),
         structuredContent: z.object({}).loose().optional(),
         isError: z.boolean().optional(),
 
@@ -1468,7 +1481,7 @@ function build() {
      */
     const SamplingMessageSchema = z.object({
         role: RoleSchema,
-        content: z.union([SamplingMessageContentBlockSchema, z.array(SamplingMessageContentBlockSchema)]),
+        content: z.union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)]),
         /**
          * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
          * for notes on `_meta` usage.
@@ -1484,7 +1497,7 @@ function build() {
      * provider APIs directly.
      */
     const CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
-        messages: z.array(SamplingMessageSchema),
+        messages: arrayOf(SamplingMessageSchema),
         /**
          * The server's preferences for which model to select. The client MAY modify or omit this request.
          */
@@ -1512,7 +1525,7 @@ function build() {
          * The client MAY choose to sample fewer tokens than the requested maximum.
          */
         maxTokens: z.number().int(),
-        stopSequences: z.array(z.string()).optional(),
+        stopSequences: arrayOf(z.string()).optional(),
         /**
          * Optional metadata to pass through to the LLM provider. The format of this metadata is provider-specific.
          */
@@ -1521,7 +1534,7 @@ function build() {
          * Tools that the model may use during generation.
          * The client MUST return an error if this field is provided but `ClientCapabilities`.`sampling.tools` is not declared.
          */
-        tools: z.array(ToolSchema).optional(),
+        tools: arrayOf(ToolSchema).optional(),
         /**
          * Controls how the model uses tools.
          * The client MUST return an error if this field is provided but `ClientCapabilities`.`sampling.tools` is not declared.
@@ -1602,7 +1615,7 @@ function build() {
         /**
          * Response content. May be a single block or array. May include `ToolUseContent` if `stopReason` is `"toolUse"`.
          */
-        content: z.union([SamplingMessageContentBlockSchema, z.array(SamplingMessageContentBlockSchema)])
+        content: z.union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)])
     });
 
     /* Elicitation */
@@ -1648,7 +1661,7 @@ function build() {
         type: z.literal('string'),
         title: z.string().optional(),
         description: z.string().optional(),
-        enum: z.array(z.string()),
+        enum: arrayOf(z.string()),
         default: z.string().optional()
     });
 
@@ -1659,7 +1672,7 @@ function build() {
         type: z.literal('string'),
         title: z.string().optional(),
         description: z.string().optional(),
-        oneOf: z.array(
+        oneOf: arrayOf(
             z.object({
                 const: z.string(),
                 title: z.string()
@@ -1676,8 +1689,8 @@ function build() {
         type: z.literal('string'),
         title: z.string().optional(),
         description: z.string().optional(),
-        enum: z.array(z.string()),
-        enumNames: z.array(z.string()).optional(),
+        enum: arrayOf(z.string()),
+        enumNames: arrayOf(z.string()).optional(),
         default: z.string().optional()
     });
 
@@ -1695,9 +1708,9 @@ function build() {
         maxItems: z.number().optional(),
         items: z.object({
             type: z.literal('string'),
-            enum: z.array(z.string())
+            enum: arrayOf(z.string())
         }),
-        default: z.array(z.string()).optional()
+        default: arrayOf(z.string()).optional()
     });
 
     /**
@@ -1710,14 +1723,14 @@ function build() {
         minItems: z.number().optional(),
         maxItems: z.number().optional(),
         items: z.object({
-            anyOf: z.array(
+            anyOf: arrayOf(
                 z.object({
                     const: z.string(),
                     title: z.string()
                 })
             )
         }),
-        default: z.array(z.string()).optional()
+        default: arrayOf(z.string()).optional()
     });
 
     /**
@@ -1756,8 +1769,8 @@ function build() {
         requestedSchema: z
             .object({
                 type: z.literal('object'),
-                properties: z.record(z.string(), PrimitiveSchemaDefinitionSchema),
-                required: z.array(z.string()).optional()
+                properties: recordOf(PrimitiveSchemaDefinitionSchema),
+                required: arrayOf(z.string()).optional()
             })
             .catchall(z.unknown())
     });
@@ -1841,7 +1854,7 @@ function build() {
          */
         content: z.preprocess(
             val => (val === null ? undefined : val),
-            z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional()
+            recordOf(z.union([z.string(), z.number(), z.boolean(), arrayOf(z.string())])).optional()
         )
     });
 
@@ -1891,7 +1904,7 @@ function build() {
                 /**
                  * Previously-resolved variables in a URI template or prompt.
                  */
-                arguments: z.record(z.string(), z.string()).optional()
+                arguments: recordOf(z.string()).optional()
             })
             .optional()
     });
@@ -1911,7 +1924,7 @@ function build() {
             /**
              * An array of completion values. Must not exceed 100 items.
              */
-            values: z.array(z.string()).max(100),
+            values: limitIssues(z.array(z.string()).max(100)),
             /**
              * The total number of completion options available. This can exceed the number of values actually sent in the response.
              */
@@ -1968,7 +1981,7 @@ function build() {
      * tool parameters, resource URIs, or configuration.
      */
     const ListRootsResultSchema = ResultSchema.extend({
-        roots: z.array(RootSchema)
+        roots: arrayOf(RootSchema)
     });
 
     /**
@@ -2122,7 +2135,7 @@ function build() {
      * @deprecated 2025-11-25 wire vocabulary with no SDK runtime; kept importable for interoperability only.
      */
     const ListTasksResultSchema = PaginatedResultSchema.extend({
-        tasks: z.array(TaskSchema)
+        tasks: arrayOf(TaskSchema)
     });
 
     /**

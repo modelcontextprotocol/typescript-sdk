@@ -106,6 +106,21 @@ describe('TasksClientExtension', () => {
         await client.close();
     });
 
+    it('rejects a malformed tool result from a 2025-11-25 server, as client.callTool does', async () => {
+        const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+        serverTx.onmessage = message => {
+            const { id, method } = message as { id?: number; method?: string };
+            if (id === undefined) return;
+            const initialized = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 's', version: '1' } };
+            void serverTx.send({ jsonrpc: '2.0', id, result: method === 'initialize' ? initialized : { content: 'hi' } });
+        };
+        const tasks = new TasksClientExtension();
+        const client = new Client({ name: 'c', version: '1' }, { extensions: [tasks] });
+        await client.connect(clientTx);
+        await expect(tasks.callTool({ name: 'fast' })).rejects.toThrow(/Invalid result/);
+        await client.close();
+    });
+
     it('waitFor polls at the task interval, reports input_required, and resolves on the terminal snapshot', async () => {
         const { client, tasks, pollCount } = await scriptedServer([
             { status: 'working', statusMessage: 'starting' },
@@ -201,6 +216,15 @@ describe('TasksClientExtension', () => {
         await expect(tasks.callTool({ name: 'fast', arguments: {} }, { toolDefinition: counted('fast') })).rejects.toThrow(
             /has an output schema but did not return structured content/
         );
+        await client.close();
+    });
+
+    it('checks the final result of a task even when it carries resultType input_required', async () => {
+        const { client, tasks } = await scriptedServer([
+            { status: 'completed', result: { resultType: 'input_required', content: [], structuredContent: { n: 'one' } } }
+        ]);
+        await tasks.callTool({ name: 'slow', arguments: {} }, { toolDefinition: counted('slow') });
+        await expect(tasks.waitFor('t-1')).rejects.toThrow(/output schema/);
         await client.close();
     });
 

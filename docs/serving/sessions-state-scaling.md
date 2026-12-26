@@ -94,7 +94,7 @@ On shutdown, close every stored transport — `for (const { transport } of sessi
 
 A sessionful client holds a `GET` SSE stream open for server notifications, and anything sent while that connection is down is lost. An **event store** closes the gap: with one configured, the transport stamps every SSE message with an event id from the store before sending it.
 
-`EventStore` is a two-method contract — `storeEvent(streamId, message)` persists a message and returns its event id; `replayEventsAfter(lastEventId, { send })` re-sends every later message on that stream. Implement it over storage every node can reach (`databaseEventStore` here) and pass it next to `sessionIdGenerator`.
+`EventStore` is a two-method contract — `storeEvent(streamId, message)` persists a message and returns its event id; `replayEventsAfter(lastEventId, { send })` re-sends every later message on that stream only and returns its `streamId` unchanged. Implement it over storage every node can reach (`databaseEventStore` here) and pass it next to `sessionIdGenerator`.
 
 ```ts source="../../examples/guides/serving/sessions-state-scaling.examples.ts#resumability_eventStore"
 const transport = new NodeStreamableHTTPServerTransport({
