@@ -70,7 +70,7 @@ export function createClientCredentialsAuthServer(options: ClientCredentialsAuth
 
     const app = express();
     app.use(cors());
-    app.use(express.urlencoded({ extended: false }));
+    app.use(express.urlencoded({ extended: false, inflate: false }));
 
     app.get('/.well-known/oauth-authorization-server', (_req, res) => {
         res.json(metadata);

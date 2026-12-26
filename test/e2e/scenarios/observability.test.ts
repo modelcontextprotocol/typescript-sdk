@@ -33,14 +33,14 @@ afterAll(async () => {
 verifies('protocol:meta:trace-context-otel', async ({ transport }: TestArgs) => {
     const handlerSaw: { traceparent?: unknown; activeSpanId?: string }[] = [];
     const makeServer = () => {
-        const s = new McpServer({ name: 's', version: '0' });
+        const s = new McpServer({ name: 's', version: '0' }, { openTelemetry: true });
         s.registerTool('traced', { inputSchema: z.object({}) }, (_args, ctx) => {
             handlerSaw.push({ traceparent: ctx.mcpReq._meta?.traceparent, activeSpanId: trace.getActiveSpan()?.spanContext().spanId });
             return { content: [{ type: 'text', text: 'ok' }] };
         });
         return s;
     };
-    const client = new Client({ name: 'c', version: '0' });
+    const client = new Client({ name: 'c', version: '0' }, { openTelemetry: true });
     await using _ = await wire(transport, makeServer, client);
     exporter.reset();
 

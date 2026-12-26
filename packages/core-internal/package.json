@@ -1,7 +1,7 @@
 {
     "name": "@modelcontextprotocol/core-internal",
     "private": true,
-    "version": "2.0.5",
+    "version": "2.2.0",
     "description": "Model Context Protocol implementation for TypeScript - Core package",
     "license": "Apache-2.0",
     "author": "Anthropic, PBC (https://anthropic.com)",
@@ -37,6 +37,10 @@
             "types": "./src/ext/skills/index.ts",
             "import": "./src/ext/skills/index.ts"
         },
+        "./ext/events": {
+            "types": "./src/ext/events/index.ts",
+            "import": "./src/ext/events/index.ts"
+        },
         "./validators/ajv": {
             "types": "./src/validators/ajvProvider.ts",
             "import": "./src/validators/ajvProvider.ts"
@@ -56,7 +60,7 @@
     },
     "dependencies": {
         "@modelcontextprotocol/core": "workspace:*",
-        "@opentelemetry/api": "catalog:otel",
+        "@opentelemetry/api": "catalog:runtimeShared",
         "content-type": "catalog:runtimeShared",
         "json-schema-typed": "catalog:runtimeShared",
         "zod": "catalog:runtimeShared"

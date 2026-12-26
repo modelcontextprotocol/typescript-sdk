@@ -13,6 +13,8 @@ import type { BaseContext, InferHandlerResult, Protocol } from './protocol';
 interface ExtensionState {
     /** Ids of the installed extensions; their capability entries belong to them. */
     readonly owned: ReadonlySet<string>;
+    /** The installed extensions, including those whose `setup` has not run yet. */
+    readonly extensions: readonly { readonly id: string }[];
     /** Pending while a `setup` is unfinished, and kept when one fails; `connect` waits for it. */
     ready?: Promise<void>;
     /** The extension whose capability entry is being written. */
@@ -61,19 +63,45 @@ export function writeExtensionCapability(
     }
 }
 
+const CLIENT_OUTGOING_METHODS = [
+    'completion/complete',
+    'logging/setLevel',
+    'prompts/get',
+    'prompts/list',
+    'resources/list',
+    'resources/read',
+    'resources/subscribe',
+    'resources/templates/list',
+    'resources/unsubscribe',
+    'tools/call',
+    'tools/list'
+] as const;
+
+/** The core requests only a client sends, less the handshake and the `subscriptions/listen` stream. */
+export type ClientOutgoingMethod = (typeof CLIENT_OUTGOING_METHODS)[number];
+
+export function isClientOutgoingMethod(method: string): boolean {
+    return (CLIENT_OUTGOING_METHODS as readonly string[]).includes(method);
+}
+
 /**
  * Throws a `TypeError` for a method `use()` and `ctx.use` could never wrap on
  * this side: a core notification, `subscriptions/listen` on a server (the HTTP
- * and stdio entries answer it), or a core request this side is never sent.
+ * and stdio entries answer it), or a core request this side neither receives
+ * nor sends through middleware.
  */
 export function assertWrappable(side: 'server' | 'client', method: string): void {
     if (side === 'server' && method === 'subscriptions/listen') {
         throw new TypeError('use: subscriptions/listen is answered by the HTTP and stdio entries before middleware runs');
     }
     if (isSpecNotificationMethod(method)) {
-        throw new TypeError(`use: "${method}" is a notification; use() wraps requests this ${side} receives`);
+        throw new TypeError(`use: "${method}" is a notification; use() wraps requests`);
     }
     if (isSpecRequestMethod(method) && !isCoreRequestReceivedBy(side, method)) {
+        if (side === 'client') {
+            if (isClientOutgoingMethod(method)) return;
+            throw new TypeError(`use: this client sends "${method}" without running middleware`);
+        }
         throw new TypeError(`use: this ${side} never receives "${method}"; use() wraps requests this ${side} receives`);
     }
 }
@@ -104,7 +132,7 @@ export function installExtensions<E extends { readonly id: string; setup(ctx: C)
     }
     if (ids.size === 0) return;
 
-    const state: ExtensionState = { owned: ids };
+    const state: ExtensionState = { owned: ids, extensions: [...extensions] };
     states.set(protocol, state);
     const setUp = (extension: E): void | PromiseLike<void> => {
         writeExtensionCapability(protocol, extension.id, {}, register);
