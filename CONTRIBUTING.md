@@ -129,10 +129,10 @@ Quick start:
 
 ```bash
 # Run any story's server
-pnpm --filter @mcp-examples/tools server -- --http --port 3000
+pnpm --filter @mcp-examples/tools run server -- --http --port 3000
 
 # Run its client (in another terminal)
-pnpm --filter @mcp-examples/tools client -- --http http://127.0.0.1:3000/
+pnpm --filter @mcp-examples/tools client -- --http http://127.0.0.1:3000/mcp
 
 # Run every story over every transport × era leg
 pnpm run:examples
