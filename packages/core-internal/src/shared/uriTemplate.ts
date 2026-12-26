@@ -16,8 +16,8 @@ type ExpressionPart = {
     operator: string;
     names: string[];
     exploded: boolean;
-    // Names marked with the explode modifier (*); in {;a,b*} only b is exploded.
-    explodedNames: string[];
+    // The same name can appear with and without * in one expression, e.g. {;a,a*}.
+    explodedByIndex: boolean[];
 };
 
 export class UriTemplate {
@@ -77,20 +77,17 @@ export class UriTemplate {
                 const expr = template.slice(i + 1, end);
                 const operator = this.getOperator(expr);
                 const exploded = expr.includes('*');
-                const names = this.getNames(expr);
-                const explodedNames = expr
-                    .slice(operator.length)
-                    .split(',')
-                    .filter(token => token.includes('*'))
-                    .map(token => token.replace('*', '').trim());
-                const name = names[0]!;
-
-                // Validate variable name length
-                for (const name of names) {
+                const names: string[] = [];
+                const explodedByIndex: boolean[] = [];
+                for (const token of expr.slice(operator.length).split(',')) {
+                    const name = token.replace('*', '').trim();
+                    if (!name) continue;
                     UriTemplate.validateLength(name, MAX_VARIABLE_LENGTH, 'Variable name');
+                    names.push(name);
+                    explodedByIndex.push(token.includes('*'));
                 }
 
-                parts.push({ name, operator, names, exploded, explodedNames });
+                parts.push({ name: names[0]!, operator, names, exploded, explodedByIndex });
                 i = end + 1;
             } else {
                 currentText += template[i];
@@ -108,15 +105,6 @@ export class UriTemplate {
     private getOperator(expr: string): string {
         const operators = ['+', '#', '.', '/', ';', '?', '&'];
         return operators.find(op => expr.startsWith(op)) || '';
-    }
-
-    private getNames(expr: string): string[] {
-        const operator = this.getOperator(expr);
-        return expr
-            .slice(operator.length)
-            .split(',')
-            .map(name => name.replace('*', '').trim())
-            .filter(name => name.length > 0);
     }
 
     private encodeValue(value: string, operator: string): string {
@@ -147,12 +135,12 @@ export class UriTemplate {
 
         if (part.operator === ';') {
             return part.names
-                .map(name => {
+                .map((name, index) => {
                     const value = variables[name];
                     if (!isDefined(value)) return '';
                     const encoded = (Array.isArray(value) ? value : [value]).map(v => this.encodeValue(v, part.operator));
                     // Exploded, each list member becomes its own parameter.
-                    const values = part.explodedNames.includes(name) ? encoded : [encoded.join(',')];
+                    const values = part.explodedByIndex[index] ? encoded : [encoded.join(',')];
                     return values.map(v => (v ? `;${name}=${v}` : `;${name}`)).join('');
                 })
                 .join('');

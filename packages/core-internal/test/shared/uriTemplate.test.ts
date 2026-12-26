@@ -109,6 +109,12 @@ describe('UriTemplate', () => {
             expect(template.match(uri)).toEqual({ a: ['x', 'y'], b: 'z' });
         });
 
+        it('should apply * to each occurrence of a repeated variable independently', () => {
+            const variables = { a: ['x', 'y'] };
+            expect(new UriTemplate('{;a,a*}').expand(variables)).toBe(';a=x,y;a=x;a=y');
+            expect(new UriTemplate('{;a*,a}').expand(variables)).toBe(';a=x;a=y;a=x,y');
+        });
+
         it('should match a parameter that expands without a value', () => {
             const template = new UriTemplate('{;x,empty}');
             expect(template.match(template.expand({ x: '1024', empty: '' }))).toEqual({ x: '1024', empty: '' });
