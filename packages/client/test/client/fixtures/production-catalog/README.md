@@ -1,4 +1,4 @@
-# Production catalog fixture 211240
+# Production catalog fixture
 
 Catalogue-derived fixture for the cold `Client.callTool` regression. It is the frozen public tool catalog, not the REA product.
 
@@ -8,7 +8,7 @@ Catalogue-derived fixture for the cold `Client.callTool` regression. It is the f
 - Commit: `21650455a9c90a26e725c3505a3c17054cc4516c`
 - License: MIT, retained in `LICENSE.MIT.txt`
 - Generator: `scripts/generate-mcp-tool-catalog.mjs` registers `TOOL_CONTRACTS` on `McpServer` and reads `listTools`
-- Captured by the 211238 extractor from that public registration path, without installing the REA app
+- Captured from that public registration path, without installing the REA app
 - Predecessor export: `a9ca707da97e4613c8c40bbd3d158b59ddf86cde`
 
 `tools.json.gz` is the gzip of that canonical wire array. `identity.json` locks the raw, document, and gzip sha256 values. Normal tests gunzip the file and check those bytes. They do not fetch or rebuild the catalog.

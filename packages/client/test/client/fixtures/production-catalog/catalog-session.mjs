@@ -84,7 +84,7 @@ export function handleMessage(session, message) {
             result: {
                 protocolVersion: message.params?.protocolVersion,
                 capabilities: { tools: { listChanged: true } },
-                serverInfo: { name: 'catalogue-derived-fixture', version: '211240' }
+                serverInfo: { name: 'catalogue-derived-fixture', version: '1.0.0' }
             }
         };
     }

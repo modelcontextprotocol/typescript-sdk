@@ -43,6 +43,10 @@ import type { Request, Response } from 'express';
 import express from 'express';
 import * as z from 'zod/v4';
 
+import { conformanceEvents, registerEventsControls } from './events';
+import { conformanceSkills } from './skills';
+import { conformanceTasks, registerTaskFixtures } from './tasks';
+
 // Server state
 const resourceSubscriptions = new Set<string>();
 const watchedResourceContent = 'Watched resource content';
@@ -163,9 +167,17 @@ function createMcpServer() {
             // request that carries requestState is verified before the handler
             // runs. A rejection answers a wire-level -32602 with
             // data.reason 'invalid_request_state'.
-            requestState: { verify: requestStateCodec.verify }
+            requestState: { verify: requestStateCodec.verify },
+            // SEP-2640: skills/list, skills/get, resources/directory/read and the skill:// resource template.
+            // SEP-3415: events/*.
+            // SEP-2663: tasks/get, tasks/update, tasks/cancel and task handles on tools/call.
+            extensions: [conformanceSkills, conformanceEvents, conformanceTasks]
         }
     );
+    registerTaskFixtures(mcpServer);
+
+    // SEP-3415: the events_conformance_* control tools.
+    registerEventsControls(mcpServer);
 
     // Helper to send log messages using the underlying server
     function sendLog(
@@ -738,6 +750,30 @@ function createMcpServer() {
                 };
             }
         }
+    );
+
+    // Structured content fixtures; the handlers omit `content` so McpServer supplies the JSON text block.
+    mcpServer.registerTool(
+        'test_structured_content',
+        {
+            description: 'Tests structured content against an object outputSchema',
+            outputSchema: z.object({ temperature: z.number(), conditions: z.string() })
+        },
+        async () => ({ structuredContent: { temperature: 22.5, conditions: 'Partly cloudy' } })
+    );
+    // SEP-2106: array outputSchema and structuredContent.
+    mcpServer.registerTool(
+        'test_structured_content_array',
+        {
+            description: 'Tests array structured content (SEP-2106)',
+            outputSchema: z.array(z.object({ hour: z.string(), temp: z.number() }))
+        },
+        async () => ({
+            structuredContent: [
+                { hour: '09:00', temp: 68 },
+                { hour: '10:00', temp: 72 }
+            ]
+        })
     );
 
     // SEP-1613 / SEP-2106: JSON Schema 2020-12 conformance test tool.

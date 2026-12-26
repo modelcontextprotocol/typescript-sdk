@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { AuthInfo, JSONRPCMessage, JSONRPCRequest } from '@modelcontextprotocol/core-internal';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { McpServer, ResourceTemplate } from '../../src/server/mcp';
 import type { ScopeChallengeHandler } from '../../src/server/scopeChallenge';
@@ -92,6 +92,36 @@ describe('scope challenges for resources and prompts', () => {
         expect(promptResponse.headers.get('WWW-Authenticate')).toContain('scope="prompt:read"');
         expect(read).not.toHaveBeenCalled();
         expect(render).not.toHaveBeenCalled();
+        await transport.close();
+    });
+
+    it.each(['file:///Q3 report.md', 'file:///Q3%20report.md'])('challenges a static resource requested as %s', async requested => {
+        const server = new McpServer({ name: 'scope-primitives', version: '1.0.0' });
+        const read = vi.fn(async (uri: URL) => ({ contents: [{ uri: uri.href, text: 'secret' }] }));
+        server.registerResource('report', 'file:///Q3 report.md', { scopeChallenge: requireScopes('reports:read') }, read);
+        const { transport, sessionId } = await createHarness(server);
+
+        const response = await transport.handleRequest(request(readResource(requested), sessionId), { authInfo: auth([]) });
+
+        expect(response.status).toBe(403);
+        expect(response.headers.get('WWW-Authenticate')).toContain('scope="reports:read"');
+        expect(read).not.toHaveBeenCalled();
+        await transport.close();
+    });
+
+    it('reads a template resource next to a static one without URL.canParse', async () => {
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, { canParse: undefined }));
+        onTestFinished(() => void vi.unstubAllGlobals());
+        const server = new McpServer({ name: 'scope-primitives', version: '1.0.0' });
+        server.registerResource('config', 'config://app', {}, () => ({ contents: [] }));
+        server.registerResource('user', new ResourceTemplate('users://{id}', { list: undefined }), {}, uri => ({
+            contents: [{ uri: uri.href, text: 'user' }]
+        }));
+        const { transport, sessionId } = await createHarness(server);
+
+        const response = await transport.handleRequest(request(readResource('users://1'), sessionId));
+
+        expect(await response.json()).toMatchObject({ result: { contents: [{ text: 'user' }] } });
         await transport.close();
     });
 

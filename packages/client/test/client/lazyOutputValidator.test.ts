@@ -11,7 +11,7 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { Client } from '../../src/client/client';
-import { ClientResponseCache, InMemoryResponseCacheStore } from '../../src/client/responseCache';
+import { ClientResponseCache, InMemoryResponseCacheStore, type ResponseCacheStore } from '../../src/client/responseCache';
 
 const MODERN = '2026-07-28';
 const PRE = JSON.stringify(['', '']);
@@ -153,6 +153,29 @@ describe('ClientResponseCache outputValidator lazy compile', () => {
         await cache.evict('tools/list');
         await expect(cache.outputValidator('pick', compile)).resolves.toBeUndefined();
         expect(calls).toBe(2);
+    });
+
+    it('a same-stamp document rewrite drops the previous validator', async () => {
+        let document = JSON.stringify({ tools: listed });
+        const store: ResponseCacheStore = {
+            get: () => ({ value: document, stamp: 1, scope: 'private' as const }),
+            set: () => 1,
+            delete: () => {},
+            evict: () => {},
+            clear: () => {}
+        };
+        const cache = new ClientResponseCache(store, true);
+        const seen: string[] = [];
+        const compile = (entry: Tool) => {
+            seen.push(entry.name);
+            return { schema: entry.outputSchema };
+        };
+        const first = await cache.outputValidator('pick', compile);
+        document = JSON.stringify({ tools: [tool('pick', labelSchema()), ...fillers(4)] });
+        const second = await cache.outputValidator('pick', compile);
+        expect(first).not.toBe(second);
+        expect(second).toEqual({ schema: labelSchema() });
+        expect(seen).toEqual(['pick', 'pick']);
     });
 
     it('resetForReconnect drops memoized validators even when a user store keeps the document', async () => {

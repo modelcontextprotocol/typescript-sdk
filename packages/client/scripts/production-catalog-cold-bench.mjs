@@ -90,7 +90,7 @@ async function runTrial(arm, mode) {
     const counting = new CountingValidator(new AjvJsonSchemaValidator(engine));
     let changed;
     const client = new Client(
-        { name: 'production-catalog-bench', version: '211240' },
+        { name: 'production-catalog-bench', version: '1.0.0' },
         {
             capabilities: {},
             jsonSchemaValidator: counting,
@@ -310,7 +310,7 @@ async function main() {
     if (leftovers.length > 0) failures.push(`leftover children ${leftovers.join(' | ')}`);
 
     const head = git(['rev-parse', 'HEAD']);
-    const parent = '1fce22a12ab91fb890aa7255f5448e1e1ff0b4a1';
+    const parent = '09a097deb995baa66467bf044d21b62c1f9a0eef';
     const sourceDiff = git(['diff', '--name-only', parent, '--', 'packages/client/src', 'packages/core-internal/src']);
     const receipt = {
         label: 'optional cold-process benchmark, this machine only',
@@ -325,7 +325,7 @@ async function main() {
         lazySourceUnchanged: sourceDiff === '',
         sourceDiff: sourceDiff === '' ? [] : sourceDiff.split('\n'),
         eagerControl:
-            'The eager arm precompiles all 170 output schemas on the injected standard Ajv2020 engine, then callTool resolves the same schema from that engine. 171 preparations and 148 Ajv compiles are that control. It is not published client 2.3.1.',
+            'The eager arm precompiles all 170 output schemas on the injected standard Ajv2020 engine, then callTool resolves the same schema from that engine. 171 preparations and 148 Ajv compiles are that control. It is not a published client package.',
         pairs: pairs.map(pair => ({
             pair: pair.pair,
             order: pair.order,

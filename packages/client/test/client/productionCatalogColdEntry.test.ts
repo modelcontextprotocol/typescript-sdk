@@ -89,7 +89,7 @@ async function connectCatalog(options?: {
         mode: options?.mode ?? 'call'
     });
     const client = new Client(
-        { name: 'production-catalog-client', version: '211240' },
+        { name: 'production-catalog-client', version: '1.0.0' },
         {
             capabilities: {},
             ...(options?.validator !== undefined && { jsonSchemaValidator: options.validator }),
@@ -297,7 +297,7 @@ describe('production catalog cold entry', () => {
             env: { ...getDefaultEnvironment(), FIXTURE_MODE: 'call' },
             stderr: 'pipe'
         });
-        const client = new Client({ name: 'production-catalog-stdio', version: '211240' }, { capabilities: {} });
+        const client = new Client({ name: 'production-catalog-stdio', version: '1.0.0' }, { capabilities: {} });
         let stderr = '';
         transport.stderr?.on('data', chunk => {
             stderr += chunk.toString();

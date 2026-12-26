@@ -7,8 +7,7 @@
         "licenseFile": "LICENSE.MIT.txt"
     },
     "generation": {
-        "recipe": "Public morluto/rea scripts/generate-mcp-tool-catalog.mjs registers TOOL_CONTRACTS on McpServer and reads listTools. The frozen tools array is the canonical wire list from that path at the pinned commit, captured by the 211238 extractor without installing the REA app. Normal tests gunzip this file and do not fetch or regenerate it.",
-        "extractor": "overview/research/phase-20261011/mcp-production-catalog-211238/src/extract-catalog.mjs",
+        "recipe": "Public morluto/rea scripts/generate-mcp-tool-catalog.mjs registers TOOL_CONTRACTS on McpServer and reads listTools. The frozen tools array is the canonical wire list from that path at the pinned commit, captured without installing the REA app. Normal tests gunzip this file and do not fetch or regenerate it.",
         "generatorScriptSha256": "fa2fb019c85871e0fc34cf7de155d0af1d68192b2bc810a7fe74851b742c9f62",
         "predecessorCommit": "a9ca707da97e4613c8c40bbd3d158b59ddf86cde"
     },
