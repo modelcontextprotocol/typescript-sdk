@@ -442,13 +442,16 @@ verifies('typescript:hosting:resume:bad-event-id', async (_args: TestArgs) => {
     const UNMAPPABLE_EVENT_ID = 'evt-unmappable';
     const THROWING_EVENT_ID = 'evt-replay-throws';
 
+    let storedStreamId: string | undefined;
     const scriptedEventStore: EventStore = {
         async storeEvent(streamId) {
+            // The first stream is the finished initialize POST; the GET stream opened later is still connected
+            storedStreamId ??= streamId;
             return `${streamId}_stored`;
         },
         async getStreamIdForEventId(eventId) {
             if (eventId === UNMAPPABLE_EVENT_ID) return;
-            if (eventId === THROWING_EVENT_ID) return 'stream-will-throw';
+            if (eventId === THROWING_EVENT_ID) return storedStreamId;
             return;
         },
         async replayEventsAfter(lastEventId) {

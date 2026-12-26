@@ -1198,7 +1198,7 @@ describe('Zod v4', () => {
 
                 const realStoreEvent = eventStore.storeEvent.bind(eventStore);
                 eventStore.storeEvent = async (sid, msg) => {
-                    if (sid === '_GET_stream' && Object.keys(msg).length === 0) throw new Error('store down');
+                    if (sid.endsWith('-000000000000') && Object.keys(msg).length === 0) throw new Error('store down');
                     return realStoreEvent(sid, msg);
                 };
                 const response = await transport.handleRequest(createRequest('GET', undefined, { sessionId }));
@@ -1218,7 +1218,7 @@ describe('Zod v4', () => {
                     });
                     const realStoreEvent = eventStore.storeEvent.bind(eventStore);
                     eventStore.storeEvent = async (sid, msg) => {
-                        if (sid === '_GET_stream' && Object.keys(msg).length === 0) await gate;
+                        if (sid.endsWith('-000000000000') && Object.keys(msg).length === 0) await gate;
                         return realStoreEvent(sid, msg);
                     };
                 });

@@ -255,19 +255,13 @@ type SpecTypeInputs = {
 type SchemaRecord = { readonly [K in SpecTypeName]: StandardSchemaV1Sync<SpecTypeInputs[K], SpecTypes[K]> };
 type GuardRecord = { readonly [K in SpecTypeName]: (value: unknown) => value is SpecTypeInputs[K] };
 
-const _specTypeSchemas: Record<string, StandardSchemaV1> = {};
-const _isSpecType: Record<string, (value: unknown) => boolean> = {};
-function register(key: string, schema: z.ZodType): void {
-    const name = key.slice(0, -'Schema'.length);
-    _specTypeSchemas[name] = schema;
-    _isSpecType[name] = (v: unknown) => schema.safeParse(v).success;
-}
-for (const key of SPEC_SCHEMA_KEYS) {
-    // eslint-disable-next-line import/namespace -- key is constrained to keyof typeof schemas via the satisfies clause above
-    register(key, schemas[key]);
-}
-for (const [key, schema] of Object.entries(authSchemas)) {
-    register(key, schema);
+function byTypeName<T>(value: (schema: z.ZodType) => T): Readonly<Record<string, T>> {
+    const entries: [string, z.ZodType][] = [
+        // eslint-disable-next-line import/namespace -- key is constrained to keyof typeof schemas via the satisfies clause above
+        ...SPEC_SCHEMA_KEYS.map(key => [key, schemas[key]] as [string, z.ZodType]),
+        ...Object.entries(authSchemas)
+    ];
+    return Object.freeze(Object.fromEntries(entries.map(([key, schema]) => [key.slice(0, -'Schema'.length), value(schema)])));
 }
 
 /**
@@ -288,7 +282,7 @@ for (const [key, schema] of Object.entries(authSchemas)) {
  * }
  * ```
  */
-export const specTypeSchemas: SchemaRecord = Object.freeze(_specTypeSchemas as SchemaRecord);
+export const specTypeSchemas: SchemaRecord = /* @__PURE__ */ byTypeName<StandardSchemaV1>(schema => schema) as SchemaRecord;
 
 /**
  * Type predicates for every MCP spec type, keyed by type name.
@@ -310,4 +304,4 @@ export const specTypeSchemas: SchemaRecord = Object.freeze(_specTypeSchemas as S
  * const blocks = mixed.filter(isSpecType.ContentBlock);
  * ```
  */
-export const isSpecType: GuardRecord = Object.freeze(_isSpecType as GuardRecord);
+export const isSpecType: GuardRecord = /* @__PURE__ */ byTypeName(schema => (v: unknown) => schema.safeParse(v).success) as GuardRecord;

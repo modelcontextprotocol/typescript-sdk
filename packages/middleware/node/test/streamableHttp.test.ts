@@ -1445,7 +1445,7 @@ describe('Zod v4', () => {
             expect(sseResponse.status).toBe(200);
             expect(sseResponse.headers.get('content-type')).toBe('text/event-stream');
             const reader = sseResponse.body?.getReader();
-            expect(new TextDecoder().decode((await reader!.read()).value)).toMatch(/^id: _GET_stream\S*\n(retry: \d+\n)?data: \n\n$/);
+            expect(new TextDecoder().decode((await reader!.read()).value)).toMatch(/^id: \S+\n(retry: \d+\n)?data: \n\n$/);
 
             // Send a notification that should be stored with an event ID
             const notification: JSONRPCMessage = {
@@ -1473,7 +1473,7 @@ describe('Zod v4', () => {
             const eventId = idMatch![1]!;
             expect(storedEvents.has(eventId)).toBe(true);
             const storedEvent = storedEvents.get(eventId);
-            expect(eventId.startsWith('_GET_stream')).toBe(true);
+            expect(eventId).toMatch(/^[0-9a-f-]{24}0{12}_/);
             expect(storedEvent?.message).toMatchObject(notification);
         });
 
@@ -1489,7 +1489,7 @@ describe('Zod v4', () => {
             });
             expect(sseResponse.status).toBe(200);
             const reader = sseResponse.body?.getReader();
-            expect(new TextDecoder().decode((await reader!.read()).value)).toMatch(/^id: _GET_stream\S*\n(retry: \d+\n)?data: \n\n$/);
+            expect(new TextDecoder().decode((await reader!.read()).value)).toMatch(/^id: \S+\n(retry: \d+\n)?data: \n\n$/);
 
             // Send a server notification through the MCP server
             await mcpServer.server.sendLoggingMessage({ level: 'info', data: 'First notification from MCP server' });
@@ -2251,7 +2251,7 @@ describe('Zod v4', () => {
             expect(sseResponse.status).toBe(200);
 
             const getReader = sseResponse.body?.getReader();
-            expect(new TextDecoder().decode((await getReader!.read()).value)).toMatch(/^id: _GET_stream\S*\n(retry: \d+\n)?data: \n\n$/);
+            expect(new TextDecoder().decode((await getReader!.read()).value)).toMatch(/^id: \S+\n(retry: \d+\n)?data: \n\n$/);
 
             // Send a notification to confirm GET stream is established
             await mcpServer.server.sendLoggingMessage({ level: 'info', data: 'Stream established' });
@@ -2333,7 +2333,7 @@ describe('Zod v4', () => {
             expect(sseResponse.status).toBe(200);
 
             const getReader = sseResponse.body?.getReader();
-            expect(new TextDecoder().decode((await getReader!.read()).value)).toMatch(/^id: _GET_stream\S*\n(retry: \d+\n)?data: \n\n$/);
+            expect(new TextDecoder().decode((await getReader!.read()).value)).toMatch(/^id: \S+\n(retry: \d+\n)?data: \n\n$/);
 
             // Send a notification to get an event ID
             await mcpServer.server.sendLoggingMessage({ level: 'info', data: 'Initial message' });
