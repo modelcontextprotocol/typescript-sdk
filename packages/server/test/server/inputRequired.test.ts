@@ -366,6 +366,64 @@ describe('UrlElicitationRequiredError (the 2025-era -32042 idiom)', () => {
     });
 });
 
+describe.each([
+    { method: 'tools/call', params: { name: 't', arguments: {} } },
+    { method: 'prompts/get', params: { name: 'p', arguments: {} } },
+    { method: 'resources/read', params: { uri: 'test://r' } }
+])('requestState sent by the client on $method', ({ method, params }) => {
+    const NON_STRINGS: Array<[unknown]> = [[null], [0], [false], [{ step: 'confirmed' }], [['x']]];
+
+    async function send(era: 'modern' | 'legacy', requestState: unknown) {
+        const verify = vi.fn(() => {
+            throw new Error('not minted here');
+        });
+        const seen: unknown[] = [];
+        const server = new McpServer({ name: 's', version: '1.0.0' }, { requestState: { verify } });
+        server.registerTool('t', { inputSchema: z.object({}) }, (_args, ctx) => {
+            seen.push(ctx.mcpReq.requestState());
+            return { content: [] };
+        });
+        server.registerPrompt('p', { argsSchema: z.object({}) }, (_args, ctx) => {
+            seen.push(ctx.mcpReq.requestState());
+            return { messages: [] };
+        });
+        server.registerResource('r', 'test://r', {}, (_uri, ctx) => {
+            seen.push(ctx.mcpReq.requestState());
+            return { contents: [] };
+        });
+        const { request, close } = await wire(server, { era });
+        if (era === 'legacy') await request(legacyInitialize(1));
+        const answer = await request({
+            jsonrpc: '2.0',
+            id: 2,
+            method,
+            params: { ...params, ...(era === 'modern' && { _meta: envelope() }), requestState }
+        });
+        await close();
+        return { answer, seen, verify };
+    }
+
+    it.each(NON_STRINGS)('2025 era: ignores %j, and the handler reads no state', async value => {
+        const { answer, seen, verify } = await send('legacy', value);
+        expect(answer).toHaveProperty('result');
+        expect(seen).toEqual([undefined]);
+        expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('2025 era: a string still has to pass the verify hook', async () => {
+        const { answer, seen } = await send('legacy', 'tampered');
+        expect(errorOf(answer)).toMatchObject({ code: -32_602, data: { reason: 'invalid_request_state' } });
+        expect(seen).toEqual([]);
+    });
+
+    it.each(NON_STRINGS)('2026 era: rejects %j with -32602', async value => {
+        const { answer, seen, verify } = await send('modern', value);
+        expect(errorOf(answer)).toMatchObject({ code: -32_602, data: { reason: 'invalid_request_state' } });
+        expect(seen).toEqual([]);
+        expect(verify).not.toHaveBeenCalled();
+    });
+});
+
 describe('requestState.verify hook', () => {
     function buildServer(options?: ServerOptions) {
         const server = new McpServer({ name: 's', version: '1.0.0' }, { capabilities: { tools: {} }, ...options });

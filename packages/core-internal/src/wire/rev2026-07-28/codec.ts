@@ -32,6 +32,7 @@ import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, LOG_LEVEL_META_KEY,
 import type { CallToolResult, Implementation, Result, ResultMetaObject } from '../../types/types';
 import type { DecodedResult, EnvelopeIssue, LiftedWireMaterial, OutboundEnvelopeMaterial, ValidateOutcome, WireCodec } from '../codec';
 import { appendTextFallbackForNonObject } from '../textFallback';
+import { validationMessage } from '../validationMessage';
 import { buildSchemas2026 } from './buildSchemas';
 import { fillCacheFields, stampResultType, stampServerInfoMeta } from './encodeContract';
 import { getInputRequestSchema2026, getInputResponseSchema2026 } from './inputRequired';
@@ -51,7 +52,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function triState<T>(schema: z.ZodType<T> | undefined, raw: unknown): ValidateOutcome<T> {
     if (schema === undefined) return { ok: false, reason: 'not-in-era' };
     const parsed = schema.safeParse(raw);
-    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid', message: String(parsed.error) };
+    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reason: 'invalid', message: validationMessage(parsed.error) };
 }
 
 const NOT_IN_ERA: ValidateOutcome<never> = { ok: false, reason: 'not-in-era' };
@@ -249,7 +250,9 @@ export const rev2026Codec: WireCodec & {
             if (!parsed.success) {
                 return {
                     kind: 'invalid',
-                    error: new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${method}: ${parsed.error}`, { method })
+                    error: new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${method}: ${validationMessage(parsed.error)}`, {
+                        method
+                    })
                 };
             }
         }
@@ -283,7 +286,7 @@ export const rev2026Codec: WireCodec & {
         }
         const parsed = buildSchemas2026().RequestMetaEnvelopeSchema.safeParse(material.envelope);
         if (!parsed.success) {
-            return `Invalid _meta envelope for protocol revision 2026-07-28: ${parsed.error.issues.map(issue => issue.message).join('; ')}`;
+            return `Invalid _meta envelope for protocol revision 2026-07-28: ${validationMessage(parsed.error.issues.map(issue => issue.message).join('; '))}`;
         }
         return undefined;
     }
