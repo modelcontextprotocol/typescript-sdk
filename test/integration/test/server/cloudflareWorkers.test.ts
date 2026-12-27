@@ -426,7 +426,7 @@ describe('Cloudflare Workers compatibility (no nodejs_compat)', () => {
             receiver = await startWebhookReceiver();
 
             // Write server source. `/skills` also serves a skills catalog, loaded once at module scope
-            // and attached to each per-request server (the shape the server guide recommends for
+            // and passed in `extensions` to each per-request server (the shape the server guide recommends for
             // Workers); `/runtime` reports the globals the skills extension feature-detects; `/events`
             // reports the id of an events extension built at module scope with webhook delivery on.
             // `/events-mcp` serves a second events extension, `delivery`, whose webhooks go to the
@@ -529,7 +529,7 @@ const leasesHandler = createMcpHandler(() => new McpServer({ name: 'leases-serve
 
 // A stateless transport serves one request: connect a new pair for each.
 async function connectPair(withSkills) {
-    const server = new McpServer({ name: "test-server", version: "${SERVER_VERSION_NONCE}" });
+    const server = new McpServer({ name: "test-server", version: "${SERVER_VERSION_NONCE}" }, withSkills ? { extensions: [skills] } : {});
 
     server.registerTool("greet", {
         description: "Greet someone",
@@ -537,7 +537,6 @@ async function connectPair(withSkills) {
     }, async ({ name }) => ({
         content: [{ type: "text", text: "Hello, " + name + "!" }]
     }));
-    if (withSkills) skills.attach(server);
 
     const transport = new WebStandardStreamableHTTPServerTransport();
     await server.connect(transport);
@@ -657,7 +656,7 @@ export default {
         await client.close();
     }, 30_000);
 
-    it('serves a skills catalog attached per request, on a compatibility date without WeakRef', async () => {
+    it('serves a skills catalog per request, on a compatibility date without WeakRef', async () => {
         // The premise: `enable_weak_ref` is on by default only from compatibility date 2025-05-05.
         const response = await fetch(`http://127.0.0.1:${port}/runtime`);
         expect(await response.json()).toEqual({ weakRef: 'undefined' });

@@ -282,6 +282,13 @@ describe('Server', () => {
             await expect(server.sendResourceUpdated({ uri: 'test://resource' })).rejects.toThrow(/resource subscriptions/);
         });
 
+        it('sendResourceListChanged works without resources.subscribe', async () => {
+            const server = new Server({ name: 'test', version: '1.0.0' }, { capabilities: { resources: { listChanged: true } } });
+            await connectServer(server);
+
+            await expect(server.sendResourceListChanged()).resolves.toBeUndefined();
+        });
+
         it('sendResourceUpdated succeeds when resources.subscribe is advertised', async () => {
             const server = new Server({ name: 'test', version: '1.0.0' }, { capabilities: { resources: { subscribe: true } } });
             await connectServer(server);

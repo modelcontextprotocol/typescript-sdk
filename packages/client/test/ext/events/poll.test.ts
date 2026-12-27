@@ -649,6 +649,20 @@ describe('poll delivery', () => {
         expect(await nextEventId(sub[Symbol.asyncIterator]())).toBe('e1');
     });
 
+    it.each([
+        { cursor: undefined, gaps: [['c1']] },
+        { cursor: 'c0', gaps: [] }
+    ])('reports a gap after a transient first-poll failure only without a cursor (cursor: $cursor)', async ({ cursor, gaps }) => {
+        const { subscribe } = await pollWith(
+            script(new RpcError(-32_603, 'Internal error'), { events: [], cursor: 'c1', nextPollMs: 60_000 })
+        );
+        const onGap = vi.fn();
+        await subscribe({ cursor, onGap });
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(onGap.mock.calls).toEqual(gaps);
+    });
+
     it('reports a retried failure to onerror at once, then those of the next minute together, and keeps polling', async () => {
         const { client, polls, subscribe } = await pollWith(() => {
             throw new RpcError(-32_603, 'Internal error');

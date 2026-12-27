@@ -34,6 +34,44 @@ test('should start then close cleanly', async () => {
     expect(didClose).toBeTruthy();
 });
 
+describe('env name casing', () => {
+    const originalPlatform = process.platform;
+
+    afterEach(() => {
+        Object.defineProperty(process, 'platform', { value: originalPlatform });
+        vi.unstubAllEnvs();
+    });
+
+    async function spawnAndReportEnv(platform: NodeJS.Platform, env: Record<string, string>): Promise<JSONRPCMessage> {
+        // Node reads process.platform when spawning, so its Windows handling of duplicate names runs on any OS.
+        Object.defineProperty(process, 'platform', { value: platform });
+        const client = new StdioClientTransport({
+            command: process.execPath,
+            args: ['-p', `JSON.stringify({ jsonrpc: '2.0', method: 'env', params: process.env })`],
+            env
+        });
+        const report = new Promise<JSONRPCMessage>(resolve => (client.onmessage = resolve));
+        await client.start();
+        return report.finally(() => client.close());
+    }
+
+    test.each(['PATH', 'Path', 'path'])('should let %s replace the inherited PATH on Windows', async name => {
+        vi.stubEnv('PATH', 'inherited');
+
+        const report = await spawnAndReportEnv('win32', { [name]: 'explicit', myToken: 'secret' });
+
+        expect(report).toMatchObject({ params: { PATH: 'explicit', myToken: 'secret' } });
+    });
+
+    test.skipIf(originalPlatform === 'win32')('should keep Path and PATH separate on other platforms', async () => {
+        vi.stubEnv('PATH', 'inherited');
+
+        const report = await spawnAndReportEnv('linux', { Path: 'explicit' });
+
+        expect(report).toMatchObject({ params: { PATH: 'inherited', Path: 'explicit' } });
+    });
+});
+
 test('should read messages', async () => {
     const client = new StdioClientTransport(serverParameters);
     client.onerror = error => {

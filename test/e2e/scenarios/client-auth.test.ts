@@ -1228,6 +1228,24 @@ verifies('client-auth:pkce:s256', async (_args: TestArgs) => {
     }
 });
 
+verifies('typescript:client-auth:authorize:single-prompt', async (_args: TestArgs) => {
+    const promptsSent = async (advertisedPrompt: string, scopes: string[]) => {
+        const as = createMockAuthorizationServer({
+            asMetadata: { authorization_endpoint: `${ISSUER}/authorize?prompt=${advertisedPrompt}` },
+            prmMetadata: { scopes_supported: scopes }
+        });
+        const provider = new RecordingOAuthClientProvider();
+
+        await auth(provider, { serverUrl: MCP_URL, fetchFn: (url, init) => as.handleRequest(new Request(url, init)) });
+
+        return defined(provider.redirectedTo[0], 'authorization URL').searchParams.getAll('prompt');
+    };
+
+    expect(await promptsSent('consent', ['mcp:read', 'offline_access'])).toEqual(['consent']);
+    expect(await promptsSent('select_account', ['mcp:read', 'offline_access'])).toEqual(['consent']);
+    expect(await promptsSent('select_account', ['mcp:read'])).toEqual(['select_account']);
+});
+
 verifies('client-auth:pre-registration', async (_args: TestArgs) => {
     const as = createMockAuthorizationServer({ tokenResponses: [{ access_token: 'pre-reg-token', token_type: 'Bearer' }] });
     const provider = new RecordingOAuthClientProvider({

@@ -45,6 +45,7 @@ import * as z from 'zod/v4';
 
 import { conformanceEvents, registerEventsControls } from './events';
 import { conformanceSkills } from './skills';
+import { conformanceTasks, registerTaskFixtures } from './tasks';
 
 // Server state
 const resourceSubscriptions = new Set<string>();
@@ -167,13 +168,13 @@ function createMcpServer() {
             // runs. A rejection answers a wire-level -32602 with
             // data.reason 'invalid_request_state'.
             requestState: { verify: requestStateCodec.verify },
+            // SEP-2640: skills/list, skills/get, resources/directory/read and the skill:// resource template.
             // SEP-3415: events/*.
-            extensions: [conformanceEvents]
+            // SEP-2663: tasks/get, tasks/update, tasks/cancel and task handles on tools/call.
+            extensions: [conformanceSkills, conformanceEvents, conformanceTasks]
         }
     );
-
-    // SEP-2640: skills/list, skills/get, resources/directory/read and the skill:// resource template.
-    conformanceSkills.attach(mcpServer);
+    registerTaskFixtures(mcpServer);
 
     // SEP-3415: the events_conformance_* control tools.
     registerEventsControls(mcpServer);

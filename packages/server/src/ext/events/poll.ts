@@ -119,7 +119,13 @@ export function selectEvent(
 ): EventOccurrence | undefined {
     const { match, transform } = entry.definition;
     try {
-        if (match !== undefined && !match(ctx, occurrence, args)) return undefined;
+        const matched: unknown = match === undefined || match(ctx, occurrence, args);
+        if (!matched) return undefined;
+        // A promise is truthy, so an async `match` would send the event to every subscription.
+        if (typeof (matched as PromiseLike<unknown>).then === 'function') {
+            Promise.resolve(matched).catch(report);
+            throw new TypeError('match must return a boolean, not a promise');
+        }
         if (transform === undefined) return occurrence;
         const shaped = transform(ctx, occurrence, args);
         return {

@@ -215,6 +215,8 @@ export class WebhookSubscriptions implements SubscriptionSource {
     readonly #byId: Queues = new Map();
     // Subscribes in flight: a termination that reaches one is applied by it, never stored over. Replicas can still race: the store has no compare-and-set.
     readonly #subscribing = new Set<Subscribing>();
+    // Terminations whose store calls are in flight; a refresh that arrives meanwhile applies them itself, as their request may have ended.
+    readonly #ending = new Set<{ readonly id: string; readonly name: string; readonly error: EventsError }>();
     // Creates past the quota check that have no watch yet.
     readonly #starting = new Set<Subscribing>();
     // By event type: its passes and create-time replays, one at a time, so each subscription's deliveries reach the engine in position order. A task that ends, or recovery, starts the next one by a direct call: Cloudflare Workers drop a promise's continuations once the request that made it has ended.
@@ -290,7 +292,10 @@ export class WebhookSubscriptions implements SubscriptionSource {
         this.#subscribing.add(subscribing);
         try {
             return await enqueue(this.#byId, id, async () => {
+                const endings = [...this.#ending].filter(ending => ending.id === id && ending.name === subscribing.name);
                 const existing = await this.#unexpired(id);
+                if (existing === undefined) for (const ending of endings) this.#ending.delete(ending);
+                else subscribing.terminated ??= endings[0]?.error;
                 return existing === undefined
                     ? this.#create(id, valid, params, ttl, subscribing, floor)
                     : this.#refresh(existing, valid, params, ttl, subscribing, floor);
@@ -784,7 +789,9 @@ export class WebhookSubscriptions implements SubscriptionSource {
             for (const subscribing of inFlight) subscribing.terminated ??= error;
             return;
         }
-        const ending = this.#endNow(id, name, error, answered);
+        const marker = { id, name, error };
+        this.#ending.add(marker);
+        const ending = this.#endNow(id, name, error, answered).finally(() => this.#ending.delete(marker));
         const removed = ending.catch(() => false);
         for (const subscribing of inFlight) {
             subscribing.terminated ??= error;
@@ -812,6 +819,7 @@ export class WebhookSubscriptions implements SubscriptionSource {
     // Only the process whose delete removed the record sends the envelope and runs onUnsubscribe; resolves to whether it did, and `answered` hears at once that the delete was answered.
     async #endStored(record: WebhookSubscriptionRecord, error: EventsError, answered?: () => void): Promise<boolean> {
         const deleted = await this.#deps.store.delete(record.id);
+        for (const ending of this.#ending) if (ending.id === record.id && ending.error === error) this.#ending.delete(ending);
         answered?.();
         if (!deleted) return false;
         const watched = this.#watched.get(record.id);

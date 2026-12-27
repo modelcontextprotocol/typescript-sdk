@@ -641,11 +641,11 @@ export class Server extends Protocol<ServerContext> {
         // reaches the wire as a real JSON-RPC error rather than an `isError`
         // tool result. The wire message is FROZEN — the thrown reason is
         // surfaced via `onerror` only. A non-string `requestState` value (the
-        // wire field is `string | undefined`) is treated as invalid regardless
+        // wire field is `string | undefined`) never reaches the handler, regardless
         // of whether a hook is configured, so a malformed value cannot bypass
         // verification.
         const rawRequestState: unknown = ctx.mcpReq.requestState();
-        if (rawRequestState !== undefined && typeof rawRequestState !== 'string') {
+        if (servedModern && rawRequestState !== undefined && typeof rawRequestState !== 'string') {
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid or expired requestState', {
                 reason: 'invalid_request_state'
             });
@@ -656,6 +656,9 @@ export class Server extends Protocol<ServerContext> {
             if (decoded !== undefined) {
                 ctxForHandler = withRequestStateValue(ctx, decoded);
             }
+        } else if (rawRequestState !== undefined) {
+            // Revisions before 2026-07-28 do not define requestState, so the value is dropped like any unknown param.
+            ctxForHandler = withRequestStateValue(ctx, undefined);
         }
 
         let result: Result;
@@ -834,9 +837,6 @@ export class Server extends Protocol<ServerContext> {
             }
 
             case 'notifications/resources/updated': {
-                // Resource updates only reach clients that opted in via
-                // resources/subscribe, which requires the advertised
-                // resources.subscribe capability (#2545).
                 if (!this._capabilities.resources?.subscribe) {
                     throw new SdkError(
                         SdkErrorCode.CapabilityNotSupported,
@@ -937,9 +937,6 @@ export class Server extends Protocol<ServerContext> {
 
             case 'resources/subscribe':
             case 'resources/unsubscribe': {
-                // Handler registration must match the advertised bit; otherwise
-                // clients that subscribe (or the server's own handlers) see a
-                // silent dead-end when the capability was never declared (#2545).
                 if (!this._capabilities.resources?.subscribe) {
                     throw new SdkError(
                         SdkErrorCode.CapabilityNotSupported,
@@ -1368,7 +1365,6 @@ export class Server extends Protocol<ServerContext> {
     }
 
     async sendResourceUpdated(params: ResourceUpdatedNotification['params']) {
-        // assertNotificationCapability requires resources.subscribe (#2545).
         return this.notification({
             method: 'notifications/resources/updated',
             params

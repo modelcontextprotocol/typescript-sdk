@@ -41,6 +41,7 @@ import {
     SERVER_INFO_META_KEY
 } from '../../types/constants';
 import type { JSONObject, JSONValue } from '../../types/types';
+import { arrayOf, limitIssues, recordOf } from '../lists';
 
 /**
  * The 2026-era request-method set — the hand-registry seed (see registry.ts
@@ -84,8 +85,18 @@ function build() {
      * a deliberate per-revision re-freeze.
      * ════════════════════════════════════════════════════════════════════════════ */
 
+    // JSON.parse returns Infinity for out-of-range numbers, which z.number() rejects.
+    const JSONNumberSchema = z
+        .any()
+        .refine(value => typeof value === 'number' && !Number.isNaN(value))
+        .meta({ type: 'number' });
     const JSONValueSchema: z.ZodType<JSONValue, JSONValue> = z.lazy(() =>
-        z.union([z.string(), z.number(), z.boolean(), z.null(), z.record(z.string(), JSONValueSchema), z.array(JSONValueSchema)])
+        z
+            .union([z.string(), JSONNumberSchema, z.boolean(), z.null(), z.record(z.string(), JSONValueSchema), z.array(JSONValueSchema)])
+            .check(ctx => {
+                // Like a type error, a rejected value skips later refinements.
+                for (const issue of ctx.issues) Object.assign(issue, { continue: false });
+            })
     );
     const JSONObjectSchema: z.ZodType<JSONObject, JSONObject> = z.record(z.string(), JSONValueSchema);
 
@@ -177,12 +188,12 @@ function build() {
     const IconSchema = z.object({
         src: z.string(),
         mimeType: z.string().optional(),
-        sizes: z.array(z.string()).optional(),
+        sizes: arrayOf(z.string()).optional(),
         theme: z.enum(['light', 'dark']).optional()
     });
 
     const IconsSchema = z.object({
-        icons: z.array(IconSchema).optional()
+        icons: arrayOf(IconSchema).optional()
     });
 
     const BaseMetadataSchema = z.object({
@@ -204,7 +215,8 @@ function build() {
         z.object({
             applyDefaults: z.boolean().optional()
         }),
-        JSONObjectSchema
+        // The left side already returns applyDefaults.
+        JSONObjectSchema.overwrite(({ applyDefaults: _applyDefaults, ...rest }) => rest)
     );
 
     const ElicitationCapabilitySchema = z.preprocess(
@@ -219,7 +231,8 @@ function build() {
                 form: FormElicitationCapabilitySchema.optional(),
                 url: JSONObjectSchema.optional()
             }),
-            JSONObjectSchema.optional()
+            // The left side already returns form and url.
+            JSONObjectSchema.overwrite(({ form: _form, url: _url, ...rest }) => rest).optional()
         )
     );
 
@@ -259,7 +272,7 @@ function build() {
     });
 
     const ClientCapabilitiesSchema = z.object({
-        experimental: z.record(z.string(), JSONObjectSchema).optional(),
+        experimental: recordOf(JSONObjectSchema).optional(),
         sampling: z
             .object({
                 context: JSONObjectSchema.optional(),
@@ -273,11 +286,11 @@ function build() {
             })
             .optional(),
         tasks: ClientTasksCapabilitySchema.optional(),
-        extensions: z.record(z.string(), JSONObjectSchema).optional()
+        extensions: recordOf(JSONObjectSchema).optional()
     });
 
     const ServerCapabilitiesSchema = z.object({
-        experimental: z.record(z.string(), JSONObjectSchema).optional(),
+        experimental: recordOf(JSONObjectSchema).optional(),
         logging: JSONObjectSchema.optional(),
         completions: JSONObjectSchema.optional(),
         prompts: z
@@ -297,7 +310,7 @@ function build() {
             })
             .optional(),
         tasks: ServerTasksCapabilitySchema.optional(),
-        extensions: z.record(z.string(), JSONObjectSchema).optional()
+        extensions: recordOf(JSONObjectSchema).optional()
     });
 
     /* ─── Progress / logging notifications ─── */
@@ -347,7 +360,7 @@ function build() {
     });
 
     const AnnotationsSchema = z.object({
-        audience: z.array(RoleSchema).optional(),
+        audience: arrayOf(RoleSchema).optional(),
         priority: z.number().min(0).max(1).optional(),
         lastModified: z.iso.datetime({ offset: true }).optional()
     });
@@ -401,7 +414,7 @@ function build() {
         ...BaseMetadataSchema.shape,
         ...IconsSchema.shape,
         description: z.optional(z.string()),
-        arguments: z.optional(z.array(PromptArgumentSchema)),
+        arguments: z.optional(arrayOf(PromptArgumentSchema)),
         _meta: z.optional(z.looseObject({}))
     });
 
@@ -485,7 +498,7 @@ function build() {
     });
 
     const ModelPreferencesSchema = z.object({
-        hints: z.array(ModelHintSchema).optional(),
+        hints: arrayOf(ModelHintSchema).optional(),
         costPriority: z.number().min(0).max(1).optional(),
         speedPriority: z.number().min(0).max(1).optional(),
         intelligencePriority: z.number().min(0).max(1).optional()
@@ -527,7 +540,7 @@ function build() {
         type: z.literal('string'),
         title: z.string().optional(),
         description: z.string().optional(),
-        enum: z.array(z.string()),
+        enum: arrayOf(z.string()),
         default: z.string().optional()
     });
 
@@ -535,7 +548,7 @@ function build() {
         type: z.literal('string'),
         title: z.string().optional(),
         description: z.string().optional(),
-        oneOf: z.array(
+        oneOf: arrayOf(
             z.object({
                 const: z.string(),
                 title: z.string()
@@ -548,8 +561,8 @@ function build() {
         type: z.literal('string'),
         title: z.string().optional(),
         description: z.string().optional(),
-        enum: z.array(z.string()),
-        enumNames: z.array(z.string()).optional(),
+        enum: arrayOf(z.string()),
+        enumNames: arrayOf(z.string()).optional(),
         default: z.string().optional()
     });
 
@@ -563,9 +576,9 @@ function build() {
         maxItems: z.number().optional(),
         items: z.object({
             type: z.literal('string'),
-            enum: z.array(z.string())
+            enum: arrayOf(z.string())
         }),
-        default: z.array(z.string()).optional()
+        default: arrayOf(z.string()).optional()
     });
 
     const TitledMultiSelectEnumSchemaSchema = z.object({
@@ -575,14 +588,14 @@ function build() {
         minItems: z.number().optional(),
         maxItems: z.number().optional(),
         items: z.object({
-            anyOf: z.array(
+            anyOf: arrayOf(
                 z.object({
                     const: z.string(),
                     title: z.string()
                 })
             )
         }),
-        default: z.array(z.string()).optional()
+        default: arrayOf(z.string()).optional()
     });
 
     const MultiSelectEnumSchemaSchema = z.union([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema]);
@@ -597,8 +610,8 @@ function build() {
         requestedSchema: z
             .object({
                 type: z.literal('object'),
-                properties: z.record(z.string(), PrimitiveSchemaDefinitionSchema),
-                required: z.array(z.string()).optional()
+                properties: recordOf(PrimitiveSchemaDefinitionSchema),
+                required: arrayOf(z.string()).optional()
             })
             .catchall(z.unknown())
     });
@@ -738,7 +751,7 @@ function build() {
     const ToolResultContentSchema = z.object({
         type: z.literal('tool_result'),
         toolUseId: z.string(),
-        content: z.array(ContentBlockSchema),
+        content: arrayOf(ContentBlockSchema),
         structuredContent: z.unknown().optional(),
         isError: z.boolean().optional(),
         _meta: z.record(z.string(), z.unknown()).optional()
@@ -756,7 +769,7 @@ function build() {
     /** 2026-era SamplingMessage (anchor-exact: single block or array). */
     const SamplingMessageSchema = z.object({
         role: RoleSchema,
-        content: z.union([SamplingMessageContentBlockSchema, z.array(SamplingMessageContentBlockSchema)]),
+        content: z.union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)]),
         _meta: z.record(z.string(), z.unknown()).optional()
     });
 
@@ -804,7 +817,7 @@ function build() {
     });
 
     const CallToolResultSchema = wireResult({
-        content: z.array(ContentBlockSchema),
+        content: arrayOf(ContentBlockSchema),
         structuredContent: z.unknown().optional(),
         isError: z.boolean().optional()
     });
@@ -812,46 +825,46 @@ function build() {
     const ListToolsResultSchema = wireResult({
         ttlMs: z.number().int().min(0),
         cacheScope: z.enum(['public', 'private']),
-        tools: z.array(ToolSchema),
+        tools: arrayOf(ToolSchema),
         nextCursor: CursorSchema.optional()
     });
 
     const ListPromptsResultSchema = wireResult({
         ttlMs: z.number().int().min(0),
         cacheScope: z.enum(['public', 'private']),
-        prompts: z.array(PromptSchema),
+        prompts: arrayOf(PromptSchema),
         nextCursor: CursorSchema.optional()
     });
 
     const GetPromptResultSchema = wireResult({
         description: z.string().optional(),
-        messages: z.array(PromptMessageSchema)
+        messages: arrayOf(PromptMessageSchema)
     });
 
     const ListResourcesResultSchema = wireResult({
         ttlMs: z.number().int().min(0),
         cacheScope: z.enum(['public', 'private']),
-        resources: z.array(ResourceSchema),
+        resources: arrayOf(ResourceSchema),
         nextCursor: CursorSchema.optional()
     });
 
     const ListResourceTemplatesResultSchema = wireResult({
         ttlMs: z.number().int().min(0),
         cacheScope: z.enum(['public', 'private']),
-        resourceTemplates: z.array(ResourceTemplateSchema),
+        resourceTemplates: arrayOf(ResourceTemplateSchema),
         nextCursor: CursorSchema.optional()
     });
 
     const ReadResourceResultSchema = wireResult({
         ttlMs: z.number().int().min(0),
         cacheScope: z.enum(['public', 'private']),
-        contents: z.array(z.union([TextResourceContentsSchema, BlobResourceContentsSchema]))
+        contents: arrayOf(z.union([TextResourceContentsSchema, BlobResourceContentsSchema]))
     });
 
     const CompleteResultSchema = wireResult({
         completion: z
             .object({
-                values: z.array(z.string()).max(100),
+                values: limitIssues(z.array(z.string()).max(100)),
                 total: z.number().int().optional(),
                 hasMore: z.boolean().optional()
             })
@@ -874,7 +887,7 @@ function build() {
         ttlMs: z.number().int().min(0).catch(0),
         // eslint-disable-next-line unicorn/prefer-top-level-await -- Zod `.catch()`, not a Promise
         cacheScope: z.enum(['public', 'private']).catch('private'),
-        supportedVersions: z.array(z.string()),
+        supportedVersions: arrayOf(z.string()),
         capabilities: ServerCapabilities2026Schema,
         // No body `serverInfo` (spec PR #3002) — identity lives in the result
         // `_meta['io.modelcontextprotocol/serverInfo']`.
@@ -899,15 +912,15 @@ function build() {
 
     /** 2026-era CreateMessageRequestParams (anchor-exact: forked SamplingMessage/Tool, no task augmentation). */
     const CreateMessageRequestParamsSchema = z.object({
-        messages: z.array(SamplingMessageSchema),
+        messages: arrayOf(SamplingMessageSchema),
         modelPreferences: ModelPreferencesSchema.optional(),
         systemPrompt: z.string().optional(),
         includeContext: z.enum(['none', 'thisServer', 'allServers']).optional(),
         temperature: z.number().optional(),
         maxTokens: z.number().int(),
-        stopSequences: z.array(z.string()).optional(),
+        stopSequences: arrayOf(z.string()).optional(),
         metadata: JSONObjectSchema.optional(),
-        tools: z.array(ToolSchema).optional(),
+        tools: arrayOf(ToolSchema).optional(),
         toolChoice: ToolChoiceSchema.optional()
     });
 
@@ -936,13 +949,13 @@ function build() {
 
     /** 2026-era embedded roots listing response (anchor-exact: bare `roots` array). */
     const ListRootsResultSchema = z.object({
-        roots: z.array(RootSchema)
+        roots: arrayOf(RootSchema)
     });
 
     /** 2026-era embedded elicitation response (anchor-exact: bare result, restricted content value types). */
     const ElicitResultSchema = z.object({
         action: z.enum(['accept', 'decline', 'cancel']),
-        content: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional()
+        content: recordOf(z.union([z.string(), z.number(), z.boolean(), arrayOf(z.string())])).optional()
     });
 
     /**
@@ -973,10 +986,10 @@ function build() {
     const InputResponseSchema = z.union([CreateMessageResultSchema, ListRootsResultSchema, ElicitResultSchema]);
 
     /** Map of embedded input requests, keyed by server-assigned identifiers. */
-    const InputRequestsSchema = z.record(z.string(), InputRequestSchema);
+    const InputRequestsSchema = recordOf(InputRequestSchema);
 
     /** Map of embedded input responses, keyed by the corresponding request identifiers. */
-    const InputResponsesSchema = z.record(z.string(), InputResponseSchema);
+    const InputResponsesSchema = recordOf(InputResponseSchema);
 
     /**
      * The wire InputRequiredResult: `resultType: 'input_required'` plus at least
@@ -1045,7 +1058,7 @@ function build() {
     const ListPromptsRequestSchema = wireRequest('prompts/list', paginatedParamsShape);
     const GetPromptRequestSchema = wireRequest('prompts/get', {
         name: z.string(),
-        arguments: z.record(z.string(), z.string()).optional(),
+        arguments: recordOf(z.string()).optional(),
         ...retryParamsShape
     });
     const ListResourcesRequestSchema = wireRequest('resources/list', paginatedParamsShape);
@@ -1054,7 +1067,7 @@ function build() {
     const completeParamsShape = {
         ref: z.union([PromptReferenceSchema, ResourceTemplateReferenceSchema]),
         argument: z.object({ name: z.string(), value: z.string() }),
-        context: z.object({ arguments: z.record(z.string(), z.string()).optional() }).optional()
+        context: z.object({ arguments: recordOf(z.string()).optional() }).optional()
     };
     const CompleteRequestSchema = wireRequest('completion/complete', completeParamsShape);
     const DiscoverRequestSchema = wireRequest('server/discover', {});
@@ -1064,7 +1077,7 @@ function build() {
         toolsListChanged: z.boolean().optional(),
         promptsListChanged: z.boolean().optional(),
         resourcesListChanged: z.boolean().optional(),
-        resourceSubscriptions: z.array(z.string()).optional()
+        resourceSubscriptions: arrayOf(z.string()).optional()
     });
     const subscriptionsListenParamsShape = { notifications: SubscriptionFilterSchema };
     const SubscriptionsListenRequestSchema = wireRequest('subscriptions/listen', subscriptionsListenParamsShape);
@@ -1096,7 +1109,7 @@ function build() {
         'tools/list': dispatchRequest('tools/list', paginatedParamsShape),
         'prompts/get': dispatchRequest('prompts/get', {
             name: z.string(),
-            arguments: z.record(z.string(), z.string()).optional()
+            arguments: recordOf(z.string()).optional()
         }),
         'prompts/list': dispatchRequest('prompts/list', paginatedParamsShape),
         'resources/list': dispatchRequest('resources/list', paginatedParamsShape),
@@ -1115,47 +1128,47 @@ function build() {
 
     const dispatchResultSchemas: { readonly [M in Rev2026RequestMethod]: z.ZodType } = {
         'tools/call': liftedResult({
-            content: z.array(ContentBlockSchema),
+            content: arrayOf(ContentBlockSchema),
             structuredContent: z.unknown().optional(),
             isError: z.boolean().optional()
         }),
         'tools/list': liftedResult({
             ttlMs: z.number().int().min(0),
             cacheScope: z.enum(['public', 'private']),
-            tools: z.array(ToolSchema),
+            tools: arrayOf(ToolSchema),
             nextCursor: CursorSchema.optional()
         }),
         'prompts/get': liftedResult({
             description: z.string().optional(),
-            messages: z.array(PromptMessageSchema)
+            messages: arrayOf(PromptMessageSchema)
         }),
         'prompts/list': liftedResult({
             ttlMs: z.number().int().min(0),
             cacheScope: z.enum(['public', 'private']),
-            prompts: z.array(PromptSchema),
+            prompts: arrayOf(PromptSchema),
             nextCursor: CursorSchema.optional()
         }),
         'resources/list': liftedResult({
             ttlMs: z.number().int().min(0),
             cacheScope: z.enum(['public', 'private']),
-            resources: z.array(ResourceSchema),
+            resources: arrayOf(ResourceSchema),
             nextCursor: CursorSchema.optional()
         }),
         'resources/templates/list': liftedResult({
             ttlMs: z.number().int().min(0),
             cacheScope: z.enum(['public', 'private']),
-            resourceTemplates: z.array(ResourceTemplateSchema),
+            resourceTemplates: arrayOf(ResourceTemplateSchema),
             nextCursor: CursorSchema.optional()
         }),
         'resources/read': liftedResult({
             ttlMs: z.number().int().min(0),
             cacheScope: z.enum(['public', 'private']),
-            contents: z.array(z.union([TextResourceContentsSchema, BlobResourceContentsSchema]))
+            contents: arrayOf(z.union([TextResourceContentsSchema, BlobResourceContentsSchema]))
         }),
         'completion/complete': liftedResult({
             completion: z
                 .object({
-                    values: z.array(z.string()).max(100),
+                    values: limitIssues(z.array(z.string()).max(100)),
                     total: z.number().int().optional(),
                     hasMore: z.boolean().optional()
                 })
@@ -1166,7 +1179,7 @@ function build() {
             ttlMs: z.number().int().min(0).catch(0),
             // eslint-disable-next-line unicorn/prefer-top-level-await -- Zod `.catch()`, not a Promise
             cacheScope: z.enum(['public', 'private']).catch('private'),
-            supportedVersions: z.array(z.string()),
+            supportedVersions: arrayOf(z.string()),
             capabilities: ServerCapabilities2026Schema,
             // No body `serverInfo` (spec PR #3002; see DiscoverResultSchema).
             instructions: z.string().optional()
