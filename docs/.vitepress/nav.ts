@@ -30,6 +30,7 @@ export const guideSidebar: DefaultTheme.SidebarItem[] = [
             { text: 'Sampling (sunset)', link: '/servers/sampling' },
             { text: 'Input required', link: '/servers/input-required' },
             { text: 'Tasks (extension)', link: '/servers/tasks' },
+            { text: 'Server Card', link: '/servers/server-card' },
             { text: 'Notifications', link: '/servers/notifications' },
             { text: 'Errors', link: '/servers/errors' }
         ]
