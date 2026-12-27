@@ -168,6 +168,8 @@ A client that declares `elicitation: { form: { applyDefaults: true } }` — an S
 **URL mode** replaces the form with a browser flow: pass `url` and a unique `elicitationId` instead of `requestedSchema`.
 
 ```ts source="../../examples/guides/servers/elicitation.examples.ts#registerTool_elicitUrl"
+// Keyed by `${userId}:${provider}` so one user linking a provider never
+// affects other users. Populated out-of-band by your OAuth callback endpoint.
 const linkedAccounts = new Set<string>();
 
 server.registerTool(
@@ -177,7 +179,9 @@ server.registerTool(
         inputSchema: z.object({ provider: z.string() })
     },
     async ({ provider }, ctx) => {
-        if (linkedAccounts.has(provider)) {
+        const userId = ctx.http?.authInfo?.clientId ?? ctx.sessionId ?? 'anonymous';
+        const accountKey = `${userId}:${provider}`;
+        if (linkedAccounts.has(accountKey)) {
             return { content: [{ type: 'text', text: `Linked ${provider}.` }] };
         }
         const result = await ctx.mcpReq.elicitInput({
@@ -191,7 +195,7 @@ server.registerTool(
         }
         // In URL mode, 'accept' only means the user agreed to open the URL —
         // check the server's own out-of-band record before claiming completion.
-        if (!linkedAccounts.has(provider)) {
+        if (!linkedAccounts.has(accountKey)) {
             return {
                 content: [{ type: 'text', text: `Opened ${provider} sign-in — not finished yet.` }]
             };
@@ -212,7 +216,8 @@ In URL mode, `accept` only means the end user agreed to open the link — it doe
 The client learns that the end user finished at the URL from a `notifications/elicitation/complete` notification that carries the same `elicitationId`. `server.server.createElicitationCompletionNotifier` returns the function that sends it — keep it where your callback endpoint can reach it, and record completion in your server's own state before sending the notification.
 
 ```ts source="../../examples/guides/servers/elicitation.examples.ts#createElicitationCompletionNotifier_connectCalendar"
-const pendingFlows = new Map<string, { provider: string; notify: () => Promise<void> }>();
+const pendingFlows = new Map<string, { accountKey: string; notify: () => Promise<void> }>();
+// Keyed by `${userId}:${provider}` so each user's connections stay isolated.
 const connectedCalendars = new Set<string>();
 
 server.registerTool(
@@ -222,12 +227,14 @@ server.registerTool(
         inputSchema: z.object({ provider: z.string() })
     },
     async ({ provider }, ctx) => {
-        if (connectedCalendars.has(provider)) {
+        const userId = ctx.http?.authInfo?.clientId ?? ctx.sessionId ?? 'anonymous';
+        const accountKey = `${userId}:${provider}`;
+        if (connectedCalendars.has(accountKey)) {
             return { content: [{ type: 'text', text: `Connected ${provider}.` }] };
         }
         const elicitationId = crypto.randomUUID();
         pendingFlows.set(elicitationId, {
-            provider,
+            accountKey,
             notify: server.server.createElicitationCompletionNotifier(elicitationId)
         });
         const result = await ctx.mcpReq.elicitInput(
@@ -243,7 +250,7 @@ server.registerTool(
             pendingFlows.delete(elicitationId);
             return { content: [{ type: 'text', text: `Consent ${result.action}.` }] };
         }
-        if (!connectedCalendars.has(provider)) {
+        if (!connectedCalendars.has(accountKey)) {
             return {
                 content: [{ type: 'text', text: `Consent link opened for ${provider} — finish in your browser and try again.` }]
             };
@@ -253,11 +260,11 @@ server.registerTool(
 );
 
 // The hosted flow redirects back to your server with the id in `state`; that
-// callback endpoint records completion and sends the notification.
+// callback endpoint records completion for that user and sends the notification.
 async function completeFlow(elicitationId: string): Promise<void> {
     const flow = pendingFlows.get(elicitationId);
     if (!flow) return;
-    connectedCalendars.add(flow.provider);
+    connectedCalendars.add(flow.accountKey);
     pendingFlows.delete(elicitationId);
     await flow.notify();
 }

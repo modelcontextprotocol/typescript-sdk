@@ -67,7 +67,9 @@ const REGISTRATION_SCHEMA: ElicitRequestFormParams['requestedSchema'] = {
 
 type Registration = { username: string; email: string; plan?: string };
 
-// Server-side record of providers linked via an out-of-band OAuth callback.
+// Server-side record of providers linked via an out-of-band OAuth callback,
+// keyed by `${userId}:${provider}` so one user's linked account never applies
+// to other users (in production, key by the authenticated user ID).
 // URL-mode `accept` only means the user agreed to open the URL — never treat it
 // as proof that the external sign-in finished.
 const linkedProviders = new Set<string>();
@@ -179,7 +181,9 @@ function buildServer(reqCtx: McpRequestContext): McpServer {
             inputSchema: z.object({ provider: z.string() })
         },
         async ({ provider }, ctx): Promise<CallToolResult | InputRequiredResult> => {
-            if (linkedProviders.has(provider)) {
+            const userKey = ctx.http?.authInfo?.clientId ?? ctx.sessionId ?? 'local';
+            const linkKey = `${userKey}:${provider}`;
+            if (linkedProviders.has(linkKey)) {
                 return { content: [{ type: 'text', text: `linked ${provider}` }] };
             }
             if (reqCtx.era === 'legacy') {
@@ -194,7 +198,7 @@ function buildServer(reqCtx: McpRequestContext): McpServer {
                 // travels over the session's standalone stream on HTTP.
                 const notifyComplete = server.server.createElicitationCompletionNotifier(elicitationId);
                 setTimeout(() => {
-                    linkedProviders.add(provider);
+                    linkedProviders.add(linkKey);
                     void notifyComplete().catch(error => console.error('[server] complete notify failed:', error));
                 }, 50);
                 const params: ElicitRequestURLParams = {
@@ -207,7 +211,7 @@ function buildServer(reqCtx: McpRequestContext): McpServer {
                 if (result.action !== 'accept') {
                     return { content: [{ type: 'text', text: `link ${result.action}` }] };
                 }
-                if (!linkedProviders.has(provider)) {
+                if (!linkedProviders.has(linkKey)) {
                     return { content: [{ type: 'text', text: `sign-in opened for ${provider} — not finished yet` }] };
                 }
                 return { content: [{ type: 'text', text: `linked ${provider}` }] };
@@ -229,7 +233,7 @@ function buildServer(reqCtx: McpRequestContext): McpServer {
             if (auth.action !== 'accept') {
                 return { content: [{ type: 'text', text: `link ${auth.action}` }] };
             }
-            if (!linkedProviders.has(provider)) {
+            if (!linkedProviders.has(linkKey)) {
                 return { content: [{ type: 'text', text: `sign-in opened for ${provider} — not finished yet` }] };
             }
             return { content: [{ type: 'text', text: `linked ${provider}` }] };
@@ -244,8 +248,9 @@ function buildServer(reqCtx: McpRequestContext): McpServer {
             description: 'Demo stand-in for an out-of-band OAuth callback (never expose in production)',
             inputSchema: z.object({ provider: z.string() })
         },
-        async ({ provider }): Promise<CallToolResult> => {
-            linkedProviders.add(provider);
+        async ({ provider }, ctx): Promise<CallToolResult> => {
+            const userKey = ctx.http?.authInfo?.clientId ?? ctx.sessionId ?? 'local';
+            linkedProviders.add(`${userKey}:${provider}`);
             return { content: [{ type: 'text', text: `demo link recorded for ${provider}` }] };
         }
     );
