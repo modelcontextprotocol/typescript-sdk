@@ -52,7 +52,7 @@
     "dependencies": {},
     "peerDependencies": {
         "@modelcontextprotocol/server": "workspace:^",
-        "hono": "catalog:runtimeServerOnly"
+        "hono": "^4.11.4 || ^5.0.0"
     },
     "devDependencies": {
         "@modelcontextprotocol/server": "workspace:^",

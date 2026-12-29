@@ -1836,7 +1836,7 @@ importers:
   packages/middleware/hono:
     dependencies:
       hono:
-        specifier: catalog:runtimeServerOnly
+        specifier: ^4.11.4 || ^5.0.0
         version: 4.12.9
     devDependencies:
       '@eslint/js':
