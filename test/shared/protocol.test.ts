@@ -374,6 +374,25 @@ describe('protocol tests', () => {
         expect(onProgressMock).toHaveBeenCalledTimes(2);
     });
 
+    test('should discard progress received after the response in the same tick', async () => {
+        await protocol.connect(transport);
+        const onerrorMock = vi.fn();
+        protocol.onerror = onerrorMock;
+        const onProgressMock = vi.fn();
+        const requestPromise = protocol.request({ method: 'example', params: {} }, z.object({ result: z.string() }), {
+            onprogress: onProgressMock
+        });
+
+        transport.onmessage?.({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 0, progress: 1 } });
+        transport.onmessage?.({ jsonrpc: '2.0', id: 0, result: { result: 'done' } });
+        transport.onmessage?.({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 0, progress: 2 } });
+
+        await expect(requestPromise).resolves.toEqual({ result: 'done' });
+        await vi.waitFor(() => expect(onerrorMock).toHaveBeenCalledOnce());
+        expect(onerrorMock.mock.calls[0][0].message).toContain('unknown token');
+        expect(onProgressMock.mock.calls).toEqual([[{ progress: 1 }]]);
+    });
+
     test('should report a rejection from an async onprogress callback to onerror', async () => {
         await protocol.connect(transport);
         const onerrorMock = vi.fn();
