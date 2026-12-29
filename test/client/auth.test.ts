@@ -2031,6 +2031,115 @@ describe('OAuth Authorization', () => {
             expect(clientInfo.registration_access_token).toBeUndefined();
         });
 
+        describe('RFC 7592 round trip against a stateful registration endpoint', () => {
+            const issuer = 'https://auth.example.com';
+
+            const installRegistrationEndpoint = () => {
+                const registrations = new Map<string, { token: string; deleted: boolean }>();
+
+                mockFetch.mockImplementation(async (input: URL | string, init?: RequestInit) => {
+                    const url = new URL(input.toString());
+                    const method = init?.method ?? 'GET';
+
+                    if (method === 'POST' && url.pathname === '/register') {
+                        const metadata = JSON.parse(init!.body as string);
+                        const clientId = `client-${crypto.randomUUID()}`;
+                        const token = crypto.randomUUID();
+                        registrations.set(clientId, { token, deleted: false });
+                        const { redirect_uris: _omitted, ...metadataWithoutRedirects } = metadata;
+                        const issued = metadata.grant_types?.includes('client_credentials') ? metadataWithoutRedirects : metadata;
+                        return Response.json(
+                            {
+                                ...issued,
+                                client_id: clientId,
+                                client_secret: crypto.randomUUID(),
+                                registration_access_token: token,
+                                registration_client_uri: `${issuer}/register/${clientId}`
+                            },
+                            { status: 201 }
+                        );
+                    }
+
+                    const match = url.pathname.match(/^\/register\/(.+)$/);
+                    const registration = match ? registrations.get(match[1]!) : undefined;
+                    if (!match || !registration || registration.deleted) {
+                        return new Response(null, { status: 404 });
+                    }
+
+                    const headers = new Headers(init?.headers);
+                    if (headers.get('Authorization') !== `Bearer ${registration.token}`) {
+                        return new Response(null, { status: 401 });
+                    }
+
+                    if (method === 'GET') {
+                        return Response.json({ client_id: match[1] }, { status: 200 });
+                    }
+                    if (method === 'DELETE') {
+                        registration.deleted = true;
+                        return new Response(null, { status: 204 });
+                    }
+                    return new Response(null, { status: 405 });
+                });
+            };
+
+            const registrationFixtures = [
+                {
+                    name: 'redirect-based client',
+                    clientMetadata: {
+                        redirect_uris: ['http://localhost:3000/callback'],
+                        client_name: 'Test Client'
+                    } as OAuthClientMetadata,
+                    expectedRedirectUris: ['http://localhost:3000/callback']
+                },
+                {
+                    name: 'client_credentials client without redirect_uris',
+                    clientMetadata: {
+                        redirect_uris: [],
+                        client_name: 'Test Client',
+                        grant_types: ['client_credentials']
+                    } as OAuthClientMetadata,
+                    expectedRedirectUris: []
+                }
+            ];
+
+            it.each(registrationFixtures)(
+                'reads then deletes the registration using only the returned clientInfo: $name',
+                async ({ clientMetadata, expectedRedirectUris }) => {
+                    installRegistrationEndpoint();
+
+                    const clientInfo = await registerClient(issuer, { clientMetadata });
+
+                    expect(clientInfo.redirect_uris).toEqual(expectedRedirectUris);
+                    expect(clientInfo.registration_access_token).toBeTruthy();
+                    expect(clientInfo.registration_client_uri).toBeTruthy();
+
+                    const authorization = { Authorization: `Bearer ${clientInfo.registration_access_token}` };
+
+                    const readResponse = await fetch(clientInfo.registration_client_uri!, { method: 'GET', headers: authorization });
+                    expect(readResponse.status).toBe(200);
+                    expect((await readResponse.json()).client_id).toBe(clientInfo.client_id);
+
+                    const deleteResponse = await fetch(clientInfo.registration_client_uri!, { method: 'DELETE', headers: authorization });
+                    expect(deleteResponse.status).toBe(204);
+
+                    const readAfterDelete = await fetch(clientInfo.registration_client_uri!, { method: 'GET', headers: authorization });
+                    expect(readAfterDelete.status).toBe(404);
+                }
+            );
+
+            it('rejects a read with the wrong registration_access_token', async () => {
+                installRegistrationEndpoint();
+
+                const clientInfo = await registerClient(issuer, { clientMetadata: validClientMetadata });
+
+                const response = await fetch(clientInfo.registration_client_uri!, {
+                    method: 'GET',
+                    headers: { Authorization: 'Bearer not-the-issued-token' }
+                });
+                expect(response.status).toBe(401);
+            });
+        });
+
         it('validates client information response schema', async () => {
             mockFetch.mockResolvedValueOnce({
                 ok: true,
