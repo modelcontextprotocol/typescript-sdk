@@ -386,7 +386,7 @@ app.get('/api-key-form', (req: Request, res: Response) => {
 });
 
 // Handle API key form submission
-app.post('/api-key-form', express.urlencoded(), (req: Request, res: Response) => {
+app.post('/api-key-form', express.urlencoded({ inflate: false }), (req: Request, res: Response) => {
     const { session: sessionId, apiKey, elicitation: elicitationId } = req.body;
     if (!sessionId || !apiKey || !elicitationId) {
         res.status(400).send('<h1>Error</h1><p>Missing required parameters</p>');
@@ -513,7 +513,7 @@ app.get('/confirm-payment', (req: Request, res: Response) => {
 });
 
 // Handle Payment Confirmation form submission
-app.post('/confirm-payment', express.urlencoded(), (req: Request, res: Response) => {
+app.post('/confirm-payment', express.urlencoded({ inflate: false }), (req: Request, res: Response) => {
     const { session: sessionId, elicitation: elicitationId, cartId, action } = req.body;
     if (!sessionId || !elicitationId) {
         res.status(400).send('<h1>Error</h1><p>Missing required parameters</p>');

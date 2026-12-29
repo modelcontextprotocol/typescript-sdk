@@ -108,7 +108,7 @@ import express from 'express';
 import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ inflate: false }));
 app.use(hostHeaderValidation(['localhost', '127.0.0.1', 'myhost.local']));
 ```
 
