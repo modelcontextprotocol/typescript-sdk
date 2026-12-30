@@ -22,6 +22,8 @@ import {
 import { MAX_BATCH_SIZE, readRequestBody, requestBodyTooLargeMessage, resolveMaxRequestBodySize } from './requestBody';
 import type { ScopeChallengeHandler } from './scopeChallenge';
 import { createScopeChallengeResponse, findScopeChallenge, scopeChallengeResourceMetadataUrl } from './scopeChallenge';
+import type { SessionEventStore } from './sessionEventStore';
+import { sessionEventStore, STANDALONE_STREAM_ID } from './sessionEventStore';
 import { armSseKeepAlive, DEFAULT_SSE_KEEP_ALIVE_MS } from './sseKeepAlive';
 
 export type StreamId = string;
@@ -267,8 +269,8 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
     private _requestResponseMap: Map<RequestId, JSONRPCMessage> = new Map();
     private _initialized: boolean = false;
     private _enableJsonResponse: boolean = false;
-    private _standaloneSseStreamId: string = '_GET_stream';
-    private _eventStore?: EventStore;
+    private _standaloneSseStreamId: string = STANDALONE_STREAM_ID;
+    private _eventStore?: SessionEventStore;
     private _onsessioninitialized?: ((sessionId: string) => void | Promise<void>) | undefined;
     private _onsessionclosed?: ((sessionId: string) => void | Promise<void>) | undefined;
     private _allowedHosts?: string[];
@@ -288,7 +290,7 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
     constructor(options: WebStandardStreamableHTTPServerTransportOptions = {}) {
         this.sessionIdGenerator = options.sessionIdGenerator;
         this._enableJsonResponse = options.enableJsonResponse ?? false;
-        this._eventStore = options.eventStore;
+        this._eventStore = options.eventStore ? sessionEventStore(options.eventStore, () => this.sessionId) : undefined;
         this._onsessioninitialized = options.onsessioninitialized;
         this._onsessionclosed = options.onsessionclosed;
         this._allowedHosts = options.allowedHosts;
@@ -492,6 +494,10 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
         }
 
         const primingEventId = await this._eventStore.storeEvent(streamId, {} as JSONRPCMessage);
+        if (this._closed) {
+            // close() has already closed the controller, so enqueue() would throw.
+            return;
+        }
 
         let primingEvent = `id: ${primingEventId}\ndata: \n\n`;
         if (this._retryInterval !== undefined) {
@@ -684,6 +690,11 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
                 return this.createJsonErrorResponse(404, -32_001, 'Session not found');
             }
 
+            if (replayedStreamId === undefined) {
+                this.onerror?.(new Error('Unknown stream for event ID'));
+                return this.createJsonErrorResponse(400, -32_000, 'Unknown stream for event ID');
+            }
+
             this._streamMapping.get(replayedStreamId)?.cleanup();
             this._streamMapping.set(replayedStreamId, {
                 controller: streamController!,
@@ -872,6 +883,7 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
                 if (this.sessionId && this._onsessioninitialized) {
                     await Promise.resolve(this._onsessioninitialized(this.sessionId));
                 }
+                if (this._eventStore) await this._eventStore.ready();
             }
             if (!isInitializationRequest) {
                 // If an Mcp-Session-Id is returned by the server during initialization,
@@ -900,6 +912,9 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
                 this.onerror?.(error as Error);
                 return this.createJsonErrorResponse(500, -32_603, 'Internal server error');
             }
+            if (this._closed) {
+                return this.createJsonErrorResponse(404, -32_001, 'Session not found');
+            }
             if (scopeChallengeResponse) {
                 return scopeChallengeResponse;
             }
@@ -917,7 +932,7 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
 
             // The default behavior is to use SSE streaming
             // but in some cases server will return JSON responses
-            const streamId = crypto.randomUUID();
+            const streamId = this._eventStore?.newStreamId() ?? crypto.randomUUID();
 
             // Extract protocol version for priming event decision.
             // For initialize requests, get from request params.
@@ -1006,6 +1021,9 @@ export class WebStandardStreamableHTTPServerTransport implements Transport {
 
             // Write priming event if event store is configured (after mapping is set up)
             await this.writePrimingEvent(streamController!, encoder, streamId, clientProtocolVersion);
+            if (this._closed) {
+                return this.createJsonErrorResponse(404, -32_001, 'Session not found');
+            }
 
             // handle each message
             for (const message of messages) {

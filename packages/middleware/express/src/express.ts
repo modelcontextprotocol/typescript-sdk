@@ -112,7 +112,7 @@ export function createMcpExpressApp(options: CreateMcpExpressAppOptions = {}): E
 
     // The JSON body parser runs after the Host/Origin validation, so a request
     // from a disallowed origin is answered 403 without its body being read.
-    app.use(express.json(jsonLimit ? { limit: jsonLimit } : undefined));
+    app.use(express.json({ inflate: false, ...(jsonLimit ? { limit: jsonLimit } : {}) }));
 
     return app;
 }

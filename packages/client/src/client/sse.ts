@@ -23,6 +23,8 @@ import {
     resolveAuthorizationCallbackParams,
     UnauthorizedError
 } from './auth';
+import type { TokenTracker } from './authEpoch';
+import { trackToken } from './authEpoch';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced in JSDoc {@linkcode}
 import type { IssuerMismatchError } from './authErrors';
 import { markAuthSeamEscape } from './authSeam';
@@ -162,6 +164,7 @@ export class SSEClientTransport implements Transport {
     private _eventSourceInit?: EventSourceInit;
     private _requestInit?: RequestInit;
     private _authProvider?: AuthProvider;
+    private readonly _tokenTracker: TokenTracker;
     private _oauthProvider?: OAuthClientProvider;
     private _skipIssuerMetadataValidation?: boolean;
     private _fetch?: FetchLike;
@@ -197,6 +200,7 @@ export class SSEClientTransport implements Transport {
         } else {
             this._authProvider = opts?.authProvider;
         }
+        this._tokenTracker = trackToken(this, () => this._authProvider?.token());
         this._redirectPolicy = opts?.redirectPolicy;
         this._fetchWithInit = createFetchWithInit(opts?.fetch, opts?.requestInit);
         if (this._redirectPolicy === 'follow') this._fetchWithInit = fetchLeavingRedirects(this._fetchWithInit);
@@ -233,7 +237,7 @@ export class SSEClientTransport implements Transport {
         const headers = new Headers(this._requestInit?.headers || undefined);
         let token: string | undefined;
         try {
-            token = await this._authProvider?.token();
+            ({ token } = await this._tokenTracker.read());
         } catch (error) {
             // Auth-seam stamp: a throwing token() is an auth failure, never a
             // network failure.

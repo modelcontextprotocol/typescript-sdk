@@ -26,12 +26,12 @@ afterAll(async () => {
 });
 
 async function callTool(onMeta: (meta: unknown) => void) {
-    const server = new McpServer({ name: 'weather', version: '1.0.0' });
+    const server = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
     server.registerTool('get-weather', { inputSchema: z.object({}) }, (_args, ctx) => {
         onMeta(ctx.mcpReq._meta);
         return { content: [] };
     });
-    const client = new Client({ name: 'agent', version: '1.0.0' });
+    const client = new Client({ name: 'agent', version: '1.0.0' }, { openTelemetry: true });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     await client.callTool({ name: 'get-weather', arguments: {} });

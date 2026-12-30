@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -128,5 +128,36 @@ describe('@modelcontextprotocol/client root leaves the skills extension out', ()
         const graph = moduleGraphOf(join(distDir, 'ext/skills/index.mjs')).map(file => readFileSync(file, 'utf8'));
         expect(graph.some(content => CORE_SKILLS_IMPORT.test(content))).toBe(true);
         expect(graph.some(content => SKILLS_CODE.test(content))).toBe(true);
+    });
+});
+
+describe('@modelcontextprotocol/client root leaves the events extension out', () => {
+    beforeAll(async () => {
+        await ensureBuilt(pkgDir);
+    }, 180_000);
+
+    test('the root entry does not export the events extension', () => {
+        expect(rootExportBlockOf(readFileSync(join(distDir, 'index.mjs'), 'utf8'))).not.toMatch(
+            /\b(?:EventsClientExtension|NoCompatibleDeliveryModeError)\b/
+        );
+    });
+
+    test('ext/events exports the events extension (guards the pattern)', () => {
+        const exports = rootExportBlockOf(readFileSync(join(distDir, 'ext/events/index.mjs'), 'utf8'));
+        expect(exports).toMatch(/\bEventsClientExtension\b/);
+        expect(exports).toMatch(/\bNoCompatibleDeliveryModeError\b/);
+    });
+});
+
+describe('@modelcontextprotocol/client chunk names', () => {
+    beforeAll(async () => {
+        await ensureBuilt(pkgDir);
+    }, 180_000);
+
+    test.each(['.mjs', '.cjs'])('Client is defined in public-*%s, where dd-trace looks for it', extension => {
+        const files = readdirSync(distDir).filter(
+            file => file.endsWith(extension) && /^var Client = class /m.test(readFileSync(join(distDir, file), 'utf8'))
+        );
+        expect(files).toEqual([expect.stringMatching(/^public-/)]);
     });
 });

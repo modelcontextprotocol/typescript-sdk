@@ -56,7 +56,7 @@ A server cannot pin an entry forever: the client caps any `ttlMs` at 24 hours (`
 
 ## Bring your own store
 
-`responseCacheStore` swaps the backing store; the default is a fresh `InMemoryResponseCacheStore` per client, holding at most 512 `resources/read` entries.
+`responseCacheStore` swaps the backing store; the default is a fresh `InMemoryResponseCacheStore` per client, holding at most 512 `resources/read` entries. A method wrapped by [client middleware](../advanced/extensions.md#wrap-the-requests-a-client-sends) is cached in that client's own memory instead of the store.
 
 ```ts source="../../examples/guides/clients/caching.examples.ts#responseCacheStore_shared"
 const store = new InMemoryResponseCacheStore({ maxEntries: 2048 });
@@ -79,6 +79,14 @@ const client = new Client({ name: 'gateway', version: '1.0.0' }, { responseCache
 ::: warning
 A shared store without `cachePartition` can serve one user's `'private'`-scoped resource bodies to another. Set it whenever the store outlives a single principal.
 :::
+
+## Refetch after a token change
+
+When the transport's `authProvider` returns a different access token on a live connection, the cacheable verbs refetch `'private'` results instead of serving the ones cached under the earlier token. `callTool()` keeps using the held tool schemas until the next `listTools()`, and connect-time results such as `getInstructions()` are not refetched.
+
+Clients that share a store stop reusing each other's `'private'` results once their token has changed, even when they hold the same new token. Set `cachePartition` to the user's identity to keep sharing.
+
+The refetch does not apply when you set `cachePartition`, or to credentials added by `requestInit`, a custom `fetch` (including the `withOAuth` middleware), or your own transport or transport wrapper. Use one `Client` per user, with its own store (the default) or its own `cachePartition`.
 
 ## Cache against servers that send no hints
 
