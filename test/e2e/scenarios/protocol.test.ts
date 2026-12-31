@@ -662,12 +662,14 @@ verifies('protocol:timeout:basic', async ({ transport }: TestArgs) => {
 verifies('protocol:timeout:max-total', async ({ transport }: TestArgs) => {
     vi.useFakeTimers();
     try {
+        let started = false;
         const makeServer = () => {
             const s = new McpServer({ name: 's', version: '0' });
             s.registerTool(
                 'slow-progress',
                 { inputSchema: z.object({ delayMs: z.number(), steps: z.number() }) },
                 async ({ delayMs, steps }, ctx) => {
+                    started = true;
                     const token = ctx.mcpReq._meta?.progressToken;
                     if (token !== undefined) {
                         for (let i = 1; i <= steps; i++) {
@@ -703,8 +705,13 @@ verifies('protocol:timeout:max-total', async ({ transport }: TestArgs) => {
         );
         call.catch(() => {});
 
-        for (let elapsed = 0; elapsed < maxTotal + perChunk; elapsed += delayMs) {
+        // SSE uses a real socket. Let each message arrive without advancing the fake clock.
+        await vi.waitFor(() => expect(started).toBe(true), { interval: 0 });
+        for (let elapsed = delayMs; elapsed <= maxTotal + perChunk; elapsed += delayMs) {
             await vi.advanceTimersByTimeAsync(delayMs);
+            if (elapsed < maxTotal) {
+                await vi.waitFor(() => expect(ticks.length).toBeGreaterThanOrEqual(elapsed / delayMs), { interval: 0 });
+            }
         }
 
         await expect(call).rejects.toBeInstanceOf(SdkError);
@@ -719,12 +726,14 @@ verifies('protocol:timeout:max-total', async ({ transport }: TestArgs) => {
 verifies('protocol:timeout:reset-on-progress', async ({ transport }: TestArgs) => {
     vi.useFakeTimers();
     try {
+        let started = false;
         const makeServer = () => {
             const s = new McpServer({ name: 's', version: '0' });
             s.registerTool(
                 'slow-progress',
                 { inputSchema: z.object({ steps: z.number(), delayMs: z.number() }) },
                 async ({ steps, delayMs }, ctx) => {
+                    started = true;
                     const token = ctx.mcpReq._meta?.progressToken;
                     if (token !== undefined) {
                         for (let i = 1; i <= steps; i++) {
@@ -765,10 +774,15 @@ verifies('protocol:timeout:reset-on-progress', async ({ transport }: TestArgs) =
                 r => ((settled = 'resolved'), r),
                 error => ((settled = 'rejected'), Promise.reject(error))
             );
+        // Observe early rejection during progress checks and rethrow it on the original call.
+        call.catch(() => {});
+
+        await vi.waitFor(() => expect(started).toBe(true), { interval: 0 });
 
         for (let i = 1; i <= steps; i++) {
             await vi.advanceTimersByTimeAsync(delayMs);
-            await vi.waitFor(() => expect(received.length).toBeGreaterThanOrEqual(i));
+            await vi.waitFor(() => expect(settled === 'rejected' || received.length >= i).toBe(true), { interval: 0 });
+            if (settled === 'rejected') await call;
             if (i < steps) expect(settled).toBeUndefined();
         }
 
