@@ -146,9 +146,10 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
             abort.abort();
         }
 
+        let request: Request | undefined;
         let response: Response;
         try {
-            const request = await toWebRequest(req, parsedBody, { signal: abort.signal, maxRequestBodySize });
+            request = await toWebRequest(req, parsedBody, { signal: abort.signal, maxRequestBodySize });
             response = await handler.fetch(request, {
                 ...(req.auth !== undefined && { authInfo: req.auth }),
                 ...(parsedBody !== undefined && { parsedBody })
@@ -162,6 +163,9 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
                     { jsonrpc: '2.0', error: { code: -32_000, message: error.message }, id: null },
                     { status: 413, headers: { connection: 'close' } }
                 );
+            } else if (request === undefined && abort.signal.aborted) {
+                // The client disconnected before its body was read, which is not a server failure.
+                response = new Response(null, { status: 499 });
             } else {
                 try {
                     opts?.onerror?.(error instanceof Error ? error : new Error(String(error)));
@@ -200,7 +204,9 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
             abort.signal.addEventListener('abort', () => resolve(), { once: true });
         });
         try {
-            for await (const chunk of response.body) {
+            // Only a session's streams can be reopened; cancelling a stateless one early closes its server under a running handler.
+            const body = response.headers.has('mcp-session-id') ? cancelOnAbort(response.body, abort.signal) : response.body;
+            for await (const chunk of body) {
                 if (abort.signal.aborted) {
                     break;
                 }
@@ -219,6 +225,20 @@ export function toNodeHandler(handler: FetchLikeMcpHandler, opts?: ToNodeHandler
         finished = true;
         res.end();
     };
+}
+
+// A stream's own iterator cannot cancel while a read is pending, so an idle body would outlive its client.
+function cancelOnAbort(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncIterable<Uint8Array> {
+    // A fetch polyfill's body is iterable but has no reader.
+    if (typeof body.getReader !== 'function') return body;
+    const reader = body.getReader();
+    const cancel = async (): Promise<IteratorResult<Uint8Array>> => {
+        await reader.cancel().catch(() => {});
+        return { done: true, value: undefined };
+    };
+    if (signal.aborted) void cancel();
+    else signal.addEventListener('abort', () => void cancel(), { once: true });
+    return { [Symbol.asyncIterator]: () => ({ next: () => reader.read() as Promise<IteratorResult<Uint8Array>>, return: cancel }) };
 }
 
 /* ------------------------------------------------------------------------ *
@@ -328,11 +348,23 @@ export async function toWebRequest(req: NodeIncomingMessageLike, parsedBody?: un
         }
     }
 
+    // Except an `events/stream` (by its `Mcp-Method` header), which stays open: its body goes on as a stream, which keeps none of it once read.
+    const streamBody = headers.get('mcp-method') === 'events/stream';
     return new Request(url, {
         method,
         headers,
         ...(options?.signal !== undefined && { signal: options.signal }),
-        ...(body !== undefined && { body })
+        ...(body !== undefined && (streamBody ? { body: singleChunk(new TextEncoder().encode(body)), duplex: 'half' } : { body }))
+    });
+}
+
+// A stream of one chunk, which keeps nothing once read.
+function singleChunk(bytes: Uint8Array): ReadableStream<Uint8Array> {
+    return new ReadableStream<Uint8Array>({
+        start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+        }
     });
 }
 

@@ -1,6 +1,6 @@
 # opentelemetry
 
-Trace and measure MCP traffic with OpenTelemetry. Both processes register an OpenTelemetry SDK and configure nothing on the MCP side; the client's `tools/call` span carries its trace context to the server in `params._meta`, so the server span and anything the tool does land in the same trace. The client asserts the trace crossed the wire, the span parenting on both sides, and that `mcp.client.operation.duration` was recorded.
+Trace and measure MCP traffic with OpenTelemetry. Both processes register an OpenTelemetry SDK and pass `openTelemetry: true` to the `Client` or `McpServer`; the client's `tools/call` span carries its trace context to the server in `params._meta`, so the server span and anything the tool does land in the same trace. The client asserts the trace crossed the wire, the span parenting on both sides, and that `mcp.client.operation.duration` was recorded.
 
 ```bash
 pnpm --filter @mcp-examples/opentelemetry client

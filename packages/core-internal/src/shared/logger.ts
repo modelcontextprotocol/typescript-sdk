@@ -10,13 +10,12 @@ export type SdkLogger = {
     warn?(...args: unknown[]): void;
 };
 
-/**
- * Wraps a user-supplied {@linkcode SdkLogger} so a diagnostic can never change an operation's
- * result: a `null` or `undefined` logger falls back to `console`, and anything a logger method
- * throws is swallowed. Store the result wherever a `logger` option is accepted.
- */
+// Guards a supplied logger; the default calls the current global console, unguarded.
 export function guardLogger(logger: SdkLogger | null | undefined): SdkLogger {
-    const target = logger ?? console;
+    if (logger === null || logger === undefined) {
+        return { debug: (...args) => console.debug(...args), warn: (...args) => console.warn(...args) };
+    }
+    const target = logger;
     return {
         debug: (...args) => {
             try {
@@ -33,4 +32,16 @@ export function guardLogger(logger: SdkLogger | null | undefined): SdkLogger {
             }
         }
     };
+}
+
+// A symbol key is readable through Proxy and Object.create wrappers, and a subclass field cannot overwrite it.
+const LOGGER = Symbol('sdkLogger');
+
+export function setInstanceLogger(instance: object, logger: SdkLogger | null | undefined): void {
+    // Configurable, or a Proxy that wraps the objects it returns throws on this read.
+    Object.defineProperty(instance, LOGGER, { value: guardLogger(logger), configurable: true });
+}
+
+export function instanceLogger(instance: object): SdkLogger {
+    return (instance as { [LOGGER]?: SdkLogger })[LOGGER] ?? guardLogger(undefined);
 }

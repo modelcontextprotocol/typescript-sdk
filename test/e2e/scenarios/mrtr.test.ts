@@ -90,6 +90,30 @@ verifies('typescript:mrtr:tools-call:write-once-roundtrip', async ({ transport }
     expect(retryParams.inputResponses).toEqual({ confirm: { action: 'accept', content: { confirm: true } } });
 });
 
+verifies('typescript:mrtr:input-responses:proto-key', async ({ transport }: TestArgs) => {
+    const key = '__proto__';
+    const makeServer = () => {
+        const server = new McpServer({ name: 'mrtr-server', version: '1.0.0' }, { capabilities: { tools: {} } });
+        server.registerTool('deploy', { inputSchema: z.object({}) }, async (_args, ctx) => {
+            if (!acceptedContent<{ confirm: boolean }>(ctx.mcpReq.inputResponses, key)?.confirm) {
+                return inputRequired({
+                    inputRequests: { [key]: inputRequired.elicit({ message: 'Deploy?', requestedSchema: CONFIRM_SCHEMA }) }
+                });
+            }
+            return { content: [{ type: 'text', text: JSON.stringify(ctx.mcpReq.inputResponses) }] };
+        });
+        return server;
+    };
+
+    const client = new Client({ name: 'mrtr-client', version: '1.0.0' }, { capabilities: { elicitation: { form: {} } } });
+    client.setRequestHandler('elicitation/create', async () => ({ action: 'accept', content: { confirm: true } }));
+
+    await using _ = await wire(transport, makeServer, client);
+
+    const result = await client.callTool({ name: 'deploy', arguments: {} });
+    expect(result.content).toEqual([{ type: 'text', text: '{"__proto__":{"action":"accept","content":{"confirm":true}}}' }]);
+});
+
 verifies('typescript:mrtr:push-api:loud-fail-2026', async ({ transport }: TestArgs) => {
     const makeServer = () => {
         const server = new McpServer({ name: 'mrtr-server', version: '1.0.0' }, { capabilities: { tools: {} } });

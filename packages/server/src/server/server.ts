@@ -70,6 +70,7 @@ import {
 import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/server/_shims';
 
 import { coerceEmbeddedInputRequest, LegacyInputRequiredShim, resolveLegacyShimOptions } from './legacyInputRequiredShim';
+import { legacyAdvertisedCapabilities } from './modernOnlyExtensions';
 import { defaultInstrumentation } from './openTelemetry';
 import { perRequestClassificationOf } from './perRequestTransport';
 
@@ -325,7 +326,7 @@ export class Server extends Protocol<ServerContext> {
         options?: ServerOptions
     ) {
         super(options);
-        if (options?.openTelemetry !== false) setProtocolInstrumentation(this, defaultInstrumentation());
+        if (options?.openTelemetry === true) setProtocolInstrumentation(this, defaultInstrumentation());
         this._capabilities = options?.capabilities ? { ...options.capabilities } : {};
         this._instructions = options?.instructions;
         this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new DefaultJsonSchemaValidator();
@@ -640,11 +641,11 @@ export class Server extends Protocol<ServerContext> {
         // reaches the wire as a real JSON-RPC error rather than an `isError`
         // tool result. The wire message is FROZEN — the thrown reason is
         // surfaced via `onerror` only. A non-string `requestState` value (the
-        // wire field is `string | undefined`) is treated as invalid regardless
+        // wire field is `string | undefined`) never reaches the handler, regardless
         // of whether a hook is configured, so a malformed value cannot bypass
         // verification.
         const rawRequestState: unknown = ctx.mcpReq.requestState();
-        if (rawRequestState !== undefined && typeof rawRequestState !== 'string') {
+        if (servedModern && rawRequestState !== undefined && typeof rawRequestState !== 'string') {
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid or expired requestState', {
                 reason: 'invalid_request_state'
             });
@@ -655,6 +656,9 @@ export class Server extends Protocol<ServerContext> {
             if (decoded !== undefined) {
                 ctxForHandler = withRequestStateValue(ctx, decoded);
             }
+        } else if (rawRequestState !== undefined) {
+            // Revisions before 2026-07-28 do not define requestState, so the value is dropped like any unknown param.
+            ctxForHandler = withRequestStateValue(ctx, undefined);
         }
 
         let result: Result;
@@ -960,7 +964,7 @@ export class Server extends Protocol<ServerContext> {
 
         return {
             protocolVersion,
-            capabilities: this.getCapabilities(),
+            capabilities: legacyAdvertisedCapabilities(this, this.getCapabilities()),
             serverInfo: this._serverInfo,
             ...(this._instructions && { instructions: this._instructions })
         };

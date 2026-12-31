@@ -245,8 +245,8 @@ export function setupAuthServer(options: SetupAuthServerOptions): void {
     });
 
     // Body parsers for non-better-auth routes (like /sign-in)
-    authApp.use(express.json());
-    authApp.use(express.urlencoded({ extended: true }));
+    authApp.use(express.json({ inflate: false }));
+    authApp.use(express.urlencoded({ extended: true, inflate: false }));
 
     // Auto-login page that creates a real better-auth session
     // This simulates a user logging in and approving the OAuth request

@@ -62,6 +62,7 @@ import { extensionStateOf } from './extensions';
 import { manualInputRequiredValue, partitionInputResponses } from './inputRequiredEngine';
 import type { GuardedScope, ProtocolInstrumentation } from './instrumentation';
 import { outcomeForAbort, outcomeForError, runInScope, startScope, traceContextCarrier } from './instrumentation';
+import { isCacheableResultMethod } from './resultCacheHints';
 import type { Transport, TransportSendOptions } from './transport';
 
 /**
@@ -100,11 +101,12 @@ export type ProtocolOptions = {
     debouncedNotificationMethods?: string[];
 
     /**
-     * Set to `false` to turn off this instance's OpenTelemetry instrumentation: no MCP spans or metrics, and no trace
-     * context added to outgoing `params._meta`. By default the SDK uses the global OpenTelemetry API, which records
-     * nothing until the application registers an OpenTelemetry SDK.
+     * Set to `true` to record MCP spans and metrics for this instance through the global OpenTelemetry API, and to add
+     * trace context to its outgoing `params._meta`. Nothing is recorded until the application registers an OpenTelemetry SDK.
+     *
+     * @default false
      */
-    openTelemetry?: false;
+    openTelemetry?: boolean;
 };
 
 /**
@@ -254,6 +256,27 @@ export type RequestMiddleware<ContextT> = (
     ctx: ContextT,
     next: (request: JSONRPCRequest, ctx: ContextT) => Promise<Result>
 ) => Result | Promise<Result>;
+
+/**
+ * Middleware around a request a client sends (see `Client.use`): receives the
+ * request, the call's options, and `next`, which sends it, and returns the
+ * result the caller gets.
+ *
+ * Experimental: may change in a minor release while the extensions SEPs settle.
+ *
+ * @experimental
+ */
+export type OutgoingRequestMiddleware<M extends RequestMethod> = (
+    request: RequestTypeMap[M],
+    call: RequestOptions,
+    next: (request: RequestTypeMap[M], call: RequestOptions) => Promise<ResultTypeMap[M]>
+) => ResultTypeMap[M] | Promise<ResultTypeMap[M]>;
+
+// Keys the option that derives headers from the params as middleware left them; package-internal.
+export const PARAM_HEADERS = Symbol('paramHeaders');
+export type MirroredRequestOptions = RequestOptions & { [PARAM_HEADERS]?: (params: Request['params']) => Record<string, string> };
+
+const ANY_RESULT: StandardSchemaV1 = { '~standard': { version: 1, vendor: 'mcp', validate: value => ({ value }) } };
 
 /**
  * Lift wire-only material out of an inbound message so handlers see exactly
@@ -694,7 +717,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         });
 
         this.setNotificationHandler('notifications/progress', notification => {
-            this._onprogress(notification);
+            return this._onprogress(notification);
         });
 
         this.setRequestHandler(
@@ -1017,7 +1040,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
             () => scope?.end({ type: 'delivered' }),
             error => {
                 scope?.end({ type: 'failed', error });
-                this._onerror(new Error(`Uncaught error in notification handler: ${error}`));
+                this._onerror(new Error(`Uncaught error in notification handler: ${error}`, { cause: error }));
             }
         );
     }
@@ -1061,7 +1084,9 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 id: request.id,
                 error: { code, message, ...(data !== undefined && { data }) }
             };
-            capturedTransport?.send(errorResponse).catch(error => this._onerror(new Error(`Failed to send an error response: ${error}`)));
+            capturedTransport
+                ?.send(errorResponse)
+                .catch(error => this._onerror(new Error(`Failed to send an error response: ${error}`, { cause: error })));
         };
 
         // Edge→instance handoff check: a classification that disagrees with
@@ -1144,7 +1169,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                 relatedRequestId: request.id
             });
         const sendRequest = <U extends StandardSchemaV1>(r: Request, resultSchema: U, options?: RequestOptions, explicitSchema = false) =>
-            this._requestWithSchemaViaCodec(
+            this._requestThroughMiddleware(
                 this._resolveOutboundCodec(r.method),
                 r,
                 resultSchema,
@@ -1235,7 +1260,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     try {
                         encoded = codec.encodeResult(request.method, result, this._outboundServerInfo());
                     } catch (error) {
-                        this._onerror(new Error(`Failed to encode result for ${request.method}: ${error}`));
+                        this._onerror(new Error(`Failed to encode result for ${request.method}: ${error}`, { cause: error }));
                         sendErrorResponse(ProtocolErrorCode.InternalError, 'Internal error');
                         return;
                     }
@@ -1277,7 +1302,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     await capturedTransport?.send(errorResponse);
                 }
             )
-            .catch(error => this._onerror(new Error(`Failed to send response: ${error}`)))
+            .catch(error => this._onerror(new Error(`Failed to send response: ${error}`, { cause: error })))
             .finally(() => {
                 if (this._requestHandlerAbortControllers.get(request.id) === abortController) {
                     this._requestHandlerAbortControllers.delete(request.id);
@@ -1311,7 +1336,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
             }
         }
 
-        handler(params);
+        // Returned so an async callback's rejection reaches onerror, like a synchronous throw.
+        return handler(params);
     }
 
     /**
@@ -1331,7 +1357,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
 
         this._responseHandlers.delete(messageId);
         this._cleanupTimeout(messageId);
-        this._progressHandlers.delete(messageId);
+        // Deferred so progress notifications received before this response, still queued on microtasks, reach the handler.
+        void Promise.resolve().then(() => this._progressHandlers.delete(messageId));
 
         if (isJSONRPCResultResponse(response)) {
             handler(response);
@@ -1397,14 +1424,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
         if (isStandardSchema(schemaOrOptions)) {
             // Only the Tasks extension names skip the era gate here; every other spec method stays gated.
             if (!isExtensionReusedRequestMethod(request.method)) this._assertOutboundRequestInEra(codec, request.method);
-            return this._requestWithSchemaViaCodec(codec, request, schemaOrOptions, maybeOptions, true);
+            return this._requestThroughMiddleware(codec, request, schemaOrOptions, maybeOptions, true);
         }
         this._assertOutboundRequestInEra(codec, request.method);
         const validate = codecResultValidator(codec, request.method);
         if (validate === undefined) {
             throw new TypeError(`'${request.method}' is not a spec method; pass a result schema as the second argument to request().`);
         }
-        return this._requestWithSchemaViaCodec(codec, request, validate, schemaOrOptions);
+        return this._requestThroughMiddleware(codec, request, validate, schemaOrOptions);
     }
 
     /**
@@ -1478,7 +1505,70 @@ export abstract class Protocol<ContextT extends BaseContext> {
     ): Promise<StandardSchemaV1.InferOutput<T>> {
         const codec = this._resolveOutboundCodec(request.method);
         this._assertOutboundRequestInEra(codec, request.method);
-        return this._requestWithSchemaViaCodec(codec, request, resultSchema, options);
+        return this._requestThroughMiddleware(codec, request, resultSchema, options);
+    }
+
+    // The request funnel with outgoing middleware around it; multi-round-trip retries re-enter below this.
+    private _requestThroughMiddleware<T extends StandardSchemaV1>(
+        codec: WireCodec,
+        request: Request,
+        resultSchema: T,
+        options?: MirroredRequestOptions,
+        explicitSchema = false
+    ): Promise<StandardSchemaV1.InferOutput<T>> {
+        const { method } = request;
+        const stack = this._middlewareFor(method, 'outgoing');
+        if (stack.length === 0 || options?.signal?.aborted) {
+            return this._requestWithSchemaViaCodec(codec, request, resultSchema, options, explicitSchema);
+        }
+
+        // Headers that mirror params come off here and are derived again from the params middleware sends.
+        const { [PARAM_HEADERS]: paramHeaders, ...callerOptions } = options ?? {};
+        if (paramHeaders !== undefined) {
+            const mirrored = paramHeaders(request.params);
+            callerOptions.headers = Object.fromEntries(Object.entries(callerOptions.headers ?? {}).filter(([name]) => !(name in mirrored)));
+        }
+
+        type Send = (request: Request, call: RequestOptions) => Promise<unknown>;
+        let send: Send = async ({ params }, call) => {
+            // The client may have reconnected while middleware waited.
+            const current = this._resolveOutboundCodec(method);
+            this._assertOutboundRequestInEra(current, method);
+            if (!this._transport) throw new Error('Not connected');
+            if (current !== codec && !explicitSchema) resultSchema = (codecResultValidator(current, method) ?? resultSchema) as T;
+            codec = current;
+            // A caller's own schema may strip or transform the result, so it applies only after middleware.
+            const innerSchema = explicitSchema ? ANY_RESULT : resultSchema;
+            return this._requestWithSchemaViaCodec(
+                current,
+                { method, ...(params && { params }) },
+                innerSchema,
+                paramHeaders === undefined ? call : { ...call, headers: { ...call?.headers, ...paramHeaders(params) } },
+                explicitSchema
+            );
+        };
+        for (const middleware of stack.toReversed() as unknown as Array<(...args: [...Parameters<Send>, Send]) => unknown>) {
+            const next = send;
+            send = async (request, call) => middleware(request, call, next);
+        }
+
+        return send(request, callerOptions).then(async result => {
+            const resultType = isPlainObject(result) ? result['resultType'] : undefined;
+            if (resultType === 'input_required' && options?.allowInputRequired === true) return result;
+            if (resultType !== undefined && resultType !== 'complete' && !(explicitSchema && this._isAcceptedResultType(method, result))) {
+                throw new SdkError(SdkErrorCode.UnsupportedResultType, `Unsupported result type '${String(resultType)}' for ${method}`, {
+                    resultType,
+                    method
+                });
+            }
+            // The 2026-07-28 wire requires cache fields that the result types leave optional.
+            if (!explicitSchema && codec.era === MODERN_WIRE_REVISION && isCacheableResultMethod(method) && isPlainObject(result)) {
+                result = { ...result, ttlMs: result['ttlMs'] ?? 0, cacheScope: result['cacheScope'] ?? 'private' };
+            }
+            const parsed = await validateStandardSchema(resultSchema, result);
+            if (!parsed.success) throw new SdkError(SdkErrorCode.InvalidResult, `Invalid result for ${method}: ${parsed.error}`);
+            return parsed.data;
+        });
     }
 
     /**
@@ -1601,7 +1691,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
                                 }
                             }),
                             { relatedRequestId, resumptionToken, onresumptiontoken }
-                        ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`)));
+                        ).catch(error => this._onerror(new Error(`Failed to send cancellation: ${error}`, { cause: error })));
                     }
                 } else {
                     // Modern-era per-request-stream transport: aborting the
@@ -1900,7 +1990,8 @@ export abstract class Protocol<ContextT extends BaseContext> {
                     knownMethod,
                     ...(extra?.request !== undefined && { httpRequest: extra.request })
                 }),
-            error => this._onerror(error)
+            // Not a closure here: the scope keeps `report` while the handler runs, and must not keep the message with it.
+            this._onerror.bind(this)
         );
     }
 
@@ -1976,10 +2067,15 @@ export abstract class Protocol<ContextT extends BaseContext> {
                         // handler runs.
                         throw new ProtocolError(ProtocolErrorCode.InternalError, `No wire schema for ${method} in the resolved era`);
                     }
-                    // Preserves the pre-function-only error surface: the Zod
-                    // parse threw out of the handler and the funnel mapped it
-                    // to −32603 Internal error (specCorpusDispatch pins this).
-                    throw new Error(outcome.message);
+                    // Spec-method params that fail the wire schema are the
+                    // caller's error, not the server's: answer −32602 Invalid
+                    // params (JSON-RPC 2.0), matching the custom-handler path
+                    // below (specCorpusDispatch pins this). Before the
+                    // function-only WireCodec contract, the Zod parse threw
+                    // out of the handler and the funnel mapped it to −32603
+                    // Internal error — callers were told the server broke
+                    // rather than that their params were wrong.
+                    throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid params for ${method}: ${outcome.message}`);
                 }
                 return Promise.resolve(schemasOrHandler(outcome.value, ctx));
             };
@@ -2022,7 +2118,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
      * It wraps requests this side receives. A core notification,
      * `subscriptions/listen` on a server (the HTTP and stdio entries answer
      * it before any middleware) and a core request this side is never sent
-     * throw a `TypeError`.
+     * throw a `TypeError`, except the requests `Client.use` wraps on their way out.
      *
      * Middleware sits at the JSON-RPC level, before the handler's own
      * steps: wire-only material (the reserved `_meta` envelope keys,
@@ -2100,7 +2196,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
     /** The handler `_onrequest` dispatches `method` to, middleware included; `undefined` when there is none. */
     private _resolveRequestHandler(method: string): ((request: JSONRPCRequest, ctx: ContextT) => Promise<Result>) | undefined {
         const base = this._requestHandlers.get(method) ?? this.fallbackRequestHandler;
-        if (this._middlewareFor(method).length === 0) return base;
+        if (this._middlewareFor(method, 'incoming').length === 0) return base;
         return this._withMiddleware(
             method,
             base ??
@@ -2124,8 +2220,14 @@ export abstract class Protocol<ContextT extends BaseContext> {
     /** Throws when middleware on `method` could never run on this side; `Client` and `Server` check. */
     protected assertMiddlewareMethod(_method: string): void {}
 
+    // Whether middleware on `method` wraps the request this side receives or the one it sends.
+    protected _middlewareDirection(_method: string): 'incoming' | 'outgoing' {
+        return 'incoming';
+    }
+
     /** The middleware for `method`, outermost first: extension middleware (`ctx.use`), then `use()`. */
-    private _middlewareFor(method: string): RequestMiddleware<ContextT>[] {
+    private _middlewareFor(method: string, direction: 'incoming' | 'outgoing'): RequestMiddleware<ContextT>[] {
+        if (this._middlewareDirection(method) !== direction) return [];
         return [...this._extensionMiddleware, ...this._requestMiddleware]
             .filter(entry => entry.method === method)
             .map(entry => entry.middleware);
@@ -2136,7 +2238,7 @@ export abstract class Protocol<ContextT extends BaseContext> {
         method: string,
         handler: (request: JSONRPCRequest, ctx: ContextT) => Promise<Result>
     ): (request: JSONRPCRequest, ctx: ContextT) => Promise<Result> {
-        const stack = this._middlewareFor(method);
+        const stack = this._middlewareFor(method, 'incoming');
         let composed = handler;
         // Wrap innermost first, so the first middleware ends up outermost.
         for (const middleware of stack.toReversed()) {

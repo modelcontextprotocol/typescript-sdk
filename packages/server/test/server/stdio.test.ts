@@ -103,6 +103,27 @@ test('should read multiple messages', async () => {
     expect(readMessages).toEqual(messages);
 });
 
+test('should read messages when stdin has an encoding set', async () => {
+    input.setEncoding('utf8');
+    const server = new StdioServerTransport(input, output);
+    const readMessages: JSONRPCMessage[] = [];
+    server.onmessage = message => readMessages.push(message);
+    server.onerror = error => {
+        throw error;
+    };
+    await server.start();
+
+    const message: JSONRPCMessage = { jsonrpc: '2.0', id: 'héllo 🌍', method: 'ping' };
+    const bytes = Buffer.from(serializeMessage(message));
+    input.push(bytes);
+    await vi.waitFor(() => expect(readMessages).toEqual([message]));
+
+    for (const byte of bytes) {
+        input.push(Buffer.of(byte));
+    }
+    await vi.waitFor(() => expect(readMessages).toEqual([message, message]));
+});
+
 test('should close and fire onerror when stdout errors', async () => {
     const server = new StdioServerTransport(input, output);
 

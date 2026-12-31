@@ -508,6 +508,28 @@ verifies('hosting:express:adapter-basic-flow', async (_args: TestArgs) => {
     }
 });
 
+verifies('hosting:express:allowlist-ignores-case', async (_args: TestArgs) => {
+    const app = createMcpExpressApp({ allowedHosts: ['DESKTOP-7QK2', '127.0.0.1'], allowedOrigins: ['Dev-MacBook.local'] });
+    app.post('/mcp', (_req, res) => {
+        res.end();
+    });
+
+    const { baseUrl, close } = await listenExpressApp(app);
+    try {
+        const url = new URL('/mcp', baseUrl);
+        const postWithOrigin = (origin: string) => fetch(url, { method: 'POST', headers: { origin } });
+
+        expect(await postWithHost(url, 'desktop-7qk2:3000', '{}')).toMatchObject({ status: 200 });
+        expect(await postWithHost(url, 'DESKTOP-7QK2:3000', '{}')).toMatchObject({ status: 200 });
+        expect(await postWithHost(url, 'desktop-7qk2.evil.example', '{}')).toMatchObject({ status: 403 });
+
+        expect(await postWithOrigin('http://dev-macbook.local:5173')).toMatchObject({ status: 200 });
+        expect(await postWithOrigin('http://dev-macbook.local.evil.example')).toMatchObject({ status: 403 });
+    } finally {
+        await close();
+    }
+});
+
 verifies('hosting:express:adapter-host-header-validation', async ({ protocolVersion }: TestArgs) => {
     const mcpServer = new McpServer({ name: 'rebind-protected-server', version: '1.0.0' });
     // JSON response mode keeps the allowed-host control assertable as a plain JSON initialize result.
