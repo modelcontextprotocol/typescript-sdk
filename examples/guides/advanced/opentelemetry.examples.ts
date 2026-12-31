@@ -39,12 +39,12 @@ trace.setGlobalTracerProvider(tracerProvider);
 metrics.setGlobalMeterProvider(new MeterProvider({ readers: [metricReader] }));
 //#endregion sdk_setup
 
-// "Register an OpenTelemetry SDK" — the server needs no telemetry configuration.
+// "Register an OpenTelemetry SDK" — the server also needs `openTelemetry: true`.
 //#region server_traced
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 
-const server = new McpServer({ name: 'weather', version: '1.0.0' });
+const server = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
 
 server.registerTool('get-weather', { inputSchema: z.object({ city: z.string() }) }, async ({ city }) => {
     // Spans started here are children of the "tools/call get-weather" server span.
@@ -63,7 +63,7 @@ server.registerTool('get-weather', { inputSchema: z.object({ city: z.string() })
 
 const { SpanKind } = await import('@opentelemetry/api');
 const { Client, InMemoryTransport } = await import('@modelcontextprotocol/client');
-const client = new Client({ name: 'agent', version: '1.0.0' });
+const client = new Client({ name: 'agent', version: '1.0.0' }, { openTelemetry: true });
 const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 exporter.reset();

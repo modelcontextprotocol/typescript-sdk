@@ -17,7 +17,7 @@ afterEach(async () => {
 describe('OpenTelemetry with no SDK registered', () => {
     it('records nothing, injects nothing, and passes caller-supplied trace context through untouched', async () => {
         const handler = createMcpHandler(() => {
-            const server = new McpServer({ name: 'weather', version: '1.0.0' });
+            const server = new McpServer({ name: 'weather', version: '1.0.0' }, { openTelemetry: true });
             server.registerTool('echo-meta', { inputSchema: z.object({}) }, (_args, ctx) => ({
                 content: [{ type: 'text', text: JSON.stringify(ctx.mcpReq._meta ?? {}) }]
             }));
@@ -29,7 +29,7 @@ describe('OpenTelemetry with no SDK registered', () => {
             await handler.close();
             httpServer.close();
         });
-        const client = new Client({ name: 'agent', version: '1.0.0' });
+        const client = new Client({ name: 'agent', version: '1.0.0' }, { openTelemetry: true });
         await client.connect(new StreamableHTTPClientTransport(baseUrl));
         cleanups.push(() => client.close());
         const upstream = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';

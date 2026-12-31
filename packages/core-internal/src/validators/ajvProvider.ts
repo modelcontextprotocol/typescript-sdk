@@ -83,6 +83,7 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
     private _ajv2019: AjvLike | undefined;
     /** True iff the constructor received a caller-supplied engine; the `$schema` dispatch is skipped. */
     private readonly _userAjv: boolean;
+    private readonly _compiled = new WeakMap<JsonSchemaType, AjvValidateFunction>();
 
     /**
      * @param ajv - Optional pre-configured AJV-compatible instance. When supplied, this instance is
@@ -128,12 +129,33 @@ export class AjvJsonSchemaValidator implements jsonSchemaValidator {
         return (this._ajvDraft7 ??= createDefaultAjvInstance(Draft7Ajv));
     }
 
+    private _compileWithoutId(schema: JsonSchemaType, engine: AjvLike): AjvValidateFunction {
+        if (this._userAjv) {
+            return engine.compile(schema);
+        }
+        let validate = this._compiled.get(schema);
+        if (!validate) {
+            try {
+                // An engine never frees what it compiles, even after removeSchema(), so use a throwaway one.
+                validate = createDefaultAjvInstance(engine.constructor as typeof Ajv2020).compile(schema);
+            } catch (error) {
+                // Only the shared engine can resolve a $ref to another schema's $id.
+                if (!(error instanceof Draft7Ajv.MissingRefError && error.missingSchema && engine.getSchema(error.missingRef))) {
+                    throw error;
+                }
+                validate = engine.compile(schema);
+            }
+            this._compiled.set(schema, validate);
+        }
+        return validate;
+    }
+
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
         const engine = this._engineFor(schema);
         const ajvValidator =
             '$id' in schema && typeof schema.$id === 'string'
                 ? (engine.getSchema(schema.$id) ?? engine.compile(schema))
-                : engine.compile(schema);
+                : this._compileWithoutId(schema, engine);
 
         return (input: unknown): JsonSchemaValidatorResult<T> => {
             const valid = ajvValidator(input);

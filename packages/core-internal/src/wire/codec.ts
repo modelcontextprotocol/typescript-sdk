@@ -61,8 +61,8 @@ import type {
     ResultMetaObject,
     ResultTypeMap
 } from '../types/types';
+import { buildSchemas2025 } from './rev2025-11-25/buildSchemas';
 import { rev2025Codec } from './rev2025-11-25/codec';
-import { ClientRequestSchema as ClientRequestSchema2025, ServerRequestSchema as ServerRequestSchema2025 } from './rev2025-11-25/schemas';
 import { rev2026Codec } from './rev2026-07-28/codec';
 import { rev2026RequestMethods } from './rev2026-07-28/registry';
 
@@ -345,8 +345,8 @@ let coreRequestsReceived: { server: ReadonlySet<string>; client: ReadonlySet<str
 /** Whether `side` is ever sent the core request `method`, in any protocol version. */
 export function isCoreRequestReceivedBy(side: 'server' | 'client', method: string): boolean {
     coreRequestsReceived ??= {
-        server: new Set([...methodsOf(ClientRequestSchema2025), ...rev2026RequestMethods]),
-        client: new Set(methodsOf(ServerRequestSchema2025))
+        server: new Set([...methodsOf(buildSchemas2025().ClientRequestSchema), ...rev2026RequestMethods]),
+        client: new Set(methodsOf(buildSchemas2025().ServerRequestSchema))
     };
     return coreRequestsReceived[side].has(method);
 }

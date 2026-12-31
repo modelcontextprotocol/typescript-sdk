@@ -25,8 +25,8 @@ const transport = new NodeStreamableHTTPServerTransport({
 void transport;
 
 // Imports for the function-wrapped regions below, kept out of the page's lead block.
-import type { EventStore, McpServer, ServerEventBus } from '@modelcontextprotocol/server';
-import { createMcpHandler, isInitializeRequest } from '@modelcontextprotocol/server';
+import type { EventStore, ServerEventBus } from '@modelcontextprotocol/server';
+import { createMcpHandler, isInitializeRequest, McpServer } from '@modelcontextprotocol/server';
 import type { Express, Request, Response } from 'express';
 
 /**
@@ -118,3 +118,12 @@ function multiNode_bus(buildServer: () => McpServer, redisBus: ServerEventBus) {
     return handler;
 }
 void multiNode_bus;
+
+/** "Serverless" — no advertised change notifications, so no listen stream stays open. */
+function serverless_noListen() {
+    //#region serverless_noListen
+    const server = new McpServer({ name: 'notes', version: '1.0.0' }, { capabilities: { tools: { listChanged: false } } });
+    //#endregion serverless_noListen
+    return server;
+}
+void serverless_noListen;
