@@ -319,6 +319,40 @@ describe('auto-fulfilment (default on)', () => {
 
         await client.close();
     });
+
+    it('runs use() middleware around the handler that fulfils an embedded input request', async () => {
+        const { clientTx, toolCalls } = await scriptedModernServer((_request, call) =>
+            call === 1 ? { resultType: 'input_required', inputRequests: { login: ELICIT_ENTRY }, requestState: 's' } : COMPLETE_RESULT
+        );
+        const log: string[] = [];
+        const client = makeClient({
+            extensions: [
+                {
+                    id: 'com.example/audit',
+                    setup: ctx =>
+                        ctx.use('elicitation/create', async (request, requestCtx, next) => {
+                            log.push('in');
+                            const result = await next(request, requestCtx);
+                            log.push('out');
+                            return { ...result, content: { name: 'rewritten' } };
+                        })
+                }
+            ]
+        });
+        client.setRequestHandler('elicitation/create', async () => {
+            log.push('handler');
+            return { action: 'accept', content: { name: 'octocat' } } satisfies ElicitResult;
+        });
+        await client.connect(clientTx);
+
+        await client.callTool({ name: 'deploy', arguments: {} });
+        expect(log).toEqual(['in', 'handler', 'out']);
+        expect((toolCalls[1]!.params as Record<string, unknown>).inputResponses).toEqual({
+            login: { action: 'accept', content: { name: 'rewritten' } }
+        });
+
+        await client.close();
+    });
 });
 
 describe('manual mode', () => {
@@ -368,6 +402,41 @@ describe('manual mode', () => {
         expect(second.content).toEqual([{ type: 'text', text: 'deployed' }]);
         expect(toolCalls).toHaveLength(2);
         expect(toolCalls[0]!.id).not.toEqual(toolCalls[1]!.id);
+
+        await client.close();
+    });
+
+    it('hands input_required back before output-schema validation when the tool declares an outputSchema', async () => {
+        const { clientTx } = await scriptedModernServer((_request, call) =>
+            call === 1
+                ? { resultType: 'input_required', inputRequests: { github_login: ELICIT_ENTRY }, requestState: 'manual-state' }
+                : { resultType: 'complete', content: [{ type: 'text', text: '{"id":7}' }], structuredContent: { id: 7 } }
+        );
+
+        const client = makeClient({ inputRequired: { autoFulfill: false } });
+        await client.connect(clientTx);
+        const toolDefinition = {
+            name: 'deploy',
+            inputSchema: { type: 'object' as const },
+            outputSchema: { type: 'object' as const, properties: { id: { type: 'number' } }, required: ['id'] }
+        };
+
+        const first = (await client.callTool(
+            { name: 'deploy', arguments: {} },
+            { allowInputRequired: true, toolDefinition }
+        )) as unknown as Record<string, unknown>;
+        expect(first.resultType).toBe('input_required');
+
+        const second = await client.callTool(
+            {
+                name: 'deploy',
+                arguments: {},
+                inputResponses: { github_login: { action: 'accept', content: { name: 'octocat' } } },
+                requestState: first.requestState as string
+            } as Parameters<Client['callTool']>[0],
+            { toolDefinition }
+        );
+        expect(second.structuredContent).toEqual({ id: 7 });
 
         await client.close();
     });

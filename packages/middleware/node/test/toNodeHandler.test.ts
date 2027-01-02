@@ -8,12 +8,16 @@
  * `createMcpHandler.test.ts` as the `.node` face tests; the body of the
  * adapter is unchanged, only its home moved.
  */
+import { once } from 'node:events';
+import { createServer, request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/core-internal';
 import type { McpRequestContext } from '@modelcontextprotocol/server';
-import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
-import { describe, expect, it, vi } from 'vitest';
+import { createMcpHandler, McpServer, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import { listenOnRandomPort } from '@modelcontextprotocol/test-helpers';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as z from 'zod/v4';
 
 import type { NodeServerResponseLike } from '../src/toNodeHandler';
@@ -242,6 +246,68 @@ describe('toNodeHandler', () => {
         ).resolves.toBeUndefined();
     });
 
+    it('lets a session reopen its GET stream right after the socket drops', async () => {
+        const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: () => 'session' });
+        await new McpServer({ name: 'sessionful', version: '1.0.0' }).connect(transport);
+        const getStatuses: number[] = [];
+        const node = toNodeHandler({
+            fetch: async request => {
+                const response = await transport.handleRequest(request);
+                if (request.method === 'GET') getStatuses.push(response.status);
+                return response;
+            }
+        });
+        const dropped = vi.fn();
+        const server = createServer((req, res) => {
+            if (req.method === 'GET') res.on('close', dropped);
+            void node(req, res);
+        });
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+        const openStream = () => void fetch(url, { headers: { accept: 'text/event-stream', 'mcp-session-id': 'session' } }).catch(() => {});
+
+        try {
+            const params = { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'client', version: '1.0.0' } };
+            const initialized = await fetch(url, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params })
+            });
+            await initialized.text();
+            openStream();
+            await vi.waitFor(() => expect(getStatuses).toEqual([200]));
+
+            server.closeAllConnections();
+            await vi.waitFor(() => expect(dropped).toHaveBeenCalled());
+            openStream();
+
+            await vi.waitFor(() => expect(getStatuses).toEqual([200, 200]));
+        } finally {
+            await transport.close();
+            server.closeAllConnections();
+            server.close();
+        }
+    });
+
+    it('does not close a stateless server before its handler has sent anything when the client left early', async () => {
+        const outcome = vi.fn();
+        const handler = createMcpHandler(() => {
+            const server = new McpServer({ name: 'stateless', version: '1.0.0' }, { capabilities: { logging: {} } });
+            server.registerTool('work', {}, async ctx => {
+                await new Promise(resolve => setTimeout(resolve, 10));
+                await ctx.mcpReq.log('info', 'working').then(() => outcome('sent'), outcome);
+                return { content: [] };
+            });
+            return server;
+        });
+
+        const { req, res } = nodeRequestResponse({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'work' } });
+        res.destroyed = true;
+        await toNodeHandler(handler)(req, res);
+
+        await vi.waitFor(() => expect(outcome).toHaveBeenCalledExactlyOnceWith('sent'));
+    });
+
     it('does not park on backpressure when the response was already destroyed before the adapter listened', async () => {
         // 'close' fired during async middleware BEFORE toNodeHandler registered
         // its listener — `res.destroyed` is the entry-time witness. The
@@ -343,6 +409,39 @@ describe('toNodeHandler', () => {
         const payload = JSON.parse(await body()) as { error: { code: number }; id: unknown };
         expect(payload.error.code).toBe(-32_603);
         expect(payload.id).toBe(1);
+    });
+
+    it('does not report a client that disconnects mid-upload as a server error', async () => {
+        const onerror = vi.fn();
+        const node = toNodeHandler(createMcpHandler(testFactory().factory, { onerror }), { onerror });
+        const server = createServer();
+        onTestFinished(() => void server.close());
+
+        const upload = httpRequest(await listenOnRandomPort(server), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'content-length': 1000 }
+        });
+        upload.write('{"jsonrpc":');
+        const [req, res] = await once(server, 'request');
+        const handled = node(req, res);
+        upload.destroy();
+        await Promise.all([handled, once(upload, 'error')]);
+
+        expect(onerror).not.toHaveBeenCalled();
+        expect(res.statusCode).toBe(499);
+    });
+
+    it('still reports a handler failure when the client has already disconnected', async () => {
+        const onerror = vi.fn();
+        const handler = createMcpHandler(testFactory().factory);
+        await handler.close();
+
+        const { req, res } = nodeRequestResponse(modernToolsCall('echo', { text: 'late' }));
+        res.destroyed = true;
+        await toNodeHandler(handler, { onerror })(req, res);
+
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(new Error('This MCP handler has been closed'));
+        expect(res.statusCode).toBe(500);
     });
 
     it('answers 413 and never calls handler.fetch when the request stream exceeds the body size limit', async () => {

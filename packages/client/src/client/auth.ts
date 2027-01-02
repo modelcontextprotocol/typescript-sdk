@@ -9,6 +9,7 @@ import type {
     OAuthMetadata,
     OAuthProtectedResourceMetadata,
     OAuthTokens,
+    SdkLogger,
     StoredOAuthClientInformation,
     StoredOAuthTokens
 } from '@modelcontextprotocol/core-internal';
@@ -16,6 +17,7 @@ import {
     brandedHasInstance,
     checkResourceAllowed,
     fetchWithinOrigin,
+    guardLogger,
     LATEST_PROTOCOL_VERSION,
     OAuthClientInformationFullSchema,
     OAuthError,
@@ -119,7 +121,7 @@ export interface OAuthClientInformationContext {
  * as `undefined`, so a credential issued by one authorization server is never reused
  * at another — the flow falls through to re-registration / re-authorization exactly
  * as if nothing were stored. An unstamped value (legacy provider or pre-SEP-2352
- * storage) is returned as-is with a `console.warn`; {@linkcode auth} writes the
+ * storage) is returned as-is with a warning; {@linkcode auth} writes the
  * stamp back on first use so the window closes after one call.
  *
  * {@linkcode auth} stamps every value it writes via `saveTokens` / `saveClientInformation`,
@@ -130,18 +132,19 @@ export interface OAuthClientInformationContext {
  * @param opts.canPersistStamp - When `false`, suppresses the unstamped-credential
  *   warning: the caller cannot back-stamp (no `saveClientInformation`), so the
  *   "binding on first use" claim would be false and would fire on every call.
+ * @param opts.logger - Where the unstamped-credential warning goes. Defaults to `console`.
  */
 export function discardIfIssuerMismatch<T extends { issuer?: string }>(
     stored: T | null | undefined,
     issuer: string,
-    opts?: { canPersistStamp?: boolean }
+    opts?: { canPersistStamp?: boolean; logger?: SdkLogger }
 ): T | undefined {
     // Nothing stored (`null` from a `JSON.parse(storage.getItem(...))`-style getter included).
     if (!stored) return undefined;
     // A stamp that is not a string (raw storage) counts as no stamp.
     if (typeof stored.issuer !== 'string') {
         if (opts?.canPersistStamp !== false) {
-            console.warn(
+            guardLogger(opts?.logger).warn?.(
                 `[mcp-sdk] SEP-2352: stored OAuth credential has no 'issuer' stamp (pre-upgrade storage or ` +
                     `provider not round-tripping the value). SEP-2352 isolation is inactive for this read; ` +
                     `ensure your provider round-trips the issuer field.`
@@ -257,6 +260,28 @@ export interface OAuthClientProvider {
      * External URL the server should use to fetch client metadata document
      */
     clientMetadataUrl?: string;
+
+    /**
+     * When `true`, {@linkcode auth} does not add `prompt=consent` to the authorization
+     * request when the requested scope includes `offline_access`.
+     *
+     * OIDC Core §11 allows omitting it when other conditions already permit offline
+     * access, e.g. an administrator granted tenant-wide consent. Some authorization
+     * servers (such as Microsoft Entra ID with user consent disabled) reject a forced
+     * consent prompt from non-admin users even though consent is already in place.
+     *
+     * @default false
+     */
+    skipOfflineAccessConsentPrompt?: boolean;
+
+    /**
+     * Console-compatible sink for the warnings {@linkcode auth} prints while it runs: unstamped
+     * stored credentials, a missing `discoveryState()`, a failed token refresh and discarded
+     * credentials. Omitted methods discard diagnostics at that level.
+     *
+     * @default console
+     */
+    sdkLogger?: SdkLogger;
 
     /**
      * Metadata about this OAuth client.
@@ -385,6 +410,19 @@ export interface OAuthClientProvider {
      * Implementations must verify the returned resource matches the MCP server.
      */
     validateResourceURL?(serverUrl: string | URL, resource?: string): Promise<URL | undefined>;
+
+    /**
+     * Returns the `scope` that {@linkcode auth} sends on a refresh-token request. Left undefined
+     * (the default), or when it returns `undefined` or `''`, the request carries no `scope`, which
+     * asks for the scope already granted (RFC 6749 §6).
+     *
+     * Implement it only for an authorization server that rejects a refresh without `scope`:
+     * other servers may reject or narrow a refresh that carries one. The returned value must
+     * not include a scope that was not originally granted.
+     *
+     * @param tokens - The stored tokens being refreshed; `tokens.scope` is the scope last saved with them.
+     */
+    scopeForRefresh?(tokens: StoredOAuthTokens): string | undefined | Promise<string | undefined>;
 
     /**
      * If implemented, provides a way for the client to invalidate (e.g. delete) the specified
@@ -1051,7 +1089,9 @@ function warnCredentialInvalidation(provider: OAuthClientProvider, error: OAuthE
     // JSON-stringify the AS-supplied values so attacker-supplied control characters cannot
     // forge log lines — the authorization server is resolved from the resource server's
     // metadata, and both `code` and `message` are echoed from its response verbatim.
-    console.warn(`[mcp-sdk] OAuth ${JSON.stringify(error.code)} — ${action}. Cause: ${JSON.stringify(error.message)}`);
+    guardLogger(provider.sdkLogger).warn?.(
+        `[mcp-sdk] OAuth ${JSON.stringify(error.code)} — ${action}. Cause: ${JSON.stringify(error.message)}`
+    );
 }
 
 /**
@@ -1137,6 +1177,7 @@ async function authInternal(
         forceReauthorization
     }: AuthOptions
 ): Promise<AuthResult> {
+    const logger = guardLogger(provider.sdkLogger);
     // SEP-837 / SEP-2207: resolve spec defaults for the DCR body. determineScope()
     // intentionally reads the raw provider.clientMetadata instead.
     const clientMetadata = resolveClientMetadata(provider);
@@ -1247,7 +1288,7 @@ async function authInternal(
                     issuer
                 );
             }
-            console.warn(
+            logger.warn?.(
                 '[mcp-sdk] OAuthClientProvider does not implement saveDiscoveryState()/discoveryState(); ' +
                     'the SEP-2352 callback-leg authorization-server binding cannot be checked. ' +
                     'Implement discoveryState (persist alongside codeVerifier) — see docs/migration/upgrade-to-v2.md §SEP-2352.'
@@ -1287,7 +1328,8 @@ async function authInternal(
     // re-registers exactly as if nothing were stored.
     const rawClientInfo = await Promise.resolve(provider.clientInformation(infoCtx));
     let clientInformation = discardIfIssuerMismatch(rawClientInfo, issuer, {
-        canPersistStamp: provider.saveClientInformation !== undefined
+        canPersistStamp: provider.saveClientInformation !== undefined,
+        logger
     });
     if (clientInformation === undefined && rawClientInfo?.issuer && provider.saveClientInformation === undefined) {
         // Static-credential provider (no DCR) whose `expectedIssuer` stamp names a different
@@ -1372,7 +1414,7 @@ async function authInternal(
 
     // SEP-2352: a refresh_token stamped for a different authorization server reads back
     // as `undefined`, so it is never POSTed to this AS's token endpoint.
-    let tokens = discardIfIssuerMismatch(await provider.tokens(infoCtx), issuer);
+    let tokens = discardIfIssuerMismatch(await provider.tokens(infoCtx), issuer, { logger });
     if (tokens && tokens.issuer === undefined) {
         // SEP-2352 back-stamp: bind a legacy unstamped token set to the first-resolved AS
         // so the stamp check is effective from the next call onward.
@@ -1385,6 +1427,7 @@ async function authInternal(
     // current token's granted scope — refreshing would not widen it (RFC 6749
     // §6), so skip straight to a fresh authorization request.
     if (tokens?.refresh_token && !forceReauthorization) {
+        const refreshScope = await provider.scopeForRefresh?.(tokens);
         let newTokens: OAuthTokens | undefined;
         try {
             // Attempt to refresh the token
@@ -1392,6 +1435,7 @@ async function authInternal(
                 metadata,
                 clientInformation,
                 refreshToken: tokens.refresh_token,
+                scope: refreshScope,
                 resource,
                 addClientAuthentication: provider.addClientAuthentication,
                 dpop: await provider.dpop?.(),
@@ -1411,7 +1455,7 @@ async function authInternal(
                 // redirectToAuthorization() is a no-op — so say why it happened.
                 // JSON-stringify the cause: on the non-OAuth-shaped path it carries the raw
                 // response body, so it is arbitrary attacker-supplied bytes.
-                console.warn(
+                logger.warn?.(
                     `[mcp-sdk] Could not refresh OAuth tokens; falling back to a new authorization request. ` +
                         `Cause: ${JSON.stringify(error instanceof Error ? error.message : String(error))}`
                 );
@@ -1440,7 +1484,8 @@ async function authInternal(
         state,
         redirectUrl: provider.redirectUrl,
         scope: resolvedScope,
-        resource
+        resource,
+        skipOfflineAccessConsentPrompt: provider.skipOfflineAccessConsentPrompt
     });
 
     await provider.saveCodeVerifier(codeVerifier);
@@ -1626,6 +1671,13 @@ export function extractResourceMetadataUrl(res: Response): URL | undefined {
     }
 }
 
+// Gives the same parsed metadata on every supported Zod version.
+async function readMetadata(response: Response): Promise<unknown> {
+    const json: unknown = await response.json();
+    if (typeof json === 'object' && json !== null) Reflect.deleteProperty(json, '__proto__');
+    return json;
+}
+
 /**
  * Looks up {@link https://datatracker.ietf.org/doc/html/rfc9728 | RFC 9728}
  * OAuth 2.0 Protected Resource Metadata.
@@ -1652,7 +1704,7 @@ export async function discoverOAuthProtectedResourceMetadata(
         await response.text?.().catch(() => {});
         throw new Error(`HTTP ${response.status} trying to load well-known OAuth protected resource metadata.`);
     }
-    return OAuthProtectedResourceMetadataSchema.parse(await response.json());
+    return OAuthProtectedResourceMetadataSchema.parse(await readMetadata(response));
 }
 
 /**
@@ -1812,7 +1864,7 @@ export async function discoverOAuthMetadata(
         throw new Error(`HTTP ${response.status} trying to load well-known OAuth metadata`);
     }
 
-    return OAuthMetadataSchema.parse(await response.json());
+    return OAuthMetadataSchema.parse(await readMetadata(response));
 }
 
 /**
@@ -1947,8 +1999,8 @@ export async function discoverAuthorizationServerMetadata(
         // Parse and validate based on type
         const parsed =
             type === 'oauth'
-                ? OAuthMetadataSchema.parse(await response.json())
-                : OpenIdProviderDiscoveryMetadataSchema.parse(await response.json());
+                ? OAuthMetadataSchema.parse(await readMetadata(response))
+                : OpenIdProviderDiscoveryMetadataSchema.parse(await readMetadata(response));
 
         if (!skipIssuerValidation) {
             // RFC 8414 §3.3 / OIDC Discovery §4.3: the `issuer` value in the document MUST be
@@ -2083,7 +2135,8 @@ export async function startAuthorization(
         redirectUrl,
         scope,
         state,
-        resource
+        resource,
+        skipOfflineAccessConsentPrompt
     }: {
         metadata?: AuthorizationServerMetadata;
         clientInformation: OAuthClientInformationMixed;
@@ -2091,6 +2144,11 @@ export async function startAuthorization(
         scope?: string;
         state?: string;
         resource?: string | URL;
+        /**
+         * When `true`, `prompt=consent` is not added for an `offline_access` scope.
+         * See {@linkcode OAuthClientProvider.skipOfflineAccessConsentPrompt}.
+         */
+        skipOfflineAccessConsentPrompt?: boolean;
     }
 ): Promise<{ authorizationUrl: URL; codeVerifier: string }> {
     let authorizationUrl: URL;
@@ -2130,11 +2188,11 @@ export async function startAuthorization(
         authorizationUrl.searchParams.set('scope', scope);
     }
 
-    if (scope?.split(' ').includes('offline_access')) {
+    if (!skipOfflineAccessConsentPrompt && scope?.split(' ').includes('offline_access')) {
         // if the request includes the OIDC-only "offline_access" scope,
         // we need to set the prompt to "consent" to ensure the user is prompted to grant offline access
         // https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess
-        authorizationUrl.searchParams.append('prompt', 'consent');
+        authorizationUrl.searchParams.set('prompt', 'consent');
     }
 
     if (resource) {
@@ -2353,6 +2411,7 @@ export async function refreshAuthorization(
         metadata,
         clientInformation,
         refreshToken,
+        scope,
         resource,
         addClientAuthentication,
         dpop,
@@ -2361,6 +2420,11 @@ export async function refreshAuthorization(
         metadata?: AuthorizationServerMetadata;
         clientInformation: OAuthClientInformationMixed;
         refreshToken: string;
+        /**
+         * `scope` to send on the request; omitted or `''` sends none, which asks for the scope
+         * already granted (RFC 6749 §6). When sent, it is also the result's `scope` if the response has none.
+         */
+        scope?: string;
         resource?: string | URL;
         addClientAuthentication?: OAuthClientProvider['addClientAuthentication'];
         /** SEP-1932 / RFC 9449: see {@linkcode executeTokenRequest}'s `dpop` option. */
@@ -2372,6 +2436,9 @@ export async function refreshAuthorization(
         grant_type: 'refresh_token',
         refresh_token: refreshToken
     });
+    if (scope) {
+        tokenRequestParams.set('scope', scope);
+    }
 
     const tokens = await executeTokenRequest(authorizationServerUrl, {
         metadata,
@@ -2383,8 +2450,8 @@ export async function refreshAuthorization(
         fetchFn
     });
 
-    // Preserve original refresh token if server didn't return a new one
-    return { refresh_token: refreshToken, ...tokens };
+    // Preserve the original refresh token, and the scope sent (RFC 6749 §5.1), if the server didn't return new ones
+    return { refresh_token: refreshToken, ...tokens, ...(scope && !tokens.scope && { scope }) };
 }
 
 /**

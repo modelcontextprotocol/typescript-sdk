@@ -99,6 +99,21 @@ export function getDefaultEnvironment(): Record<string, string> {
     return env;
 }
 
+function withDefaultEnvironment(env: Record<string, string>): Record<string, string> {
+    const defaults = getDefaultEnvironment();
+
+    if (process.platform === 'win32') {
+        // Given both `PATH` and `Path`, Node passes only `PATH` to the child, so that key must hold the caller's value.
+        for (const [name, value] of Object.entries(env)) {
+            if (name.toUpperCase() in defaults) {
+                defaults[name.toUpperCase()] = value;
+            }
+        }
+    }
+
+    return { ...defaults, ...env };
+}
+
 /**
  * Client transport for stdio: this will connect to a server by spawning a process and communicating with it over stdin/stdout.
  *
@@ -135,10 +150,7 @@ export class StdioClientTransport implements Transport {
         return new Promise((resolve, reject) => {
             this._process = spawn(this._serverParams.command, this._serverParams.args ?? [], {
                 // merge default env with server env because mcp server needs some env vars
-                env: {
-                    ...getDefaultEnvironment(),
-                    ...this._serverParams.env
-                },
+                env: withDefaultEnvironment(this._serverParams.env ?? {}),
                 stdio: ['pipe', 'pipe', this._serverParams.stderr ?? 'inherit'],
                 shell: false,
                 windowsHide: process.platform === 'win32',
